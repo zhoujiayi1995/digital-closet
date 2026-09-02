@@ -1,0 +1,20 @@
+:80 {
+    encode zstd gzip
+
+    handle /api/v1/images/* {
+        reverse_proxy api:8000
+        header Cache-Control "public, max-age=31536000, immutable"
+    }
+
+    handle /api/* {
+        reverse_proxy api:8000
+    }
+
+    handle {
+        reverse_proxy web:80
+    }
+
+    request_body {
+        max_size 25MB
+    }
+}
