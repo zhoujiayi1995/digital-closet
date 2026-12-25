@@ -61,40 +61,41 @@ test('resolveWeatherTones maps every temperature band to a neon pair with a safe
   assert.deepEqual(resolveWeatherTones(undefined), fallback)
 })
 
-test('buildWeatherBadges surfaces layers and only actionable weather alerts (max 2)', () => {
+test('buildWeatherBadges surfaces only actionable weather alerts, never a layer-count tag', () => {
   assert.deepEqual(buildWeatherBadges(null), [])
 
-  // Quiet dry frigid day: only layer count, no noisy 0% rain or low UV badge
+  // Quiet dry frigid day: no layer-count tag, and no noisy 0% rain or low UV badge
   const frigidClear = buildWeatherBadges({
     advice: { layers: 4 },
     today: { precipitation_probability_max: 0, wind_speed_max: 14, uv_index_max: 2 },
   })
-  assert.deepEqual(frigidClear, [{ key: 'layers', label: '4 层', tone: 'neutral' }])
+  assert.deepEqual(frigidClear, [])
 
-  // Rain takes priority over wind & UV; capped at 2 total badges
+  // Rain takes priority over wind & UV
   const stormy = buildWeatherBadges({
     advice: { layers: 3 },
     today: { precipitation_probability_max: 75, wind_speed_max: 34, uv_index_max: 7 },
   })
-  assert.equal(stormy.length, 2)
-  assert.equal(stormy[0].key, 'layers')
-  assert.equal(stormy[1].key, 'precip')
-  assert.equal(stormy[1].label, '降水 75%')
+  assert.equal(stormy.length, 1)
+  assert.equal(stormy[0].key, 'precip')
+  assert.equal(stormy[0].label, '降水 75%')
 
   // Strong wind without significant precipitation
   const windy = buildWeatherBadges({
     advice: { layers: 2 },
     today: { precipitation_probability_max: 10, wind_speed_max: 31, uv_index_max: 4 },
   })
-  assert.equal(windy[1].key, 'wind')
+  assert.equal(windy.length, 1)
+  assert.equal(windy[0].key, 'wind')
 
   // High UV without rain or strong wind
   const sunny = buildWeatherBadges({
     advice: { layers: 1 },
     today: { precipitation_probability_max: 5, wind_speed_max: 12, uv_index_max: 8.4 },
   })
-  assert.equal(sunny[1].key, 'uv')
-  assert.equal(sunny[1].label, 'UV 8')
+  assert.equal(sunny.length, 1)
+  assert.equal(sunny[0].key, 'uv')
+  assert.equal(sunny[0].label, 'UV 8')
 })
 
 test('splitSkeletonSteps splits dressing formula into clean steps', () => {

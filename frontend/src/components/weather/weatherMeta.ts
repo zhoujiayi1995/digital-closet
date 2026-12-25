@@ -114,17 +114,12 @@ export function resolveWeatherTones(band?: string | null): WeatherTones {
 }
 
 /**
- * Derive up to 2 high-signal micro badges for the collapsed card:
- * layer count + at most one actionable weather alert (rain / wind / UV).
+ * Derive at most one high-signal micro badge for the collapsed card:
+ * an actionable weather alert (rain / wind / UV).
  */
 export function buildWeatherBadges(data?: WeatherCurrentData | null): WeatherBadgeItem[] {
   if (!data) return []
   const badges: WeatherBadgeItem[] = []
-
-  const layers = data.advice?.layers
-  if (typeof layers === 'number' && layers > 0) {
-    badges.push({ key: 'layers', label: `${layers} 层`, tone: 'neutral' })
-  }
 
   const precip = data.today?.precipitation_probability_max
   const wind = data.today?.wind_speed_max ?? data.current?.wind_speed
@@ -138,7 +133,7 @@ export function buildWeatherBadges(data?: WeatherCurrentData | null): WeatherBad
     badges.push({ key: 'uv', label: `UV ${Math.round(uv)}`, tone: 'warning' })
   }
 
-  return badges.slice(0, 2)
+  return badges
 }
 
 /** Split `advice.skeleton` ("打底 + 毛衣 + 大衣") into clean formula step pills. */
