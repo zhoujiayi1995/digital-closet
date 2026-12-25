@@ -91,6 +91,54 @@ def band_for_temperature(decision_temp: float) -> TemperatureBandDef:
     return BAND_BY_KEY[TemperatureBand.SWELTERING]
 
 
+def percentile(values: list[float], fraction: float) -> float:
+    """Linear-interpolated percentile, equivalent to PostgreSQL percentile_cont."""
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def temperature_insight(snapshots: list[dict | None], min_samples: int) -> dict | None:
+    """Derive the range an item is really worn in. None when the sample is too small."""
+    usable = [
+        s
+        for s in snapshots
+        if s and s.get("apparent_temp_min") is not None and s.get("apparent_temp_max") is not None
+    ]
+    if not usable or len(usable) < min_samples:
+        return None
+    lows = [float(s["apparent_temp_min"]) for s in usable]
+    highs = [float(s["apparent_temp_max"]) for s in usable]
+    counts: dict[str, int] = {}
+    for low, high in zip(lows, highs, strict=True):
+        band = band_for_temperature(decision_temperature(high, low)).key
+        counts[band] = counts.get(band, 0) + 1
+    return {
+        "sample_size": len(usable),
+        # P10..P90 keeps one-off outliers from stretching the range.
+        "comfortable_range": {
+            "min": round(percentile(lows, 0.10), 1),
+            "max": round(percentile(highs, 0.90), 1),
+        },
+        "distribution": [
+            {"band": b.key, "band_text": b.name_zh, "count": counts[b.key]}
+            for b in TEMPERATURE_BANDS
+            if b.key in counts
+        ],
+    }
+
+
+SEASONS_BY_WARMTH: dict[int, tuple[str, ...]] = {
+    1: ("spring", "summer"),
+    2: ("spring", "autumn"),
+    3: ("spring", "autumn", "winter"),
+    4: ("autumn", "winter"),
+    5: ("winter",),
+}
+
+
 def infer_warmth(category_default: int | None, material: str | None) -> int:
     from app.domain.enums import MATERIAL_WARMTH_DELTA
 
@@ -161,6 +209,7 @@ def build_advice(
         "band_name": band.name_zh,
         "headline": band.headline,
         "description": band.description,
+        "skeleton": band.skeleton,
         "layers": band.layers,
         "warmth_core": warmth_core,
         "warmth_range": {"min": warmth_min, "max": warmth_max},

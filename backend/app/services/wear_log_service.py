@@ -10,13 +10,14 @@ from sqlalchemy.orm import selectinload
 from app.config import Settings
 from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.core.ids import uuid7
+from app.core.local_time import resolve_local_now
 from app.core.security import sign_image_url
 from app.domain.categories import CATEGORY_BY_ID
 from app.models.item import Item
-from app.models.outfit import Outfit
-from app.models.user import UserProfile
+from app.models.outfit import Outfit, OutfitRender
+from app.models.user import User, UserProfile
 from app.models.wear_log import WearLog, WearLogItem
-from app.services.serializers import cost_per_wear, serialize_item
+from app.services.serializers import cost_per_wear, resolve_outfit_cover
 from app.services.weather_service import WeatherService
 
 
@@ -43,7 +44,12 @@ class WearLogService:
                     WearLog.worn_date >= start,
                     WearLog.worn_date <= end,
                 )
-                .options(selectinload(WearLog.items), selectinload(WearLog.outfit))
+                .options(
+                    selectinload(WearLog.items).selectinload(WearLogItem.item),
+                    selectinload(WearLog.outfit)
+                    .selectinload(Outfit.featured_render)
+                    .selectinload(OutfitRender.image_asset),
+                )
                 .order_by(WearLog.worn_date, WearLog.created_at)
             )
         ).scalars().unique().all()
@@ -105,22 +111,18 @@ class WearLogService:
         item_ids = [UUID(i) for i in body.get("item_ids") or []]
         if not outfit_id and not item_ids:
             raise ValidationFailed("请选择搭配或单品")
-        if outfit_id and log_type == "actual" and not force:
-            dup = (
-                await self.session.execute(
-                    select(WearLog).where(
-                        WearLog.user_id == self.user_id,
-                        WearLog.worn_date == worn_date,
-                        WearLog.outfit_id == outfit_id,
-                        WearLog.log_type == "actual",
-                        WearLog.deleted_at.is_(None),
-                    )
-                )
-            ).scalar_one_or_none()
-            if dup:
-                raise Conflict("DUPLICATE_WEAR_LOG", "同一天已记录过这套搭配")
-        items = await self._resolve_items(outfit_id, item_ids)
+        if log_type not in ("actual", "planned"):
+            raise ValidationFailed("请选择已穿或计划")
+        if log_type == "actual":
+            await self._check_date(worn_date)
+        # A weather cache miss may commit the session. Finish it before taking locks.
         snapshot = await self._snapshot(worn_date)
+        await self._lock_history()
+        items = await self._resolve_items(outfit_id, item_ids)
+        if not items:
+            raise ValidationFailed("请选择有效的单品")
+        if not force:
+            await self._check_duplicate(worn_date, log_type, items, outfit_id)
         log = WearLog(
             id=uuid7(),
             user_id=self.user_id,
@@ -138,7 +140,7 @@ class WearLogService:
             self.session.add(WearLogItem(wear_log_id=log.id, item_id=item.id, slot=slot))
         updated = []
         if log_type == "actual":
-            updated = await self._apply_counts(items, worn_date, +1, outfit_id)
+            updated = await self._sync_counts(items, outfit_id)
         await self.session.commit()
         return {
             "id": str(log.id),
@@ -149,35 +151,43 @@ class WearLogService:
             "updated_item_stats": updated,
         }
 
-    async def confirm(self, log_id: UUID) -> dict:
+    async def confirm(self, log_id: UUID, force: bool = False) -> dict:
+        day = await self.session.scalar(select(WearLog.worn_date).where(
+            WearLog.id == log_id, WearLog.user_id == self.user_id, WearLog.deleted_at.is_(None),
+        ))
+        if not day:
+            raise NotFound("WEAR_LOG_NOT_FOUND", "穿着记录不存在")
+        await self._check_date(day)
+        snapshot = await self._snapshot(day)
+        await self._lock_history()
         log = await self._get(log_id)
         if log.log_type != "planned":
             raise ValidationFailed("仅计划穿搭可确认")
         items = await self._items_of(log)
+        if not force:
+            await self._check_duplicate(log.worn_date, "actual", items, log.outfit_id)
         log.log_type = "actual"
         log.confirmed_at = datetime.now(UTC)
-        profile = await self.session.get(UserProfile, self.user_id)
-        if profile and profile.latitude is not None:
-            snap = await self.weather.snapshot_for_date(float(profile.latitude), float(profile.longitude), log.worn_date)
-            if snap:
-                log.weather_snapshot = snap
-        updated = await self._apply_counts(items, log.worn_date, +1, log.outfit_id)
+        if snapshot:
+            log.weather_snapshot = snapshot
+        updated = await self._sync_counts(items, log.outfit_id)
         await self.session.commit()
         return {"id": str(log.id), "log_type": log.log_type, "updated_item_stats": updated}
 
     async def delete(self, log_id: UUID) -> dict:
+        await self._lock_history()
         log = await self._get(log_id)
         items = await self._items_of(log)
-        if log.log_type == "actual":
-            await self._apply_counts(items, log.worn_date, -1, log.outfit_id)
-            for item, _ in items:
-                await self._recompute_last_worn(item.id)
         log.deleted_at = datetime.now(UTC)
+        await self.session.flush()
+        if log.log_type == "actual":
+            await self._sync_counts(items, log.outfit_id)
         await self.session.commit()
         return {"deleted": True}
 
-    async def suggestions(self) -> dict:
-        today = date.today()
+    async def suggestions(self, target: date | None = None) -> dict:
+        # The server may run in UTC, so the client's local date decides what "today" is.
+        today = target or date.today()
         planned = (
             await self.session.execute(
                 select(WearLog)
@@ -187,33 +197,104 @@ class WearLogService:
                     WearLog.log_type == "planned",
                     WearLog.deleted_at.is_(None),
                 )
-                .options(selectinload(WearLog.outfit))
+                .options(
+                    selectinload(WearLog.outfit)
+                    .selectinload(Outfit.featured_render)
+                    .selectinload(OutfitRender.image_asset),
+                    selectinload(WearLog.items).selectinload(WearLogItem.item),
+                )
                 .limit(1)
             )
         ).scalar_one_or_none()
+        today_actual = (
+            await self.session.execute(
+                select(WearLog)
+                .where(
+                    WearLog.user_id == self.user_id,
+                    WearLog.worn_date == today,
+                    WearLog.log_type == "actual",
+                    WearLog.deleted_at.is_(None),
+                )
+                .options(
+                    selectinload(WearLog.outfit)
+                    .selectinload(Outfit.featured_render)
+                    .selectinload(OutfitRender.image_asset),
+                    selectinload(WearLog.items).selectinload(WearLogItem.item),
+                )
+                .order_by(WearLog.created_at.desc())
+            )
+        ).scalars().unique().all()
         frequent = (
             await self.session.execute(
                 select(Outfit)
                 .where(Outfit.user_id == self.user_id, Outfit.deleted_at.is_(None), Outfit.wear_count > 0)
+                .options(selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset))
                 .order_by(Outfit.wear_count.desc())
-                .limit(3)
+                .limit(6)
             )
-        ).scalars().all()
+        ).scalars().unique().all()
+        recent = (
+            await self.session.execute(
+                select(Outfit)
+                .where(Outfit.user_id == self.user_id, Outfit.deleted_at.is_(None))
+                .options(
+                    selectinload(Outfit.layers),
+                    selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset),
+                )
+                .order_by(Outfit.created_at.desc())
+                .limit(8)
+            )
+        ).scalars().unique().all()
         return {
             "planned_today": self._log_brief(planned) if planned else None,
+            "today_actual": [self._log_brief(log) for log in today_actual],
             "frequent_outfits": [
-                {
-                    "id": str(o.id),
-                    "name": o.name,
-                    "cover_url": sign_image_url(self.settings, o.cover_image_id, "200", self.user_id)
-                    if o.cover_image_id
-                    else None,
-                    "wear_count": o.wear_count,
-                }
+                self._outfit_suggestion_card(o, size="600")
                 for o in frequent
+            ],
+            "recent_outfits": [
+                self._outfit_suggestion_card(o, size="600", include_counts=True)
+                for o in recent
             ],
             "weather_recommended": [],
         }
+
+    def _outfit_suggestion_card(self, o: Outfit, *, size: str = "600", include_counts: bool = False) -> dict:
+        cover_url, _, cover_is_ai, cover_ai_mode = resolve_outfit_cover(self.settings, o, self.user_id, size=size)
+        card = {
+            "id": str(o.id),
+            "name": o.name,
+            "cover_url": cover_url,
+            "cover_is_ai": cover_is_ai,
+            "cover_ai_mode": cover_ai_mode,
+            "wear_count": o.wear_count,
+        }
+        if include_counts:
+            card["cover_status"] = o.cover_status
+            card["item_count"] = len(o.layers or [])
+        return card
+
+    async def _lock_history(self) -> None:
+        # Serialize check + write for this closet, including concurrent retries.
+        await self.session.execute(select(User.id).where(User.id == self.user_id).with_for_update())
+
+    async def _check_date(self, worn_date: date) -> None:
+        profile = await self.session.get(UserProfile, self.user_id)
+        today = resolve_local_now(profile.timezone if profile else None, self.settings.ASSISTANT_DAILY_DEFAULT_TIMEZONE).date()
+        if worn_date > today:
+            raise ValidationFailed("未来日期只能加入计划，请到当天再确认穿着")
+
+    async def _check_duplicate(self, day: date, kind: str, items: list[tuple[Item, str]], outfit_id: UUID | None) -> None:
+        logs = (await self.session.scalars(
+            select(WearLog).where(
+                WearLog.user_id == self.user_id, WearLog.worn_date == day,
+                WearLog.log_type == kind, WearLog.deleted_at.is_(None),
+            ).options(selectinload(WearLog.items))
+        )).all()
+        ids = {item.id for item, _ in items}
+        for log in logs:
+            if (outfit_id and log.outfit_id == outfit_id) or {i.item_id for i in log.items} == ids:
+                raise Conflict("DUPLICATE_WEAR_LOG", "这天已安排过该组合" if kind == "planned" else "这天已记录过该组合")
 
     async def _get(self, log_id: UUID) -> WearLog:
         log = (
@@ -243,10 +324,10 @@ class WearLogService:
         ).scalars().all()
         by_id = {i.id: i for i in rows}
         result = []
-        for iid in ids:
+        for iid in dict.fromkeys(ids):
             item = by_id.get(iid)
             if not item:
-                continue
+                raise ValidationFailed("单品不存在，请重新选择")
             slot = CATEGORY_BY_ID.get(item.category_id).slot if CATEGORY_BY_ID.get(item.category_id) else "top"
             result.append((item, slot))
         return result
@@ -259,45 +340,34 @@ class WearLogService:
         by_id = {i.id: i for i in rows}
         return [(by_id[r.item_id], r.slot) for r in log.items if r.item_id in by_id]
 
-    async def _apply_counts(
-        self, items: list[tuple[Item, str]], worn_date: date, delta: int, outfit_id: UUID | None
+    async def _sync_counts(
+        self, items: list[tuple[Item, str]], outfit_id: UUID | None
     ) -> list[dict]:
+        await self.session.flush()
+        actual = (
+            WearLog.user_id == self.user_id, WearLog.log_type == "actual", WearLog.deleted_at.is_(None),
+        )
+        rows = await self.session.execute(
+            select(WearLogItem.item_id, func.count(), func.max(WearLog.worn_date))
+            .join(WearLog).where(*actual, WearLogItem.item_id.in_([i.id for i, _ in items]))
+            .group_by(WearLogItem.item_id)
+        )
+        by_id = {iid: (count, last) for iid, count, last in rows}
         updated = []
         for item, _ in items:
-            item.wear_count = max(0, item.wear_count + delta)
-            if delta > 0:
-                item.last_worn_at = worn_date if not item.last_worn_at or worn_date >= item.last_worn_at else item.last_worn_at
-            updated.append(
-                {
-                    "item_id": str(item.id),
-                    "wear_count": item.wear_count,
-                    "last_worn_at": item.last_worn_at.isoformat() if item.last_worn_at else None,
-                    "cost_per_wear": cost_per_wear(item.purchase_price, item.wear_count),
-                }
-            )
+            item.wear_count, item.last_worn_at = by_id.get(item.id, (0, None))
+            updated.append({
+                "item_id": str(item.id), "wear_count": item.wear_count,
+                "last_worn_at": item.last_worn_at.isoformat() if item.last_worn_at else None,
+                "cost_per_wear": cost_per_wear(item.purchase_price, item.wear_count),
+            })
         if outfit_id:
             outfit = await self.session.get(Outfit, outfit_id)
             if outfit:
-                outfit.wear_count = max(0, outfit.wear_count + delta)
-                if delta > 0:
-                    outfit.last_worn_at = worn_date
+                outfit.wear_count, outfit.last_worn_at = (await self.session.execute(
+                    select(func.count(), func.max(WearLog.worn_date)).where(*actual, WearLog.outfit_id == outfit_id)
+                )).one()
         return updated
-
-    async def _recompute_last_worn(self, item_id: UUID) -> None:
-        last = (
-            await self.session.execute(
-                select(func.max(WearLog.worn_date))
-                .join(WearLogItem, WearLogItem.wear_log_id == WearLog.id)
-                .where(
-                    WearLogItem.item_id == item_id,
-                    WearLog.log_type == "actual",
-                    WearLog.deleted_at.is_(None),
-                )
-            )
-        ).scalar_one()
-        item = await self.session.get(Item, item_id)
-        if item:
-            item.last_worn_at = last
 
     async def _snapshot(self, worn_date: date) -> dict | None:
         profile = await self.session.get(UserProfile, self.user_id)
@@ -310,8 +380,17 @@ class WearLogService:
         name = None
         if log.outfit:
             name = log.outfit.name
-            if log.outfit.cover_image_id:
-                cover = sign_image_url(self.settings, log.outfit.cover_image_id, "200", self.user_id)
+            cover, _, _, _ = resolve_outfit_cover(self.settings, log.outfit, self.user_id, size="200")
+        brief_items = []
+        for row in log.items or []:
+            item = getattr(row, "item", None)
+            if not item:
+                continue
+            asset_id = item.cutout_image_id or item.original_image_id
+            thumb = sign_image_url(self.settings, asset_id, "200", self.user_id) if asset_id else None
+            if not cover and thumb:
+                cover = thumb
+            brief_items.append({"id": str(item.id), "name": item.name, "thumb_url": thumb})
         return {
             "id": str(log.id),
             "log_type": log.log_type,
@@ -319,5 +398,8 @@ class WearLogService:
             "outfit_name": name,
             "cover_url": cover,
             "item_count": len(log.items or []),
+            "items": brief_items,
             "occasions": log.occasions or [],
+            "note": log.note,
+            "location": log.location,
         }

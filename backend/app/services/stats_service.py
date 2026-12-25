@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from collections import Counter, defaultdict
+from datetime import timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -8,14 +9,27 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.domain.categories import CATEGORY_BY_ID
+from app.core.local_time import resolve_local_now
+from app.core.security import sign_image_url
+from app.domain.categories import CATEGORY_BY_ID, PENDING_CATEGORY_ID, effective_warmth
 from app.domain.colors import color_payload
-from app.domain.enums import ItemStatus
+from app.domain.enums import ItemStatus, Slot
+from app.domain.temperature import BAND_BY_KEY, TEMPERATURE_BANDS
 from app.models.item import Item
 from app.models.outfit import Outfit
-from app.models.user import UserSettings
+from app.models.user import UserProfile, UserSettings
 from app.models.wear_log import WearLog, WearLogItem
 from app.services.serializers import cost_per_wear, money
+
+
+# Bags and accessories mostly default to warmth 1 and would hide real gaps in hot weather.
+WARMTH_RELEVANT_SLOTS = {Slot.TOP, Slot.BOTTOM, Slot.OUTER, Slot.ONEPIECE, Slot.SHOES}
+
+
+def _gap_level(available: int) -> str | None:
+    if available < 4:
+        return "severe"
+    return "few" if available <= 8 else None
 
 
 class StatsService:
@@ -36,7 +50,9 @@ class StatsService:
         disposed = [i for i in items if i.status == "disposed"]
         total_value = sum((i.purchase_price or Decimal("0")) for i in counted)
         without_price = sum(1 for i in counted if i.purchase_price is None)
-        cutoff = date.today() - timedelta(days=90)
+        profile = await self.session.get(UserProfile, self.user_id)
+        today = resolve_local_now(profile.timezone if profile else None, self.settings.ASSISTANT_DAILY_DEFAULT_TIMEZONE).date()
+        cutoff = today - timedelta(days=89)
         worn_90 = {
             r[0]
             for r in (
@@ -47,7 +63,7 @@ class StatsService:
                         WearLog.user_id == self.user_id,
                         WearLog.log_type == "actual",
                         WearLog.deleted_at.is_(None),
-                        WearLog.worn_date >= cutoff,
+                        WearLog.worn_date.between(cutoff, today),
                     )
                 )
             ).all()
@@ -58,7 +74,7 @@ class StatsService:
         never_worn = sum(1 for i in active if i.wear_count == 0)
         settings = await self.session.get(UserSettings, self.user_id)
         threshold = settings.dormant_threshold_days if settings else 90
-        dormant_cut = date.today() - timedelta(days=threshold)
+        dormant_cut = today - timedelta(days=threshold)
         dormant = sum(
             1
             for i in active
@@ -167,7 +183,9 @@ class StatsService:
                 )
             )
         ).scalars().all()
-        dormant_cut = date.today() - timedelta(days=threshold)
+        profile = await self.session.get(UserProfile, self.user_id)
+        today = resolve_local_now(profile.timezone if profile else None, self.settings.ASSISTANT_DAILY_DEFAULT_TIMEZONE).date()
+        dormant_cut = today - timedelta(days=threshold)
         if kind == "never_worn":
             picked = [i for i in items if i.wear_count == 0]
         elif kind == "dormant":
@@ -194,26 +212,102 @@ class StatsService:
                     "wear_count": i.wear_count,
                     "cost_per_wear": cost_per_wear(i.purchase_price, i.wear_count) or ("尚未穿着" if i.wear_count == 0 else None),
                     "last_worn_at": i.last_worn_at.isoformat() if i.last_worn_at else None,
+                    "thumb_url": self._thumb_url(i),
                 }
                 for i in picked
             ],
         }
 
     async def temperature(self) -> dict:
-        sample = (
+        rows = (
             await self.session.execute(
-                select(func.count()).select_from(WearLog).where(
+                select(WearLog.id, WearLog.weather_snapshot).where(
                     WearLog.user_id == self.user_id,
                     WearLog.log_type == "actual",
                     WearLog.deleted_at.is_(None),
-                    WearLog.weather_snapshot.is_not(None),
                 )
             )
-        ).scalar_one()
+        ).all()
+        # A JSON null snapshot is not SQL NULL, so filter on the band key itself.
+        band_by_log = {
+            log_id: snapshot["temperature_band"]
+            for log_id, snapshot in rows
+            if snapshot and snapshot.get("temperature_band") in BAND_BY_KEY
+        }
+        sample = len(band_by_log)
         required = self.settings.TEMPERATURE_INSIGHT_MIN_SAMPLES
         if sample < required:
             return {"sufficient": False, "sample_size": sample, "required": required}
-        return {"sufficient": True, "sample_size": sample, "bands": []}
+
+        active = (
+            await self.session.execute(
+                select(Item).where(
+                    Item.user_id == self.user_id,
+                    Item.deleted_at.is_(None),
+                    Item.status == ItemStatus.ACTIVE,
+                    Item.category_id != PENDING_CATEGORY_ID,
+                )
+            )
+        ).scalars().all()
+        clothing = [
+            i
+            for i in active
+            if (cat := CATEGORY_BY_ID.get(i.category_id)) and cat.slot in WARMTH_RELEVANT_SLOTS
+        ]
+        by_id = {i.id: i for i in clothing}
+        worn_rows = (
+            await self.session.execute(
+                select(WearLogItem.wear_log_id, WearLogItem.item_id)
+                .join(WearLog, WearLog.id == WearLogItem.wear_log_id)
+                .where(
+                    WearLog.user_id == self.user_id,
+                    WearLog.log_type == "actual",
+                    WearLog.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        log_counts = Counter(band_by_log.values())
+        item_counts: dict[str, Counter] = defaultdict(Counter)
+        for log_id, item_id in worn_rows:
+            band_key = band_by_log.get(log_id)
+            if band_key and item_id in by_id:
+                item_counts[band_key][item_id] += 1
+
+        bands = []
+        for band in TEMPERATURE_BANDS:
+            worn = log_counts.get(band.key, 0)
+            if not worn:
+                continue
+            available = sum(
+                1
+                for i in clothing
+                if band.warmth_min <= effective_warmth(i.warmth_level, i.category_id) <= band.warmth_max
+            )
+            bands.append(
+                {
+                    "band": band.key,
+                    "band_text": band.name_zh,
+                    "range": {"min": band.min_temp, "max": band.max_temp},
+                    "wear_count": worn,
+                    "top_items": [
+                        {
+                            "id": str(item_id),
+                            "name": by_id[item_id].name,
+                            "thumb_url": self._thumb_url(by_id[item_id]),
+                            "count": count,
+                        }
+                        for item_id, count in item_counts[band.key].most_common(3)
+                    ],
+                    "available_items": available,
+                    "gap_warning": _gap_level(available) is not None,
+                    "gap_level": _gap_level(available),
+                }
+            )
+        return {"sufficient": True, "sample_size": sample, "bands": bands}
+
+    def _thumb_url(self, item: Item) -> str | None:
+        asset_id = item.cutout_image_id or item.original_image_id
+        return sign_image_url(self.settings, asset_id, "200", self.user_id) if asset_id else None
 
     async def sustainability(self) -> dict:
         items = (
@@ -227,7 +321,13 @@ class StatsService:
             "reached_count": len(reached),
             "reached_ratio": (len(reached) / len(items)) if items else 0,
             "progress": [
-                {"id": str(i.id), "name": i.name, "wear_count": i.wear_count, "ratio": min(1, i.wear_count / 30)}
+                {
+                    "id": str(i.id),
+                    "name": i.name,
+                    "wear_count": i.wear_count,
+                    "ratio": min(1, i.wear_count / 30),
+                    "thumb_url": self._thumb_url(i),
+                }
                 for i in sorted(items, key=lambda x: -x.wear_count)[:20]
             ],
         }

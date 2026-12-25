@@ -5,11 +5,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.core.errors import AppError, ValidationFailed
 from app.core.ids import uuid7
+from app.domain.styling import avoid_suede
 from app.domain.temperature import band_for_temperature, build_advice, decision_temperature
 from app.domain.weather_codes import lookup_weather_code
 from app.models.user import UserProfile
@@ -48,54 +50,81 @@ class WeatherService:
         payload, is_cached, is_stale, age, fetched_at = await self._cached(
             lat, lon, "current", ttl=self.settings.WEATHER_CACHE_CURRENT_TTL
         )
-        if payload is None:
+        if payload is None or is_stale:
             try:
                 current, today = await self.provider.get_current(lat, lon)
                 payload = {
                     "current": current.__dict__ | {"observed_at": current.observed_at.isoformat()},
                     "today": self._daily_dict(today),
-                    "location": {"name": loc_name, "latitude": lat, "longitude": lon, "timezone": tz},
                 }
                 await self._store(lat, lon, "current", None, payload, self.settings.WEATHER_CACHE_CURRENT_TTL)
+                await self.session.commit()
                 is_cached, is_stale, age, fetched_at = False, False, 0, datetime.now(UTC)
             except Exception as exc:
                 if payload is None:
                     raise AppError("WEATHER_UNAVAILABLE", "天气服务暂时不可用", 424) from exc
-        return self._present_current(payload, is_cached, is_stale, age, fetched_at)
+        # Never expose a previous caller's location, including on legacy cache hits.
+        location = {"name": loc_name, "latitude": lat, "longitude": lon, "timezone": tz}
+        return self._present_current({**payload, "location": location}, is_cached, is_stale, age, fetched_at)
 
     async def forecast(self, lat: float | None, lon: float | None, user_id: UUID | None, days: int = 7) -> dict:
         lat, lon, loc_name, tz = await self._resolve_location(lat, lon, user_id)
         payload, is_cached, is_stale, age, fetched_at = await self._cached(
             lat, lon, "forecast", ttl=self.settings.WEATHER_CACHE_FORECAST_TTL
         )
-        if payload is None:
+        if payload is None or is_stale:
             try:
-                daily = await self.provider.get_forecast(lat, lon, days)
+                daily = await self.provider.get_forecast(lat, lon, max(days, 16))
                 payload = {
                     "daily": [self._daily_dict(d) for d in daily],
-                    "location": {"name": loc_name, "timezone": tz},
                 }
                 await self._store(lat, lon, "forecast", None, payload, self.settings.WEATHER_CACHE_FORECAST_TTL)
+                await self.session.commit()
                 is_cached = False
                 is_stale = False
             except Exception as exc:
-                raise AppError("WEATHER_UNAVAILABLE", "天气服务暂时不可用", 424) from exc
+                if payload is None:
+                    raise AppError("WEATHER_UNAVAILABLE", "天气服务暂时不可用", 424) from exc
         days = min(16, max(1, days))
         daily = [self._enrich_daily(d) for d in (payload.get("daily") or [])[:days]]
         return {
-            "location": payload.get("location") or {"name": loc_name, "timezone": tz},
+            "location": {"name": loc_name, "timezone": tz},
             "is_cached": is_cached,
             "is_stale": is_stale,
             "daily": daily,
         }
 
     async def archive(self, lat: float, lon: float, start: date, end: date) -> dict:
-        payload, *_ = await self._cached(lat, lon, "archive", date_key=start, ttl=None)
-        if payload is None:
-            daily = await self.provider.get_archive(lat, lon, start, end)
-            payload = {"daily": [self._daily_dict(d) for d in daily]}
-            await self._store(lat, lon, "archive", start, payload, None)
-        return {"daily": [self._enrich_daily(d) for d in payload.get("daily") or []]}
+        if end < start:
+            raise ValidationFailed("结束日期不能早于开始日期")
+        glat, glon = self.grid(lat, lon)
+        rows = await self.session.scalars(
+            select(WeatherCache).where(
+                WeatherCache.grid_lat == glat, WeatherCache.grid_lon == glon,
+                WeatherCache.data_type == "archive", WeatherCache.date_key.between(start, end),
+            )
+        )
+        # Old entries may contain an entire range under its first date.
+        days = {
+            row.date_key: day for row in rows for day in row.payload.get("daily", [])
+            if day.get("date") == row.date_key.isoformat()
+        }
+        if len(days) < (end - start).days + 1:
+            fetched = await self.provider.get_archive(lat, lon, start, end)
+            missing = {d.date: self._daily_dict(d) for d in fetched if start <= d.date <= end and d.date not in days}
+            if missing:
+                stmt = insert(WeatherCache).values([
+                    {
+                        "id": uuid7(), "grid_lat": glat, "grid_lon": glon,
+                        "data_type": "archive", "date_key": key,
+                        "payload": {"daily": [day]}, "provider": self.provider.name,
+                    }
+                    for key, day in missing.items()
+                ])
+                await self.session.execute(stmt.on_conflict_do_nothing(constraint="uq_weather_grid"))
+                await self.session.commit()
+                days.update(missing)
+        return {"daily": [self._enrich_daily(days[key]) for key in sorted(days)]}
 
     async def snapshot_for_date(self, lat: float, lon: float, target: date) -> dict | None:
         today = date.today()
@@ -157,7 +186,7 @@ class WeatherService:
             stmt = stmt.where(WeatherCache.date_key == date_key)
         else:
             stmt = stmt.where(WeatherCache.date_key.is_(None))
-        row = (await self.session.execute(stmt)).scalar_one_or_none()
+        row = (await self.session.execute(stmt.order_by(WeatherCache.fetched_at.desc()).limit(1))).scalar_one_or_none()
         if not row:
             return None, False, False, 0, None
         age = int((datetime.now(UTC) - row.fetched_at).total_seconds())
@@ -168,18 +197,39 @@ class WeatherService:
 
     async def _store(self, lat: float, lon: float, data_type: str, date_key: date | None, payload: dict, ttl: int | None) -> None:
         glat, glon = self.grid(lat, lon)
-        row = WeatherCache(
-            id=uuid7(),
-            grid_lat=glat,
-            grid_lon=glon,
-            data_type=data_type,
-            date_key=date_key,
-            payload=payload,
-            provider=self.provider.name,
-            fetched_at=datetime.now(UTC),
-            expires_at=(datetime.now(UTC) + timedelta(seconds=ttl)) if ttl else None,
+        stmt = select(WeatherCache).where(
+            WeatherCache.grid_lat == glat,
+            WeatherCache.grid_lon == glon,
+            WeatherCache.data_type == data_type,
         )
-        self.session.add(row)
+        if date_key:
+            stmt = stmt.where(WeatherCache.date_key == date_key)
+        else:
+            stmt = stmt.where(WeatherCache.date_key.is_(None))
+        existing = list((await self.session.execute(stmt.order_by(WeatherCache.fetched_at.desc()))).scalars().all())
+        now = datetime.now(UTC)
+        expires = (now + timedelta(seconds=ttl)) if ttl else None
+        if existing:
+            primary = existing[0]
+            primary.payload = payload
+            primary.provider = self.provider.name
+            primary.fetched_at = now
+            primary.expires_at = expires
+            for dup in existing[1:]:
+                await self.session.delete(dup)
+        else:
+            row = WeatherCache(
+                id=uuid7(),
+                grid_lat=glat,
+                grid_lon=glon,
+                data_type=data_type,
+                date_key=date_key,
+                payload=payload,
+                provider=self.provider.name,
+                fetched_at=now,
+                expires_at=expires,
+            )
+            self.session.add(row)
         await self.session.flush()
 
     def _daily_dict(self, d: DailyWeather) -> dict:
@@ -242,8 +292,11 @@ class WeatherService:
             "advice": {
                 "band": advice["band"],
                 "headline": advice["headline"],
+                "description": advice["description"],
+                "skeleton": advice["skeleton"],
                 "layers": advice["layers"],
                 "warmth_range": advice["warmth_range"],
+                "avoid_suede": avoid_suede({**today, "severity": code.severity}),
                 "notes": advice["notes"],
             },
         }

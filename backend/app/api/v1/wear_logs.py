@@ -1,3 +1,4 @@
+from datetime import date as date_type
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -26,12 +27,13 @@ async def create_log(
 @router.post("/{log_id}/confirm")
 async def confirm_log(
     log_id: UUID,
+    force: bool = False,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
     weather=Depends(weather_service_dep),
 ):
-    return await WearLogService(session, settings, weather, user.id).confirm(log_id)
+    return await WearLogService(session, settings, weather, user.id).confirm(log_id, force=force)
 
 
 @router.delete("/{log_id}")
@@ -47,9 +49,10 @@ async def delete_log(
 
 @router.get("/suggestions")
 async def suggestions(
+    date: date_type | None = None,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
     weather=Depends(weather_service_dep),
 ):
-    return await WearLogService(session, settings, weather, user.id).suggestions()
+    return await WearLogService(session, settings, weather, user.id).suggestions(date)

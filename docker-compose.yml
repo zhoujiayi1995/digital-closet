@@ -68,9 +68,6 @@ services:
         INSTALL_REMBG: "false"
     command: arq app.workers.main.WorkerSettings
     env_file: .env
-    environment:
-      OMP_NUM_THREADS: "2"
-      ONNXRUNTIME_INTRA_OP_NUM_THREADS: "2"
     volumes:
       - images:/data/images
     restart: always
@@ -82,7 +79,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2G
+          memory: 512M
 
   web:
     build: ./frontend

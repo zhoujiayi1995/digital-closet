@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.0 |
+| 文档版本 | v1.1（依据首轮实现的落地反馈修订了对比度、圆角、阴影与输入框规则） |
 | 设计风格 | 日系杂志风（Editorial / 誌面レイアウト） |
 | 主题 | 浅色「生成」kinari / 深色「墨」sumi |
 | 适配 | 移动端优先，360px 至 1920px |
@@ -48,8 +48,8 @@
 
 | 禁止 | 原因 |
 | --- | --- |
-| 卡片投影（box-shadow） | 与发丝细线的结构语言冲突，且在深色主题下几乎不可见 |
-| 大圆角（> 4px） | 圆角越大越「App 感」，越远离杂志的印刷质感 |
+| 内容区块使用卡片投影 | 与发丝细线的结构语言冲突。投影仅允许用于面板与浮层，见 5.4 |
+| 大圆角（> 8px） | 圆角越大越「App 感」，越远离杂志的印刷质感。图片容器一律为 0，见 R5 |
 | 渐变背景 | 与纸质感冲突 |
 | 大面积彩色填充 | 与衣物图片争夺注意力 |
 | 多种点缀色并用 | 破坏克制感 |
@@ -71,11 +71,11 @@
 | `--bg-sunken` | `#F2EEE8` | 输入框、下沉区域 |
 | `--bg-image` | `#F5F2ED` | **图片容器底色（不跟随主题）** |
 | `--fg-primary` | `#1A1A1A` | 主文字（墨色，非纯黑） |
-| `--fg-secondary` | `#6B6660` | 次要文字 |
-| `--fg-tertiary` | `#9B958C` | 辅助文字、占位符 |
+| `--fg-secondary` | `#57524C` | 次要文字 |
+| `--fg-tertiary` | `#7D766D` | 辅助文字、占位符 |
 | `--fg-inverse` | `#FAF8F5` | 反色文字（深色底上） |
-| `--line-hairline` | `#E5E0D8` | 发丝分隔线 |
-| `--line-strong` | `#CFC8BC` | 强调边框、输入框边框 |
+| `--line-hairline` | `#DED8CE` | 发丝分隔线 |
+| `--line-strong` | `#C4BCAE` | 强调边框、输入框边框 |
 | `--line-focus` | `#1A1A1A` | 焦点环 |
 | `--accent` | `#2E3A4D` | 点缀色（藏青 / 紺） |
 | `--accent-weak` | `#E8EAEF` | 点缀色的极浅填充 |
@@ -93,10 +93,10 @@
 | `--bg-image` | `#F5F2ED` | **图片容器底色（与浅色主题相同）** |
 | `--fg-primary` | `#F0EDE6` | 主文字（宣纸白） |
 | `--fg-secondary` | `#A29B90` | 次要文字 |
-| `--fg-tertiary` | `#6E6860` | 辅助文字、占位符 |
+| `--fg-tertiary` | `#8A837A` | 辅助文字、占位符 |
 | `--fg-inverse` | `#15130F` | 反色文字 |
-| `--line-hairline` | `#2E2A24` | 发丝分隔线 |
-| `--line-strong` | `#423D35` | 强调边框 |
+| `--line-hairline` | `#33302A` | 发丝分隔线 |
+| `--line-strong` | `#4A443B` | 强调边框 |
 | `--line-focus` | `#F0EDE6` | 焦点环 |
 | `--accent` | `#8FA5C4` | 点缀色（淡藏青，深底上提亮） |
 | `--accent-weak` | `#1F2530` | 点缀色的极浅填充 |
@@ -107,7 +107,7 @@
 | Token | 浅色 | 深色 | 用途 |
 | --- | --- | --- | --- |
 | `--semantic-success` | `#4A7C3F` | `#7FA872` | 成功、达标 |
-| `--semantic-warning` | `#B8862B` | `#D9A94A` | 提醒、注意 |
+| `--semantic-warning` | `#966D1F` | `#D9A94A` | 提醒、注意 |
 | `--semantic-danger` | `#A33B2A` | `#C4674F` | 删除、错误 |
 | `--semantic-info` | `#2E3A4D` | `#8FA5C4` | 中性信息 |
 
@@ -115,15 +115,17 @@
 
 用于天气卡、日历、统计图表。低饱和，与整体调性一致。
 
+浅色主题下的取值比后端 `TemperatureBandDef` 中的展示色更深一档，因为前端会用这些颜色直接绘制文字（如首页的体感温度区间），必须满足 4.5:1。后端返回的 `color_light` / `color_dark` 仅用于封面渲染等非文字场景，两者不必一致。
+
 | 温度带 | 浅色 | 深色 |
 | --- | --- | --- |
-| `frigid` 严寒 | `#5B7C9E` | `#7B9CBE` |
-| `cold` 寒冷 | `#7A96B5` | `#95B1D0` |
-| `cool` 微凉 | `#6F9483` | `#8DB2A1` |
-| `mild` 温和 | `#8A9B6B` | `#A8B989` |
-| `warm` 温热 | `#C09545` | `#D4A95C` |
-| `hot` 炎热 | `#C87F4E` | `#DC9366` |
-| `sweltering` 酷热 | `#B44E3E` | `#C86D5C` |
+| `frigid` 严寒 | `#4D6E91` | `#7B9CBE` |
+| `cold` 寒冷 | `#63819F` | `#95B1D0` |
+| `cool` 微凉 | `#5B806F` | `#8DB2A1` |
+| `mild` 温和 | `#74854F` | `#A8B989` |
+| `warm` 温热 | `#9A7331` | `#D4A95C` |
+| `hot` 炎热 | `#A9673A` | `#DC9366` |
+| `sweltering` 酷热 | `#9C4232` | `#C86D5C` |
 
 ### 2.5 画布底色（不参与主题切换）
 
@@ -142,14 +144,17 @@
 
 | 组合 | 对比度 | WCAG |
 | --- | --- | --- |
-| 浅色 `--fg-primary` on `--bg-base` | 16.1:1 | AAA |
-| 浅色 `--fg-secondary` on `--bg-base` | 5.9:1 | AA |
-| 浅色 `--fg-tertiary` on `--bg-base` | 3.2:1 | AA Large（仅用于非关键辅助文字） |
-| 深色 `--fg-primary` on `--bg-base` | 15.4:1 | AAA |
-| 深色 `--fg-secondary` on `--bg-base` | 7.2:1 | AAA |
-| 深色 `--fg-tertiary` on `--bg-base` | 3.4:1 | AA Large |
+| 浅色 `--fg-primary` on `--bg-base` | 16.4:1 | AAA |
+| 浅色 `--fg-secondary` on `--bg-base` | 7.3:1 | AAA |
+| 浅色 `--fg-tertiary` on `--bg-base` | 4.2:1 | AA Large；正文尺寸下接近 AA 下限 |
+| 浅色 `--semantic-warning` on `--bg-base` | 4.4:1 | AA |
+| 深色 `--fg-primary` on `--bg-base` | 15.9:1 | AAA |
+| 深色 `--fg-secondary` on `--bg-base` | 6.7:1 | AA |
+| 深色 `--fg-tertiary` on `--bg-base` | 5.0:1 | AA |
 
-`--fg-tertiary` 仅用于占位符与装饰性文字，不承载关键信息。
+`--fg-tertiary` 相比初版整体加深了一档。初版的 3.2:1 意味着它只能用于装饰，但实际开发中它承担了导航英文标签、单品元信息、日历温度等真实信息，层级一旦靠它区分就会糊掉。加深后它可以正常承载辅助信息，同时与 `--fg-secondary` 仍有明显区隔。
+
+温度带色在浅色主题下均不低于 4:1，可直接用于文字。
 
 ---
 
@@ -209,18 +214,22 @@
 
 极端对比是日系杂志风的核心，因此阶梯跨度比常规设计系统更大。
 
-| Token | 桌面 | 移动 | 字重 | 字距 | 用途 |
-| --- | --- | --- | --- | --- | --- |
-| `--text-display` | 44 / 52 | 32 / 40 | 400 | -0.02em | 页面主标题（衬线） |
-| `--text-h1` | 30 / 40 | 26 / 34 | 400 | -0.01em | 区块标题（衬线） |
-| `--text-h2` | 22 / 32 | 20 / 28 | 500 | 0 | 次级标题 |
-| `--text-h3` | 17 / 26 | 16 / 24 | 500 | 0 | 卡片标题 |
-| `--text-body` | 15 / 25 | 15 / 25 | 400 | 0 | 正文 |
-| `--text-body-sm` | 13 / 21 | 13 / 21 | 400 | 0 | 次要正文 |
-| `--text-caption` | 12 / 18 | 12 / 18 | 400 | 0.01em | 说明文字 |
-| `--text-label` | 11 / 16 | 11 / 16 | 500 | **0.18em** | 大写英文标签 |
-| `--text-micro` | 10 / 14 | 10 / 14 | 500 | 0.12em | 编号、角标 |
-| `--text-metric` | 40 / 44 | 34 / 38 | 300 | -0.02em | 统计数字 |
+| Token 前缀 | Tailwind 类 | 桌面 | 移动 | 字重 | 字距 | 用途 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--text-display-*` | `text-display` | 44 / 52 | 32 / 40 | 400 | -0.02em | 页面主标题（衬线） |
+| `--text-h1-*` | `text-h1` | 30 / 40 | 26 / 34 | 400 | -0.01em | 区块标题（衬线） |
+| `--text-h2-*` | `text-h2` | 22 / 32 | 20 / 28 | 500 | 0 | 次级标题 |
+| `--text-h3-*` | `text-h3` | 17 / 26 | 16 / 24 | 500 | 0 | 卡片标题 |
+| `--text-body-*` | `text-body` | 15 / 25 | 15 / 25 | 400 | 0 | 正文 |
+| `--text-body-sm-*` | `text-body-sm` | 13 / 21 | 13 / 21 | 400 | 0 | 次要正文 |
+| `--text-caption-*` | `text-caption` | 12 / 18 | 12 / 18 | 400 | 0.01em | 说明文字 |
+| `--text-label-*` | `text-label` / `.label` | 11 / 16 | 11 / 16 | 500 | **0.18em** | 大写英文标签 |
+| `--text-micro-*` | `text-micro` | 10 / 14 | 10 / 14 | 500 | 0.12em | 编号、角标 |
+| `--text-metric-*` | `text-metric` / `.metric` | 40 / 44 | 34 / 38 | 300 | -0.02em | 统计数字 |
+
+每一级拆成 `-size` / `-leading` / `-tracking` / `-weight` 四个变量，在 `styles/tokens.css` 定义移动端取值，`@media (min-width: 1024px)` 覆盖为桌面取值；`tailwind.config.ts` 的 `fontSize` 引用这些变量，因此写 `text-h2` 就同时拿到字号、行高、字距和字重。
+
+**组件中不允许出现 `text-[Npx]` 这类硬编码字号。** 一旦绕过阶梯，各页的层级对比就会互相打架，这是初版实现里最严重的问题——全站曾有 45 处硬编码分散在 11 个文件。
 
 ### 4.3 标签样式（风格标志）
 
@@ -297,18 +306,28 @@ WARDROBE
 
 | Token | 值 | 用途 |
 | --- | --- | --- |
-| `--radius-none` | 0 | **默认**。图片容器、卡片、输入框、按钮 |
-| `--radius-sm` | 2px | 标签、角标 |
-| `--radius-md` | 4px | 弹窗、抽屉 |
+| `--radius-none` | 0 | **图片容器与画布元素，不得改动**（见 R5） |
+| `--radius-sm` | 2px | 角标、状态标记 |
+| `--radius-md` | 4px | 按钮、输入框、Chip、图标按钮 |
+| `--radius-lg` | 8px | 面板、弹窗、抽屉 |
 | `--radius-full` | 9999px | 仅头像与状态圆点 |
 
-绝大多数元素使用 `0`。这是与主流 App 视觉最直接的区分点。
+初版规定「绝大多数元素使用 0」，实测下来这让界面缺少可抓握的实体感，输入框与按钮尤其显得像未完成的线框。现在的分工是：**承载衣物图片的容器保持 0**，这是杂志图版感的来源，也是深色主题下浅色衣物可见性方案的一部分；**UI 控件用 4px，面板与浮层用 8px**，让可交互元素与纸面区分开。8px 是上限，不再往上。
 
 ### 5.4 阴影
 
-**全站不使用投影。** 层级通过背景色差（`--bg-elevated`）与发丝边框表达。
+**内容区块不使用投影**，层级通过留白与发丝线表达。
 
-唯一例外：移动端底部导航栏在滚动时需要与内容区分，使用一条顶部发丝线而非阴影。
+**面板与浮层可以使用极柔阴影**，配合 `--bg-elevated` 一起建立层级：
+
+| Token | 用途 |
+| --- | --- |
+| `--shadow-sm` | 设置项面板、内联确认框 |
+| `--shadow-md` | 底部抽屉、弹窗 |
+
+浅色主题下阴影用暖调低透明度（`rgba(26, 22, 17, 0.04~0.08)`），深色主题下改用纯黑并提高透明度，因为深色底上柔和阴影几乎不可见——这正是初版禁止投影的理由。解决办法不是放弃阴影，而是让阴影跟随主题，并始终与一条 `--line-hairline` 边框同时使用，保证深色主题下即使阴影失效，面板边界依然清晰。
+
+移动端底部导航栏仍使用一条顶部发丝线而非阴影。
 
 ---
 
@@ -367,13 +386,15 @@ WARDROBE
   --bg-elevated: #FFFFFF;
   --bg-sunken: #F2EEE8;
   --fg-primary: #1A1A1A;
-  --fg-secondary: #6B6660;
-  --fg-tertiary: #9B958C;
-  --line-hairline: #E5E0D8;
-  --line-strong: #CFC8BC;
+  --fg-secondary: #57524C;
+  --fg-tertiary: #7D766D;
+  --line-hairline: #DED8CE;
+  --line-strong: #C4BCAE;
   --accent: #2E3A4D;
   --accent-weak: #E8EAEF;
   --accent-alt: #A33B2A;
+  --shadow-sm: 0 1px 2px rgba(26, 22, 17, 0.05), 0 2px 8px rgba(26, 22, 17, 0.04);
+  --shadow-md: 0 2px 4px rgba(26, 22, 17, 0.06), 0 10px 28px rgba(26, 22, 17, 0.08);
   color-scheme: light;
 }
 
@@ -383,15 +404,19 @@ WARDROBE
   --bg-sunken: #0F0E0B;
   --fg-primary: #F0EDE6;
   --fg-secondary: #A29B90;
-  --fg-tertiary: #6E6860;
-  --line-hairline: #2E2A24;
-  --line-strong: #423D35;
+  --fg-tertiary: #8A837A;
+  --line-hairline: #33302A;
+  --line-strong: #4A443B;
   --accent: #8FA5C4;
   --accent-weak: #1F2530;
   --accent-alt: #C4674F;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 2px 4px rgba(0, 0, 0, 0.34), 0 10px 28px rgba(0, 0, 0, 0.4);
   color-scheme: dark;
 }
 ```
+
+语义色、温度带色与阴影同样按主题分组定义，组件里只写变量名。
 
 `color-scheme` 属性让浏览器原生控件（滚动条、表单默认样式）自动适配，省去大量手工覆盖。
 
@@ -481,62 +506,73 @@ export default {
 ```mermaid
 flowchart TB
     Root[应用] --> Today[今日]
+    Root --> Outfits[搭配]
+    Root -->|开启云端 AI| Advisor[顾问]
     Root --> Wardrobe[衣橱]
-    Root --> Create[创建]
-    Root --> Calendar[日历]
     Root --> Profile[我的]
 
     Today --> WeatherDetail[天气详情]
-    Today --> QuickLog[快捷记录]
-    Today --> Styling[AI 搭配]
+    Today --> Canvas[画布搭配]
+    Today --> Styling[灵感试搭]
 
-    Wardrobe --> ItemDetail[单品详情]
-    ItemDetail --> ItemEdit[编辑单品]
-    Wardrobe --> Outfits[搭配库]
-    Outfits --> OutfitDetail[搭配详情]
-
-    Create --> Upload[添加单品]
-    Create --> Canvas[画布搭配]
-    Create --> Styling
-
+    Outfits --> Canvas
+    Outfits --> Styling
+    Outfits --> Calendar[穿搭日历]
     Calendar --> DayDetail[某日详情]
-    DayDetail --> LogEdit[记录穿着]
 
-    Profile --> Stats[统计]
+    Wardrobe --> Upload[添加单品]
+    Wardrobe --> ItemDetail[单品详情]
+    Wardrobe --> BuyCheck[想买这件？]
+    Wardrobe --> Stats[统计]
+    ItemDetail -->|带入单品| Advisor
+    BuyCheck -->|带入照片| Advisor
+
     Profile --> Settings[设置]
-    Settings --> Theme[外观]
-    Settings --> Location[城市]
+    Profile --> Stats
+    Profile -->|关闭云端 AI| History[历史对话]
 ```
 
 ### 8.2 移动端底部导航
 
-五个位置，中间为凸出的创建入口：
+底栏拆成两块：左侧胶囊装四个标签，右侧是独立的「顾问」圆钮。圆钮只在用户开启云端 AI 时显示，关闭时胶囊占满整行：
 
 ```
-┌─────────────────────────────────────┐
-│                                     │
-│            页面内容区                 │
-│                                     │
-├─────────────────────────────────────┤
-│  今日   衣橱   ┌───┐   日历   我的    │
-│                │ + │                │
-│                └───┘                │
-└─────────────────────────────────────┘
++---------------------------------------------+
+|                                             |
+|                page content                 |
+|                                             |
+|  +------------------------------+  +-----+  |
+|  | Today  Outfits  Closet   Me  |  | AI  |  |
+|  +------------------------------+  +-----+  |
++---------------------------------------------+
 ```
 
 | 位置 | 图标 | 说明 |
 | --- | --- | --- |
-| 今日 | 太阳 / 月亮（依昼夜） | 首页，天气与今日建议 |
-| 衣橱 | 网格 | 单品与搭配（顶部分段切换） |
-| 创建 | 加号 | 点击弹出选择：添加单品 / 新建搭配 / AI 搭配 |
-| 日历 | 日历 | 月视图 |
-| 我的 | 圆点 | 统计与设置 |
+| 今日 | 太阳 | 首页，天气与今日建议 |
+| 搭配 | 图层 | 画册、自由画布、灵感试搭与日历 |
+| 衣橱 | 上衣 | 单品、衣柜数据与买前查重 |
+| 我的 | 人像 | 个人形象与设置 |
+| 顾问（独立圆钮） | 星星（紫色实心底） | 打开顾问半屏弹窗，不跳转页面 |
 
-导航栏样式：`--bg-base` 背景 + 顶部一条 `--line-hairline`，无阴影。选中态用 `--fg-primary` 文字加图标，未选中用 `--fg-tertiary`。**不使用彩色高亮**。
+星星图标只用于 AI 功能。画布页隐藏底栏。单品详情和「想买这件？」保留各自的提问按钮，因为它们会把当前衣服或照片带进对话。关闭云端 AI 后，「我的」页隐藏「个人穿搭笔记」卡片，也不再单独提供历史对话入口。
+
+导航栏样式：悬浮胶囊，`--bg-elevated` 背景，硬边框加硬阴影。选中态为 `--accent` 酸绿底黑字，未选中用 `--fg-tertiary`。「顾问」圆钮用 `--accent-violet` 底和 `--accent-violet-ink` 图标，直径 64px，与胶囊同高、间隔 10px，不高出胶囊，避免挡住上方的 AI 任务进度条。
+
+**顾问半屏弹窗**
+
+- 顾问没有独立页面，所有入口都在当前页面上打开同一个弹窗。旧地址 `/assistant` 会转到首页并打开弹窗。
+- 高度分两档：约 62% 和约 92% 屏高。点输入框时自动展开。
+- 遮罩为 40% 黑色，不模糊，保证能看到背后的穿搭或衣橱。
+- 下拉、点遮罩、点关闭、按 Esc 或系统返回键都能关闭，原页面的滚动位置不变。
+- 只有顶部把手和标题栏可以拖动，消息区只负责滚动。
+- 关闭后保留对话、未发送的内容和正在生成的回答。
 
 ### 8.3 桌面端布局
 
-宽度 ≥ 1024px 时切换为左侧竖排导航 + 右侧内容区。导航区宽 200px，使用竖排文字标签（中文 + 英文小标签），底部为主题切换。
+宽度 ≥ 1024px 时切换为左侧竖排导航 + 右侧内容区。导航区宽 220px，使用竖排文字标签（中文 + 英文小标签），底部为主题切换。选中项在导航区左内缘显示一条 `--accent` 竖线，英文小标签同时转为 `--accent`——这是全站唯一用颜色标记当前位置的地方。
+
+内容区在桌面端**左对齐**，不做水平居中。窄栏页面（设置、单品详情、AI 搭配）用 `max-w-*` 限宽但贴左边距排布，这样各页内容的起始位置一致；居中会让不同页面的左边界来回跳动。
 
 ---
 
@@ -713,13 +749,14 @@ flowchart TB
 
 ### 11.1 按钮
 
-| 类型 | 样式 |
-| --- | --- |
-| 主按钮 | `--fg-primary` 背景 + `--fg-inverse` 文字，无圆角，高 48px |
-| 次按钮 | 透明背景 + `--line-strong` 边框 + `--fg-primary` 文字 |
-| 文字按钮 | 纯文字 + 下方 1px 下划线，无内边距 |
-| 危险按钮 | `--accent-alt` 文字 + 同色边框 |
-| 禁用 | 透明度 0.4，禁止指针事件 |
+| 类型 | 类名 | 样式 |
+| --- | --- | --- |
+| 主按钮 | `.btn-primary` | `--fg-primary` 背景 + `--fg-inverse` 文字，`--radius-md`，最小高 48px |
+| 次按钮 | `.btn-ghost` | 透明背景 + `--line-strong` 边框 + `--fg-primary` 文字，`--radius-md` |
+| 文字按钮 | `.btn-text` | 纯文字 + 下方 1px 下划线，无内边距，hover 转 `--accent` |
+| 危险按钮 | `.btn-danger` | `--accent-alt` 文字 + 同色边框，最小高 44px |
+| 图标按钮 | `.btn-icon` | 无边框，44×44 触摸目标，hover 时加 `--bg-sunken` 底 |
+| 禁用 | — | 透明度 0.4，禁止指针事件 |
 
 **杂志风偏好文字按钮**。带下划线的纯文字链接（`查看全部 →`）应当是列表页「更多」入口的默认形态，而不是带边框的按钮。
 
@@ -727,20 +764,20 @@ flowchart TB
 
 ```css
 .input {
-  background: var(--bg-sunken);
-  border: none;
-  border-bottom: 1px solid var(--line-strong);
-  border-radius: 0;
-  padding: 12px 0;
-  font-size: var(--text-body);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-size: var(--text-body-size);
 }
 .input:focus {
-  border-bottom-color: var(--fg-primary);
+  border-color: var(--fg-primary);
   outline: none;
+  box-shadow: inset 0 0 0 1px var(--fg-primary);
 }
 ```
 
-只有下边框，无外框，聚焦时下边框加深。这是日系表单的典型处理，比四边框轻盈得多。
+初版只用下边框、底色为 `--bg-sunken`。问题在浅色主题下暴露得很彻底：`--bg-sunken`（`#F2EEE8`）与 `--bg-base`（`#FAF8F5`）差异太小，整个输入框只剩一条下划线，用户几乎看不出哪里可以输入。现在改为四边 1px 边框加 `--bg-elevated` 底色，聚焦时边框转为 `--fg-primary` 并叠一层 inset 描边加粗。轻盈感的损失，换来的是控件可见性，这个交换是必要的。
 
 ### 11.3 标签（Chip）
 
@@ -756,7 +793,7 @@ flowchart TB
 └─────────┘
 ```
 
-圆角 2px，高 32px，横向内边距 12px。
+圆角 `--radius-md`（4px），最小高 36px，横向内边距 14px。高度从初版的 32px 提到 36px，是为了在密集的筛选条里也能保证可点性。
 
 ### 11.4 空状态
 
@@ -782,8 +819,8 @@ flowchart TB
 
 | 场景 | 处理 |
 | --- | --- |
-| 列表首次加载 | 骨架屏，使用 `--bg-sunken` 色块，无动画（呼吸动画在此风格中显得躁动） |
-| 图片加载 | `--bg-image` 底色占位，加载完成后淡入 150ms |
+| 列表首次加载 | 骨架屏（`.skeleton`），使用 `--bg-sunken` 色块，无动画（呼吸动画在此风格中显得躁动）。网格用 `SkeletonGrid`，保持与真实网格相同的列数与宽高比，避免加载完成时布局跳动 |
+| 图片加载 | `--bg-image` 底色占位，`onLoad` 后通过 `.img-fade.is-loaded` 淡入 150ms |
 | 抠图处理中 | 卡片显示 `--bg-image` 底 + 居中的 `处理中` 文字与三个渐次淡入的点 |
 | 按钮提交中 | 按钮文字替换为「处理中」，禁用点击，不使用旋转图标 |
 
@@ -853,13 +890,15 @@ flowchart TB
 
 新页面或新组件在合并前需自查：
 
-- [ ] 区块之间的垂直间距 ≥ 48px
-- [ ] 未使用任何 box-shadow
-- [ ] 圆角为 0 或 2px（弹窗 4px、头像除外）
+- [ ] 区块之间的垂直间距 ≥ 48px（编辑式版面直接用 `.divided`）
+- [ ] 字号一律走阶梯类（`text-h2` 等），没有 `text-[Npx]` 硬编码
+- [ ] 内容区块未使用 box-shadow；面板与浮层的阴影同时带 `--line-hairline` 边框
+- [ ] 图片容器圆角为 0；控件 4px，面板与浮层 8px
 - [ ] 未出现第二种点缀色
 - [ ] 区块标题遵循「英文小标签 + 中文标题 + 发丝线」范式
 - [ ] 单品图容器使用 `--bg-image` 且在深色主题下未反色
 - [ ] 数字使用等宽数字
+- [ ] 键盘 Tab 时焦点环可见（全局 `:focus-visible`，不要用 `outline: none` 覆盖）
 - [ ] 在 360px 宽度下无横向滚动
 - [ ] 深色与浅色主题都已验证，浅色衣物在深色主题下清晰可见
 - [ ] 首屏加载无主题闪烁

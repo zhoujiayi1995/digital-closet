@@ -1,11 +1,52 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date, datetime, timezone
 
 import httpx
 
 from app.config import Settings
+from app.domain.cities import is_cjk, search_known_cities, strip_cjk_admin_suffix
 from app.providers.weather.base import CurrentWeather, DailyWeather, GeoLocation, WeatherProvider
+
+_IGNORED_FEATURE_CODES = frozenset({
+    "AIRB", "AIRF", "AIRH", "AIRP", "AIRQ", "AIRS",
+    "HLL", "HLLS", "MT", "MTS", "PK", "PKS", "PASS",
+    "LK", "STM", "BAY", "ISLF", "RSTN", "HTL", "SHTL",
+})
+_NON_CITY_NAME_SUFFIXES = ("机场", "機場", "火车站", "火車站", "airport", "station")
+_NO_CITY_SUFFIX_ENDINGS = ("市", "县", "縣", "区", "區", "州", "盟", "省", "镇", "鎮", "村", "乡", "鄉", "旗", "都", "府")
+
+
+def _clean_admin1(value: str | None) -> str | None:
+    if not value:
+        return None
+    if " or " in value:
+        return value.split(" or ", 1)[0].strip() or None
+    return value.strip() or None
+
+
+def _is_non_city_poi(row: dict) -> bool:
+    code = str(row.get("feature_code") or "").upper()
+    if code in _IGNORED_FEATURE_CODES:
+        return True
+    name_low = str(row.get("name") or "").strip().lower()
+    return any(name_low.endswith(suffix) for suffix in _NON_CITY_NAME_SUFFIXES)
+
+
+def _geocode_variants(query: str) -> list[str]:
+    variants = [query]
+    if all(is_cjk(c) for c in query):
+        stripped = strip_cjk_admin_suffix(query)
+        if stripped != query and stripped not in variants:
+            variants.append(stripped)
+        if 2 <= len(query) <= 4 and not query.endswith(_NO_CITY_SUFFIX_ENDINGS):
+            variants.append(f"{query}市")
+    return variants
+
+
+def _is_nearby(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> bool:
+    return abs(a_lat - b_lat) < 0.15 and abs(a_lon - b_lon) < 0.15
 
 
 class OpenMeteoProvider(WeatherProvider):
@@ -20,27 +61,101 @@ class OpenMeteoProvider(WeatherProvider):
             extra["apikey"] = self.settings.WEATHER_API_KEY
         return extra
 
+    async def _fetch_geocode_variant(self, client: httpx.AsyncClient, name: str, count: int) -> list[dict]:
+        resp = await client.get(
+            self.settings.WEATHER_GEOCODE_URL,
+            params={"name": name, "count": count, "language": "zh", "format": "json", **self._params()},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return list(data.get("results") or [])
+
     async def geocode(self, query: str, limit: int = 5) -> list[GeoLocation]:
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(
-                self.settings.WEATHER_GEOCODE_URL,
-                params={"name": query, "count": limit, "language": "zh", "format": "json", **self._params()},
+        q = query.strip()
+        if not q:
+            return []
+
+        known_entries, has_exact = search_known_cities(q, limit=limit)
+        known_locs = [
+            GeoLocation(
+                name=c.name,
+                admin1=c.admin1,
+                country=c.country,
+                latitude=c.latitude,
+                longitude=c.longitude,
+                timezone=c.timezone,
             )
-            resp.raise_for_status()
-            data = resp.json()
-        results = []
-        for row in data.get("results") or []:
-            results.append(
-                GeoLocation(
-                    name=row.get("name") or query,
-                    admin1=row.get("admin1"),
-                    country=row.get("country"),
-                    latitude=row["latitude"],
-                    longitude=row["longitude"],
-                    timezone=row.get("timezone"),
+            for c in known_entries
+        ]
+        if has_exact:
+            return known_locs[:limit]
+
+        variants = _geocode_variants(q)
+        fetch_count = max(limit * 2, 10)
+        raw_rows: list[dict] = []
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                batches = await asyncio.gather(
+                    *(self._fetch_geocode_variant(client, v, fetch_count) for v in variants),
+                    return_exceptions=True,
                 )
-            )
-        return results
+            for batch in batches:
+                if isinstance(batch, list):
+                    raw_rows.extend(batch)
+            if not raw_rows and not known_locs:
+                first_err = next((b for b in batches if isinstance(b, BaseException)), None)
+                if first_err is not None:
+                    raise first_err
+        except Exception:
+            if known_locs:
+                return known_locs[:limit]
+            raise
+
+        settlement_rows = [r for r in raw_rows if not _is_non_city_poi(r)]
+        candidates_raw = settlement_rows if settlement_rows else raw_rows
+
+        variant_norms = {v.lower() for v in variants}
+        variant_norms.add(strip_cjk_admin_suffix(q).lower())
+
+        scored: list[tuple[int, int, GeoLocation]] = []
+        for row in candidates_raw:
+            lat = row.get("latitude")
+            lon = row.get("longitude")
+            if lat is None or lon is None:
+                continue
+            name = (row.get("name") or q).strip()
+            pop = int(row["population"]) if row.get("population") is not None else -1
+            name_low = name.lower()
+            name_stripped = strip_cjk_admin_suffix(name).lower()
+            is_exact = name_low in variant_norms or name_stripped in variant_norms
+            tier = 1 if is_exact else 2
+            scored.append((
+                tier,
+                pop,
+                GeoLocation(
+                    name=name,
+                    admin1=_clean_admin1(row.get("admin1")),
+                    country=(row.get("country") or "").strip() or None,
+                    latitude=float(lat),
+                    longitude=float(lon),
+                    timezone=row.get("timezone"),
+                ),
+            ))
+
+        has_populated = bool(known_locs) or any(pop >= 10_000 for _, pop, _ in scored)
+        if has_populated:
+            scored = [item for item in scored if item[1] >= 0]
+
+        scored.sort(key=lambda item: (item[0], -item[1]))
+
+        merged: list[GeoLocation] = list(known_locs)
+        for _, _, loc in scored:
+            if any(_is_nearby(loc.latitude, loc.longitude, cur.latitude, cur.longitude) for cur in merged):
+                continue
+            merged.append(loc)
+            if len(merged) >= limit:
+                break
+        return merged[:limit]
 
     async def get_current(self, lat: float, lon: float) -> tuple[CurrentWeather, DailyWeather]:
         params = {

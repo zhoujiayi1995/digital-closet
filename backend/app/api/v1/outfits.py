@@ -1,11 +1,12 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import current_user, job_service_dep, settings_dep
+from app.deps import current_user, job_service_dep, redis_dep, settings_dep
 from app.models.user import User
+from app.services.outfit_render_service import OutfitRenderService
 from app.services.outfit_service import OutfitService
 
 router = APIRouter(prefix="/outfits", tags=["outfits"])
@@ -18,14 +19,16 @@ async def create_outfit(
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
     jobs=Depends(job_service_dep),
+    redis=Depends(redis_dep),
 ):
-    return await OutfitService(session, settings, jobs, user.id).create(body)
+    return await OutfitService(session, settings, jobs, user.id, redis=redis).create(body)
 
 
 @router.get("")
 async def list_outfits(
-    occasion: list[str] | None = None,
-    season: list[str] | None = None,
+    q: str | None = None,
+    occasion: list[str] | None = Query(default=None),
+    season: list[str] | None = Query(default=None),
     sort: str = "-created_at",
     cursor: str | None = None,
     limit: int = 30,
@@ -35,7 +38,7 @@ async def list_outfits(
     jobs=Depends(job_service_dep),
 ):
     return await OutfitService(session, settings, jobs, user.id).list_outfits(
-        {"occasion": occasion, "season": season, "sort": sort, "cursor": cursor, "limit": limit}
+        {"q": q, "occasion": occasion, "season": season, "sort": sort, "cursor": cursor, "limit": limit}
     )
 
 
@@ -94,3 +97,39 @@ async def duplicate_outfit(
     jobs=Depends(job_service_dep),
 ):
     return await OutfitService(session, settings, jobs, user.id).duplicate(outfit_id)
+
+
+@router.post("/{outfit_id}/ai-render", status_code=202)
+async def create_outfit_ai_render(
+    outfit_id: UUID,
+    body: dict,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    jobs=Depends(job_service_dep),
+    redis=Depends(redis_dep),
+):
+    return await OutfitRenderService(session, settings, jobs, user.id, redis=redis).create_render(outfit_id, body)
+
+
+@router.get("/{outfit_id}/ai-renders")
+async def list_outfit_ai_renders(
+    outfit_id: UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    jobs=Depends(job_service_dep),
+):
+    return await OutfitRenderService(session, settings, jobs, user.id).list_renders(outfit_id)
+
+
+@router.patch("/{outfit_id}/cover-mode")
+async def patch_outfit_cover_mode(
+    outfit_id: UUID,
+    body: dict,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    jobs=Depends(job_service_dep),
+):
+    return await OutfitRenderService(session, settings, jobs, user.id).set_cover_mode(outfit_id, body)

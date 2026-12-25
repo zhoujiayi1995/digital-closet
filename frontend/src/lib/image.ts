@@ -1,3 +1,5 @@
+import { BACKDROPS } from './outfitLayout'
+
 export async function compressImage(file: File, maxDim = 2048, quality = 0.85): Promise<File> {
   const bitmap = await createImageBitmap(file)
   const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height))
@@ -24,11 +26,6 @@ export const SLOT_PLACEMENT: Record<string, { x: number; y: number; w: number; h
   accessory: { x: 900, y: 360, w: 160, h: 160 },
 }
 
-export const CANVAS_BG: Record<string, string> = {
-  kinari: '#FAF8F5',
-  white: '#FFFFFF',
-  ash: '#EDEAE4',
-  sand: '#F0E9DC',
-  mist: '#E8ECEE',
-  linen: '#E6E1D6',
-}
+export const CANVAS_BG: Record<string, string> = Object.fromEntries(
+  BACKDROPS.map((b) => [b.key, b.fallbackHex]),
+)

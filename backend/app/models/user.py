@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, SmallInteger, String, Text, UniqueConstraint
@@ -11,6 +12,9 @@ from sqlalchemy.types import Numeric
 
 from app.core.ids import uuid7
 from app.models.base import Base, TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.item import ImageAsset
 
 
 class User(Base, TimestampMixin):
@@ -46,6 +50,9 @@ class UserProfile(Base, TimestampMixin):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     nickname: Mapped[str] = mapped_column(String(20), nullable=False)
     avatar_path: Mapped[str | None] = mapped_column(String(512))
+    portrait_image_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("image_assets.id", ondelete="SET NULL", name="fk_user_profiles_portrait_image")
+    )
     gender_preference: Mapped[str] = mapped_column(String(16), nullable=False, default="neutral")
     height_cm: Mapped[int | None] = mapped_column(SmallInteger)
     weight_kg: Mapped[int | None] = mapped_column(SmallInteger)
@@ -57,6 +64,11 @@ class UserProfile(Base, TimestampMixin):
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     user: Mapped[User] = relationship(back_populates="profile")
+    portrait_image: Mapped[ImageAsset | None] = relationship(
+        "ImageAsset",
+        foreign_keys=[portrait_image_id],
+        lazy="selectin",
+    )
 
 
 class UserSettings(Base, TimestampMixin):
@@ -66,6 +78,8 @@ class UserSettings(Base, TimestampMixin):
         CheckConstraint("temperature_unit IN ('C','F')", name="ck_temp_unit"),
         CheckConstraint("week_start IN (0,1)", name="ck_week_start"),
         CheckConstraint("dormant_threshold_days IN (30,60,90,180)", name="ck_dormant"),
+        CheckConstraint("upload_cloud_mode IN ('ask','always','never')", name="ck_upload_cloud_mode"),
+        CheckConstraint("render_quality IN ('standard','high')", name="ck_render_quality"),
     )
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
@@ -73,8 +87,15 @@ class UserSettings(Base, TimestampMixin):
     temperature_unit: Mapped[str] = mapped_column(String(1), nullable=False, default="C")
     week_start: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
     dormant_threshold_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=90)
-    canvas_background: Mapped[str] = mapped_column(String(16), nullable=False, default="kinari")
-    ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    canvas_background: Mapped[str] = mapped_column(String(16), nullable=False, default="grid_dark")
+    ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    daily_ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Remembered answer to "send new photos to the cloud?"; ai_enabled still overrides it.
+    upload_cloud_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="ask", server_default="ask")
+    # Outfit AI render model tier: "standard" (gpt-image-2.6-flare) or "high" (gpt-image-2.6-sunburst).
+    render_quality: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="standard", server_default="standard"
+    )
 
     user: Mapped[User] = relationship(back_populates="settings")
 

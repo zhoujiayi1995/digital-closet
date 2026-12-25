@@ -1,52 +1,464 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Bar, BarChart, ResponsiveContainer, XAxis, YAxis } from 'recharts'
+import { useNavigate } from 'react-router-dom'
+import { ArrowLeft, Award, BarChart3, Clock3, Plus, Thermometer } from 'lucide-react'
+import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, XAxis, YAxis } from 'recharts'
 import { statsApi } from '../../api'
-import { SectionHead } from '../../components/ui/primitives'
+import { ItemThumb, Panel, Skeleton, bandColor } from '../../components/ui/primitives'
+import {
+  buildIdleMetric,
+  buildUtilizationMetric,
+  idleEmptyMessage,
+  type StatsOverview,
+} from '../../lib/statsView'
+import { formatTempRange } from '../../lib/temperature'
+
+interface StatItem {
+  id: string
+  name: string
+  thumb_url?: string | null
+  wear_count: number
+  purchase_price: string | null
+  cost_per_wear: string | null
+  last_worn_at: string | null
+}
+
+interface TemperatureBand {
+  band: string
+  band_text: string
+  range: { min: number | null; max: number | null }
+  wear_count: number
+  top_items: { id: string; name: string; thumb_url?: string | null; count: number }[]
+  available_items: number
+  gap_level: 'severe' | 'few' | null
+}
+
+type ListKind = 'dormant' | 'never_worn' | 'most_worn' | 'best_cpw' | 'worst_cpw'
+
+interface ListTab {
+  key: ListKind
+  label: string
+  count?: number
+}
+
+const EMPTY_TEXT: Record<ListKind, string> = {
+  dormant: '穿过的衣服最近都轮到了',
+  never_worn: '每件衣服都穿过啦',
+  most_worn: '记录几次穿搭后就能看到排行',
+  best_cpw: '给穿过的衣服填上购入价，就能算出每次成本',
+  worst_cpw: '给衣服填上购入价，就能算出每次成本',
+}
+const PREVIEW_COUNT = 5
+
+function itemMeta(kind: ListKind, i: StatItem): string {
+  if (kind === 'dormant') return i.last_worn_at ? `上次 ${i.last_worn_at.replace(/-/g, '.')}` : '没有日期记录'
+  if (kind === 'never_worn') return i.purchase_price ? `¥${i.purchase_price}` : ''
+  if (kind === 'most_worn') return `${i.wear_count} 次`
+  return i.wear_count ? `¥${i.cost_per_wear} / 次` : `¥${i.purchase_price} · 没穿过`
+}
+
+function rangeText({ min, max }: TemperatureBand['range']) {
+  if (min == null) return `${max}° 以下`
+  if (max == null) return `${min}° 以上`
+  return formatTempRange(min, max)
+}
+
+const EMPTY_WARDROBE_HIGHLIGHTS = [
+  {
+    icon: BarChart3,
+    title: '利用率与部位分布',
+    body: '看清哪些衣服真在穿，以及各品类是不是买重了',
+  },
+  {
+    icon: Clock3,
+    title: '很久没穿与从没穿过',
+    body: '自动筛出压箱底的单品，提醒你轮换着穿',
+  },
+  {
+    icon: Award,
+    title: '穿着排行与单次成本',
+    body: '填上购入价后，算出最划算和闲置最贵的单品',
+  },
+  {
+    icon: Thermometer,
+    title: '什么温度穿什么',
+    body: '结合穿着日历和历史天气，总结不同温度下的穿衣规律',
+  },
+] as const
 
 export default function StatsPage() {
-  const overview = useQuery({ queryKey: ['stats'], queryFn: statsApi.overview })
-  const dist = useQuery({ queryKey: ['dist', 'category'], queryFn: () => statsApi.distribution('category') })
-  const never = useQuery({ queryKey: ['never'], queryFn: () => statsApi.items('never_worn') })
+  const navigate = useNavigate()
+  const overview = useQuery<StatsOverview>({ queryKey: ['stats'], queryFn: statsApi.overview })
   const o = overview.data
+  const totalItems = o?.wardrobe.total_items || 0
+  const hasItems = Boolean(o && totalItems > 0)
+
+  const dist = useQuery({
+    queryKey: ['stats', 'distribution', 'category'],
+    queryFn: () => statsApi.distribution('category'),
+    enabled: hasItems,
+  })
+  const temperature = useQuery({
+    queryKey: ['stats', 'temperature'],
+    queryFn: statsApi.temperature,
+    enabled: hasItems,
+  })
+  const buckets = dist.data?.buckets || []
+
+  const activeItems = o?.wardrobe.active_items || 0
+  const withoutPrice = o?.wardrobe.items_without_price || 0
+  const pricedCount = Math.max(0, totalItems - withoutPrice)
+  const hasPricedItems = pricedCount > 0
+  const hasAverageCpw = Boolean(o?.cost.average_cost_per_wear)
+
+  const dormantCount = o?.utilization.dormant_count || 0
+  const neverWornCount = o?.utilization.never_worn_count || 0
+  const idleCount = dormantCount + neverWornCount
+
+  const idleTabs: ListTab[] = [
+    ...(dormantCount > 0 ? [{ key: 'dormant' as const, label: '很久没穿', count: dormantCount }] : []),
+    ...(neverWornCount > 0 ? [{ key: 'never_worn' as const, label: '从没穿过', count: neverWornCount }] : []),
+  ]
+
+  const idleTitle =
+    idleTabs.length === 1 ? (idleTabs[0].key === 'dormant' ? '很久没穿' : '从没穿过') : '该轮到它们了'
+
+  const rankTabs: ListTab[] = [
+    { key: 'most_worn', label: '最常穿' },
+    ...(hasAverageCpw ? [{ key: 'best_cpw' as const, label: '最划算' }] : []),
+    ...(hasPricedItems ? [{ key: 'worst_cpw' as const, label: '最不划算' }] : []),
+  ]
+
+  const utilizationMetric = o ? buildUtilizationMetric(o) : null
+  const idleMetric = o ? buildIdleMetric(o) : null
 
   return (
-    <div className="px-5 pt-10 max-w-[1280px] mx-auto lg:px-12 pb-16">
-      <SectionHead en="STATISTICS" zh="统计" />
-      <section className="mb-12">
-        <div className="label">01 ── 衣柜利用率</div>
-        <div className="tabular text-[40px] font-light mt-4">
-          {o ? Math.round((o.utilization.rate_90d || 0) * 100) : '—'}%
-        </div>
-        <p className="text-fg-secondary text-[13px] mt-2">
-          近 90 天穿过 {o?.utilization.worn_items_90d || 0} / {o?.wardrobe.active_items || 0} 件
-        </p>
-      </section>
-      <div className="hairline mb-12" />
-      <section className="mb-12">
-        <div className="label">02 ── 品类构成</div>
-        <div className="h-56 mt-6">
-          <ResponsiveContainer>
-            <BarChart data={dist.data?.buckets || []} layout="vertical" margin={{ left: 40 }}>
-              <XAxis type="number" hide />
-              <YAxis type="category" dataKey="label" width={48} tick={{ fill: 'var(--fg-secondary)', fontSize: 12 }} />
-              <Bar dataKey="count" fill="var(--fg-primary)" barSize={8} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </section>
-      <div className="hairline mb-12" />
-      <section>
-        <div className="label">03 ── 从未穿过</div>
-        <p className="tabular text-[22px] mt-3 mb-4">{o?.utilization.never_worn_count || 0} 件</p>
-        {(never.data?.items || []).map((i: { id: string; name: string }) => (
-          <div key={i.id} className="py-3 hairline">{i.name}</div>
-        ))}
-      </section>
-      <div className="hairline my-12" />
-      <p className="text-fg-secondary text-[13px]">
-        衣柜总价值 ¥{o?.wardrobe.total_value || '0'}
-        {o?.wardrobe.items_without_price ? ` · ${o.wardrobe.items_without_price} 件未填价格` : ''}
-      </p>
+    <div className="px-4 pt-5 space-y-4">
+      <header className="flex items-center gap-2.5 mb-2">
+        <button
+          type="button"
+          className="btn-icon min-w-[38px] min-h-[38px]"
+          aria-label="返回"
+          onClick={() => navigate(-1)}
+        >
+          <ArrowLeft size={18} strokeWidth={2.2} />
+        </button>
+        <h1 className="display-title text-h1">衣柜数据</h1>
+      </header>
+
+      {overview.isLoading ? (
+        <StatsLoadingSkeleton />
+      ) : overview.isError || !o ? (
+        <Panel>
+          <p role="alert" className="text-body-sm font-bold text-danger">
+            数据没加载出来，请稍后再试
+          </p>
+          <button
+            type="button"
+            className="btn-ghost mt-3 min-h-[38px] px-4 text-caption"
+            onClick={() => void overview.refetch()}
+          >
+            重试
+          </button>
+        </Panel>
+      ) : !hasItems ? (
+        <EmptyWardrobeStats onAdd={() => navigate('/wardrobe')} />
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <Metric
+              label="近 90 天利用率"
+              loading={false}
+              value={utilizationMetric?.value || '—'}
+              hint={utilizationMetric?.hint || ''}
+              accent
+            />
+            <Metric
+              label="放着没穿"
+              loading={false}
+              value={idleMetric?.value || '—'}
+              hint={idleMetric?.hint || ''}
+            />
+            {hasPricedItems && (
+              <>
+                <Metric
+                  label="平均每次成本"
+                  loading={false}
+                  value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
+                  hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
+                />
+                <Metric
+                  label="衣橱总价"
+                  loading={false}
+                  value={`¥${o.wardrobe.total_value || '0'}`}
+                  hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
+                />
+              </>
+            )}
+          </div>
+
+          {activeItems === 0 || idleCount === 0 ? (
+            <Panel zh="该轮到它们了">
+              <p className="text-body-sm text-fg-secondary">{idleEmptyMessage(o)}</p>
+            </Panel>
+          ) : (
+            <ItemListPanel
+              title={idleTitle}
+              tabs={idleTabs}
+              onOpen={(id) => navigate(`/items/${id}`)}
+            />
+          )}
+
+          {activeItems === 0 ? (
+            <Panel zh={rankTabs.length > 1 ? '穿着排行' : '最常穿'}>
+              <p className="text-body-sm text-fg-secondary">目前没有在柜衣物，恢复在柜后会继续参与排行</p>
+            </Panel>
+          ) : (
+            <ItemListPanel
+              title={rankTabs.length > 1 ? '穿着排行' : '最常穿'}
+              tabs={rankTabs}
+              onOpen={(id) => navigate(`/items/${id}`)}
+            />
+          )}
+
+          <Panel zh="什么温度穿什么">
+            {temperature.isLoading ? (
+              <Skeleton className="h-32 w-full" />
+            ) : temperature.isError || !temperature.data ? (
+              <p className="text-body-sm text-fg-secondary">数据没加载出来，请稍后再试</p>
+            ) : !temperature.data.sufficient ? (
+              <p className="text-body-sm text-fg-secondary">
+                已有 {temperature.data.sample_size} 次带天气的穿着记录，再记 {temperature.data.required - temperature.data.sample_size}{' '}
+                次就能看到规律
+              </p>
+            ) : (
+              <TemperatureBands bands={temperature.data.bands} onOpen={(id) => navigate(`/items/${id}`)} />
+            )}
+          </Panel>
+
+          <Panel zh="部位分布">
+            {dist.isLoading ? (
+              <Skeleton className="h-44 w-full" />
+            ) : buckets.length ? (
+              <div style={{ height: Math.max(150, buckets.length * 34) }}>
+                <ResponsiveContainer>
+                  <BarChart data={buckets} layout="vertical" margin={{ top: 4, right: 32, bottom: 4, left: 0 }}>
+                    <CartesianGrid horizontal={false} stroke="var(--line-hairline)" />
+                    <XAxis type="number" hide domain={[0, 'dataMax']} />
+                    <YAxis
+                      type="category"
+                      dataKey="label"
+                      width={68}
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: 'var(--fg-secondary)', fontSize: 12, fontWeight: 700 }}
+                    />
+                    <Bar dataKey="count" fill="var(--accent)" radius={[0, 6, 6, 0]} barSize={14} isAnimationActive={false}>
+                      <LabelList dataKey="count" position="right" fill="var(--fg-primary)" fontSize={12} fontWeight={700} />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <p className="text-fg-secondary text-body-sm">上传几件衣服后即可看到分布</p>
+            )}
+          </Panel>
+        </>
+      )}
     </div>
+  )
+}
+
+function StatsLoadingSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3">
+        <Metric label="近 90 天利用率" loading value="" hint="" accent />
+        <Metric label="放着没穿" loading value="" hint="" />
+      </div>
+      <Panel zh="该轮到它们了">
+        <Skeleton className="h-40 w-full" />
+      </Panel>
+    </div>
+  )
+}
+
+function EmptyWardrobeStats({ onAdd }: { onAdd: () => void }) {
+  return (
+    <section className="sticker-card card-hero p-5 space-y-5">
+      <div>
+        <div className="label text-accent-fg">衣柜数据尚未开启</div>
+        <h2 className="display-title text-h2 mt-1.5">先往衣柜里放几件衣服</h2>
+        <p className="text-body-sm text-fg-secondary mt-1.5">
+          录入单品并记录穿搭后，这里会自动帮你整理衣柜使用情况：
+        </p>
+      </div>
+
+      <ul className="divide-y divide-line rounded-xl bg-sunken border border-line px-3.5">
+        {EMPTY_WARDROBE_HIGHLIGHTS.map(({ icon: Icon, title, body }) => (
+          <li key={title} className="py-3 flex items-start gap-3">
+            <span
+              className="w-8 h-8 rounded-lg bg-elevated border border-line-strong text-accent-fg flex items-center justify-center shrink-0 mt-0.5"
+              aria-hidden
+            >
+              <Icon size={16} strokeWidth={2.2} />
+            </span>
+            <div className="min-w-0">
+              <div className="text-body-sm font-bold">{title}</div>
+              <p className="text-caption text-fg-secondary mt-0.5">{body}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      <button type="button" className="btn-primary w-full" onClick={onAdd}>
+        <Plus size={17} strokeWidth={2.4} aria-hidden />
+        去添加第一件单品
+      </button>
+    </section>
+  )
+}
+
+function Metric({
+  label,
+  value,
+  hint,
+  loading,
+  accent = false,
+}: {
+  label: string
+  value: string
+  hint: string
+  loading: boolean
+  accent?: boolean
+}) {
+  return (
+    <div className={`sticker-card p-4 min-w-0 ${accent ? 'card-hero' : 'card-flat'}`}>
+      <div className="label">{label}</div>
+      {loading ? (
+        <Skeleton className="h-9 w-20 mt-2" />
+      ) : (
+        <>
+          <div className={`metric text-[24px] leading-tight mt-2 tabular break-all ${accent ? 'text-accent-fg' : ''}`}>
+            {value}
+          </div>
+          <p className="text-micro text-fg-tertiary mt-1 tabular">{hint}</p>
+        </>
+      )}
+    </div>
+  )
+}
+
+function ItemListPanel({
+  title,
+  tabs,
+  initial = tabs[0].key,
+  onOpen,
+}: {
+  title: string
+  tabs: ListTab[]
+  initial?: ListKind
+  onOpen: (id: string) => void
+}) {
+  // Until the user picks a tab, follow the overview, which loads later than this panel mounts.
+  const [chosen, setChosen] = useState<ListKind | null>(null)
+  const fallback = tabs.some((t) => t.key === initial) ? initial : tabs[0].key
+  const kind = chosen && tabs.some((t) => t.key === chosen) ? chosen : fallback
+  const [expanded, setExpanded] = useState(false)
+  const list = useQuery({ queryKey: ['stats', 'items', kind], queryFn: () => statsApi.items(kind) })
+  const ranking = kind === 'most_worn'
+  const items = ((list.data?.items || []) as StatItem[]).filter((i) => !ranking || i.wear_count > 0)
+  const shown = expanded ? items : items.slice(0, PREVIEW_COUNT)
+
+  return (
+    <Panel zh={title}>
+      {tabs.length > 1 && (
+        <div className="flex flex-wrap gap-2 mb-3">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              aria-pressed={kind === t.key}
+              className={`chip min-h-[34px] px-3 text-caption ${kind === t.key ? 'chip-on' : ''}`}
+              onClick={() => {
+                setChosen(t.key)
+                setExpanded(false)
+              }}
+            >
+              {t.label}
+              {t.count != null && t.count > 0 && <span className="ml-1 opacity-65 tabular">{t.count}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {list.isLoading ? (
+        <Skeleton className="h-40 w-full" />
+      ) : list.isError ? (
+        <p className="text-body-sm text-fg-secondary">列表没加载出来，请稍后再试</p>
+      ) : !items.length ? (
+        <p className="text-body-sm text-fg-secondary">{EMPTY_TEXT[kind]}</p>
+      ) : (
+        <>
+          <ul className="divide-y divide-line">
+            {shown.map((i) => (
+              <li key={i.id}>
+                <button
+                  type="button"
+                  className="w-full py-2 flex items-center gap-3 text-left hover:text-accent-fg"
+                  onClick={() => onOpen(i.id)}
+                >
+                  <ItemThumb src={i.thumb_url || undefined} alt="" className="w-10 h-12 shrink-0" flat />
+                  <span className="text-body-sm font-bold truncate flex-1">{i.name}</span>
+                  <span className="text-caption text-fg-secondary tabular shrink-0">{itemMeta(kind, i)}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {items.length > PREVIEW_COUNT && (
+            <button type="button" className="btn-text text-caption mt-2" onClick={() => setExpanded((v) => !v)}>
+              {expanded ? '收起' : `全部 ${items.length} 件`}
+            </button>
+          )}
+        </>
+      )}
+    </Panel>
+  )
+}
+
+function TemperatureBands({ bands, onOpen }: { bands: TemperatureBand[]; onOpen: (id: string) => void }) {
+  const most = Math.max(...bands.map((b) => b.wear_count), 1)
+  return (
+    <ul className="space-y-4">
+      {bands.map((b) => (
+        <li key={b.band} className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-body-sm font-bold">
+              {b.band_text} <span className="text-caption text-fg-tertiary tabular">{rangeText(b.range)}</span>
+            </span>
+            <span className="text-caption text-fg-secondary tabular">穿了 {b.wear_count} 次</span>
+          </div>
+          <div className="h-2 rounded-full bg-sunken overflow-hidden" aria-hidden>
+            <div
+              className="h-full rounded-full"
+              style={{ width: `${(b.wear_count / most) * 100}%`, background: bandColor(b.band) }}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            {b.top_items.map((i) => (
+              <button key={i.id} type="button" aria-label={`${i.name}，穿过 ${i.count} 次`} onClick={() => onOpen(i.id)}>
+                <ItemThumb src={i.thumb_url || undefined} alt="" className="w-9 h-11" flat />
+              </button>
+            ))}
+            <span className="text-micro text-fg-tertiary flex-1 text-right">
+              {b.gap_level === 'severe'
+                ? `厚薄合适的只有 ${b.available_items} 件，确实缺`
+                : b.gap_level === 'few'
+                  ? `厚薄合适的有 ${b.available_items} 件，偏少`
+                  : `厚薄合适的有 ${b.available_items} 件`}
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
   )
 }

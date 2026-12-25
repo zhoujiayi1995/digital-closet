@@ -1,0 +1,1295 @@
+import { useEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
+import { createPortal } from 'react-dom'
+import { motion } from 'framer-motion'
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  History,
+  ImagePlus,
+  Palette,
+  Plus,
+  RefreshCw,
+  Save,
+  SendHorizontal,
+  Shirt,
+  Sparkles,
+  Square,
+  Wrench,
+  X,
+} from 'lucide-react'
+import { assistantApi, dictApi, itemsApi, notesApi } from '../../api'
+import { currentSession } from '../../api/client'
+import { useMe } from '../../hooks/useMe'
+import { useDailySuggestions } from '../../hooks/useDailySuggestions'
+import { useCanvasStore } from '../../stores/canvasStore'
+import type { AdvisorAttachment, AdvisorIntent } from '../../lib/advisorIntent'
+import { extractApiError } from '../../lib/apiError'
+import { compressImage } from '../../lib/image'
+import { resolveBackdropKey, type PlacedLayoutLayer } from '../../lib/outfitLayout'
+import { AiSpinner } from '../ui/AiLoading'
+import { ItemThumb, Skeleton } from '../ui/primitives'
+import { OutfitCollagePreview, type CollageItemLike } from '../outfit/OutfitCollagePreview'
+import { AssistantMessageBody } from './AssistantMessageBody'
+import { AssistantSessionsSheet, type AssistantSessionSummary } from './AssistantSessionsSheet'
+import { FocusItemPicker, type PickerItemBrief } from './FocusItemPicker'
+import { WardrobeNotesDrawer } from './WardrobeNotesDrawer'
+import type { SheetDragProps } from '../ui/BottomSheet'
+
+interface AttachmentBrief extends AdvisorAttachment {
+  width?: number
+  height?: number
+}
+
+interface SuggestedOutfitCard {
+  index: number
+  title: string
+  reason: string
+  occasions: string[]
+  items: (CollageItemLike & { wear_count?: number })[]
+  suggested_background?: string
+  suggested_layers?: PlacedLayoutLayer[]
+  adopted_outfit_id?: string | null
+}
+
+interface NoteProposalCard {
+  index: number
+  content: string
+  status: 'pending' | 'accepted' | 'dismissed'
+  accepted_note_id?: string | null
+}
+
+interface ToolTrace {
+  name: string
+  label: string
+  state?: 'running' | 'done'
+  ok?: boolean
+}
+
+interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  focused_items?: { id: string; name: string; thumb_url?: string }[]
+  attachment?: AttachmentBrief | null
+  referenced_items?: (CollageItemLike & { wear_count?: number; status?: string })[]
+  suggested_outfits?: SuggestedOutfitCard[]
+  note_proposals?: NoteProposalCard[]
+  tool_traces?: ToolTrace[]
+  streaming?: boolean
+  status_label?: string
+}
+
+const ATTACH_MAX_DIM = 1440
+
+interface AssistantChatProps {
+  open: boolean
+  intent: AdvisorIntent | null
+  onIntentHandled: () => void
+  onExpandedChange: (expanded: boolean) => void
+  onClose: () => void
+  drag: SheetDragProps
+}
+
+export default function AssistantChat({
+  open,
+  intent,
+  onIntentHandled,
+  onExpandedChange,
+  onClose,
+  drag,
+}: AssistantChatProps) {
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const { data: me } = useMe()
+  const resetCanvas = useCanvasStore((s) => s.reset)
+  const setCanvasMeta = useCanvasStore((s) => s.setMeta)
+  const addCanvasLayer = useCanvasStore((s) => s.addLayer)
+
+  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [sessionTitle, setSessionTitle] = useState('衣橱顾问')
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [aliases, setAliases] = useState<Record<string, { id: string; name: string }>>({})
+  const [input, setInput] = useState('')
+  const [focusedItems, setFocusedItems] = useState<PickerItemBrief[]>([])
+  const [attachment, setAttachment] = useState<AttachmentBrief | null>(null)
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const [sessionsOpen, setSessionsOpen] = useState(false)
+  const [notesOpen, setNotesOpen] = useState(false)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
+  const [savingOutfitKey, setSavingOutfitKey] = useState<string | null>(null)
+  const [noteBusyKey, setNoteBusyKey] = useState<string | null>(null)
+
+  const abortRef = useRef<AbortController | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const handledIntentRef = useRef<AdvisorIntent | null>(null)
+
+  const capsQ = useQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
+  const notesQ = useQuery({ queryKey: ['wardrobe-notes'], queryFn: () => notesApi.list() })
+  const daily = useDailySuggestions({ enabled: true })
+  const sessionsQ = useQuery({
+    queryKey: ['assistant-sessions'],
+    queryFn: () => assistantApi.listSessions(40),
+  })
+  const detailQ = useQuery({
+    queryKey: ['assistant-session', sessionId],
+    queryFn: () => assistantApi.getSession(sessionId!),
+    enabled: Boolean(sessionId) && !sending,
+  })
+
+  const aiEnabled = Boolean(me?.settings?.ai_enabled)
+  const assistantConfigured = Boolean(capsQ.data?.assistant_enabled)
+  const visionEnabled = Boolean(aiEnabled && capsQ.data?.assistant_vision_enabled)
+  const canSend = aiEnabled && assistantConfigured
+
+  // Hydrate messages when switching to an existing session
+  useEffect(() => {
+    if (!sessionId || sending) return
+    if (detailQ.data) {
+      setSessionTitle(detailQ.data.session?.title || '衣橱顾问')
+      setMessages(detailQ.data.messages || [])
+    }
+  }, [sessionId, detailQ.data, sending])
+
+  // Apply what the entry point asked for. An empty intent just reopens the chat as it was left.
+  useEffect(() => {
+    if (!intent || handledIntentRef.current === intent || Object.keys(intent).length === 0) return
+    handledIntentRef.current = intent
+    onIntentHandled()
+
+    if (intent.openSessions) setSessionsOpen(true)
+    if (intent.session) openSession(intent.session, '衣橱顾问')
+    if (!intent.item && !intent.prompt && !intent.attachment) return
+
+    startNewChat()
+    setInput(intent.prompt ?? '')
+    setFocusedItems([])
+    replaceAttachment(intent.attachment ?? null)
+    if (!intent.item) return
+    setSessionTitle('单品搭配咨询')
+    itemsApi
+      .get(intent.item)
+      .then((it) => {
+        if (handledIntentRef.current !== intent) return
+        setFocusedItems([
+          {
+            id: it.id,
+            name: it.name,
+            thumb_url: it.image_urls?.thumb,
+            slot: it.category?.slot,
+          },
+        ])
+        if (!intent.prompt) {
+          setInput(`这件「${it.name}」结合我衣柜里现有的衣服，有哪些好看的搭法？`)
+        }
+      })
+      .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent])
+
+  // These layers live outside the sheet, so they would outlast it when the back button closes it.
+  useEffect(() => {
+    if (open) return
+    setSessionsOpen(false)
+    setNotesOpen(false)
+    setPickerOpen(false)
+    setLightboxUrl(null)
+  }, [open])
+
+  // Escape closes non-BottomSheet overlays and the advisor itself (stacked BottomSheets handle their own Escape).
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
+      if (lightboxUrl) setLightboxUrl(null)
+      else if (pickerOpen) setPickerOpen(false)
+      else if (!notesOpen && !sessionsOpen) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, lightboxUrl, pickerOpen, notesOpen, sessionsOpen, onClose])
+
+  // Auto-scroll when messages update
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    // Without messages this is the welcome screen, which reads from the top.
+    el.scrollTop = messages.length ? el.scrollHeight : 0
+  }, [messages])
+
+  const hasComposerAttachments = focusedItems.length > 0 || Boolean(attachment) || uploadingPhoto
+
+  // Auto-grow full-width composer textarea cleanly without native scrollbar artifacts
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    const minH = hasComposerAttachments ? 32 : 36
+    if (!input) {
+      el.style.height = `${minH}px`
+      el.style.overflowY = 'hidden'
+      return
+    }
+    el.style.height = '0px'
+    const fullHeight = el.scrollHeight
+    el.style.height = `${Math.max(minH, Math.min(fullHeight, 120))}px`
+    el.style.overflowY = fullHeight > 120 ? 'auto' : 'hidden'
+  }, [input, hasComposerAttachments])
+
+  useEffect(() => {
+    if (!notice) return
+    const t = window.setTimeout(() => setNotice(''), 3000)
+    return () => window.clearTimeout(t)
+  }, [notice])
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  const sessions = (sessionsQ.data?.items || []) as AssistantSessionSummary[]
+  const notesCount = notesQ.data?.total ?? 0
+
+  function startNewChat() {
+    abortRef.current?.abort()
+    setSending(false)
+    setSessionId(null)
+    setSessionTitle('新对话')
+    setMessages([])
+    setAliases({})
+    setError('')
+    setSessionsOpen(false)
+  }
+
+  function openSession(id: string, title: string) {
+    abortRef.current?.abort()
+    setSending(false)
+    setSessionId(id)
+    setSessionTitle(title)
+    setAliases({})
+    setError('')
+    setSessionsOpen(false)
+  }
+
+  function replaceAttachment(next: AttachmentBrief | null) {
+    if (attachment && attachment.image_id !== next?.image_id) {
+      // The server also expires abandoned drafts if the client disconnects.
+      void assistantApi.discardAttachment(attachment.image_id).catch(() => {})
+    }
+    setAttachment(next)
+  }
+
+  async function handlePickPhoto(file: File | null) {
+    if (!file) return
+    setUploadingPhoto(true)
+    setError('')
+    try {
+      const isCurrent = currentSession()
+      const small = await compressImage(file, ATTACH_MAX_DIM).catch(() => file)
+      if (!isCurrent()) return
+      const uploaded = (await assistantApi.uploadAttachment(small)) as AttachmentBrief
+      replaceAttachment(uploaded)
+    } catch (err) {
+      setError(extractApiError(err, '参考图上传失败，请重试'))
+    } finally {
+      setUploadingPhoto(false)
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  async function sendPrompt(overrideText?: string) {
+    if (sending) return
+    const text = (overrideText !== undefined ? overrideText : input).trim()
+    if (!text && !attachment) return
+    if (!canSend) {
+      setError(!aiEnabled ? '已关闭云端 AI，请先在「我的」中开启' : '服务端尚未配置 AI 顾问模型密钥')
+      return
+    }
+
+    setError('')
+    setSending(true)
+
+    const currentFocus = [...focusedItems]
+    const currentAtt = attachment
+    const promptContent = text || '请结合我的衣橱看看这张图，可以怎么搭或值不值得入手？'
+
+    // Clear composer immediately for snappy feel
+    if (overrideText === undefined) setInput('')
+    setFocusedItems([])
+    setAttachment(null)
+
+    let targetSessionId = sessionId
+    try {
+      if (!targetSessionId) {
+        const created = await assistantApi.createSession()
+        targetSessionId = created.id
+        setSessionId(created.id)
+      }
+    } catch (err) {
+      setError(extractApiError(err, '创建对话失败'))
+      setInput(text)
+      setFocusedItems(currentFocus)
+      setAttachment(currentAtt)
+      setSending(false)
+      return
+    }
+
+    const tempUserId = `temp-u-${Date.now()}`
+    const tempAiId = `temp-a-${Date.now()}`
+    const optimisticUser: ChatMessage = {
+      id: tempUserId,
+      role: 'user',
+      content: promptContent,
+      focused_items: currentFocus.map((f) => ({ id: f.id, name: f.name, thumb_url: f.thumb_url })),
+      attachment: currentAtt,
+    }
+    const optimisticAi: ChatMessage = {
+      id: tempAiId,
+      role: 'assistant',
+      content: '',
+      tool_traces: [],
+      referenced_items: [],
+      suggested_outfits: [],
+      note_proposals: [],
+      streaming: true,
+      status_label: '正在连接衣橱顾问...',
+    }
+    setMessages((prev) => [...prev, optimisticUser, optimisticAi])
+
+    const controller = new AbortController()
+    abortRef.current = controller
+
+    let hadError = false
+    try {
+      await assistantApi.streamMessage(
+        targetSessionId!,
+        {
+          content: promptContent,
+          focused_item_ids: currentFocus.map((f) => f.id),
+          attachment_image_id: currentAtt?.image_id || null,
+        },
+        {
+          onStatus: (d) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempAiId ? { ...m, status_label: d.label || '思考中...' } : m)),
+            )
+          },
+          onAliases: (d) => {
+            if (d.aliases) {
+              setAliases((prev) => ({ ...prev, ...d.aliases }))
+            }
+          },
+          onTool: (d) => {
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== tempAiId) return m
+                const traces = [...(m.tool_traces || [])]
+                const existingIdx = traces.findIndex((t) => t.name === d.name && t.state === 'running')
+                if (d.state === 'done' && existingIdx >= 0) {
+                  traces[existingIdx] = { name: d.name, label: d.label, state: 'done', ok: true }
+                } else {
+                  traces.push({ name: d.name, label: d.label, state: d.state, ok: true })
+                }
+                return { ...m, status_label: d.label, tool_traces: traces }
+              }),
+            )
+          },
+          onDelta: (d) => {
+            if (!d.text) return
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAiId
+                  ? { ...m, content: m.content + d.text, status_label: undefined }
+                  : m,
+              ),
+            )
+          },
+          onCards: (d) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAiId
+                  ? {
+                      ...m,
+                      content: d.clean_content !== undefined ? d.clean_content : m.content,
+                      referenced_items: d.referenced_items || [],
+                      suggested_outfits: d.suggested_outfits || [],
+                      note_proposals: d.note_proposals || [],
+                      tool_traces: d.tool_traces || m.tool_traces,
+                    }
+                  : m,
+              ),
+            )
+          },
+          onDone: (d) => {
+            setSessionTitle(d.session_title || sessionTitle)
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id === tempUserId) return { ...m, id: d.user_message_id }
+                if (m.id === tempAiId) return { ...m, id: d.assistant_message_id, streaming: false, status_label: undefined }
+                return m
+              }),
+            )
+            void qc.invalidateQueries({ queryKey: ['assistant-sessions'] })
+            void qc.invalidateQueries({ queryKey: ['assistant-session', targetSessionId] })
+          },
+          onError: (d) => {
+            hadError = true
+            setError(d.message || '回答生成失败，请重试')
+            setMessages((prev) => prev.filter((m) => m.id !== tempAiId))
+          },
+        },
+        controller.signal,
+      )
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempAiId ? { ...m, streaming: false, status_label: undefined } : m)),
+        )
+      } else if (!hadError) {
+        setError(extractApiError(err, '连接中断，请重试'))
+        setMessages((prev) => prev.filter((m) => m.id !== tempAiId))
+      }
+    } finally {
+      abortRef.current = null
+      setSending(false)
+      setMessages((prev) =>
+        prev.map((m) => (m.id === tempAiId ? { ...m, streaming: false, status_label: undefined } : m)),
+      )
+    }
+  }
+
+  function pushOutfitToCanvas(o: SuggestedOutfitCard) {
+    resetCanvas()
+    setCanvasMeta({
+      name: o.title,
+      occasions: o.occasions || [],
+      background: resolveBackdropKey(o.suggested_background),
+    })
+    const itemMap = new Map(o.items.map((it) => [it.id, it]))
+    ;(o.suggested_layers || []).forEach((layer, idx) => {
+      const it = itemMap.get(layer.item_id)
+      if (!it) return
+      addCanvasLayer({
+        clientId: `${it.id}-${idx}`,
+        item_id: it.id,
+        name: it.name,
+        slot: it.slot || it.category?.slot,
+        naturalWidth: it.image_dimensions?.w,
+        naturalHeight: it.image_dimensions?.h,
+        image: it.image_urls?.medium || it.image_urls?.thumb || it.thumb_url || undefined,
+        z_index: layer.z_index,
+        pos_x: layer.pos_x,
+        pos_y: layer.pos_y,
+        width: layer.width,
+        height: layer.height,
+        rotation: layer.rotation,
+        flip_h: layer.flip_h,
+      })
+    })
+    navigate('/canvas')
+  }
+
+  async function saveSuggestedOutfit(messageId: string, outfit: SuggestedOutfitCard) {
+    const key = `${messageId}:${outfit.index}`
+    setSavingOutfitKey(key)
+    try {
+      const created = (await assistantApi.adoptOutfit(messageId, outfit.index, {
+        action: 'save',
+        name: outfit.title,
+      })) as { id: string }
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m
+          return {
+            ...m,
+            suggested_outfits: (m.suggested_outfits || []).map((o) =>
+              o.index === outfit.index ? { ...o, adopted_outfit_id: created.id } : o,
+            ),
+          }
+        }),
+      )
+      setNotice(`已保存搭配「${outfit.title}」`)
+      void qc.invalidateQueries({ queryKey: ['outfits'] })
+      void qc.invalidateQueries({ queryKey: ['wear-suggestions'] })
+    } catch (err) {
+      setError(extractApiError(err, '保存搭配失败'))
+    } finally {
+      setSavingOutfitKey(null)
+    }
+  }
+
+  async function acceptProposal(
+    messageId: string,
+    proposal: NoteProposalCard,
+    overrides?: { content?: string },
+  ) {
+    const key = `${messageId}:${proposal.index}`
+    setNoteBusyKey(key)
+    try {
+      const res = await assistantApi.acceptNote(messageId, proposal.index, overrides)
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m
+          return {
+            ...m,
+            note_proposals: (m.note_proposals || []).map((p) =>
+              p.index === proposal.index ? res.proposal : p,
+            ),
+          }
+        }),
+      )
+      setNotice('已记入个人穿搭笔记')
+      void qc.invalidateQueries({ queryKey: ['wardrobe-notes'] })
+    } catch (err) {
+      setError(extractApiError(err, '记入笔记失败'))
+    } finally {
+      setNoteBusyKey(null)
+    }
+  }
+
+  async function dismissProposal(messageId: string, proposal: NoteProposalCard) {
+    const key = `${messageId}:${proposal.index}`
+    setNoteBusyKey(key)
+    try {
+      await assistantApi.dismissNote(messageId, proposal.index)
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== messageId) return m
+          return {
+            ...m,
+            note_proposals: (m.note_proposals || []).map((p) =>
+              p.index === proposal.index ? { ...p, status: 'dismissed' } : p,
+            ),
+          }
+        }),
+      )
+    } catch (err) {
+      setError(extractApiError(err, '操作失败'))
+    } finally {
+      setNoteBusyKey(null)
+    }
+  }
+
+  async function submitRename(id: string, next: string) {
+    await assistantApi.renameSession(id, next)
+    if (sessionId === id) setSessionTitle(next)
+    await qc.invalidateQueries({ queryKey: ['assistant-sessions'] })
+  }
+
+  async function confirmDeleteSession(id: string) {
+    try {
+      await assistantApi.deleteSession(id)
+      if (sessionId === id) startNewChat()
+      await qc.invalidateQueries({ queryKey: ['assistant-sessions'] })
+      setNotice('已删除对话及关联参考图')
+    } catch (err) {
+      setError(extractApiError(err, '删除会话失败'))
+    }
+  }
+
+  async function handleRefreshDaily() {
+    if (daily.isRefreshing || daily.isLoading || !canSend) return
+    setError('')
+    try {
+      await daily.refresh()
+    } catch (err) {
+      setError(extractApiError(err, '暂时无法换一批，请稍后重试'))
+    }
+  }
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* 标题栏同时是弹窗的拖动区域 */}
+      <motion.header
+        {...drag}
+        className="px-3 pb-2.5 bg-elevated border-b-2 border-line-hard flex items-center justify-between gap-2 shrink-0 touch-none select-none"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-sunken border border-line-strong text-[11px] font-bold text-fg hover:border-fg transition-colors shrink-0"
+            aria-label="历史对话"
+            onClick={() => setSessionsOpen(true)}
+          >
+            <History size={13} strokeWidth={2.3} className="text-fg-secondary shrink-0" />
+            <span>历史</span>
+            {sessions.length > 0 && (
+              <span className="max-[359px]:hidden px-1 rounded bg-elevated border border-line text-fg-secondary font-mono text-[10px] tabular">
+                {sessions.length}
+              </span>
+            )}
+          </button>
+          <div className="min-w-0">
+            <h1 className="display-title text-[16px] leading-tight truncate">{sessionTitle}</h1>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            aria-label="个人穿搭笔记"
+            onClick={() => setNotesOpen(true)}
+            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-sunken border border-line-strong text-[11px] font-bold text-fg hover:border-accent-violet transition-colors"
+          >
+            <BookOpen size={13} strokeWidth={2.2} className="text-accent-violet" />
+            <span className="max-[359px]:hidden">笔记</span>
+            {notesCount > 0 && (
+              <span className="px-1 rounded bg-accent-violet text-accent-violet-ink font-mono text-[10px] tabular">
+                {notesCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className="btn-primary w-[36px] h-[36px] min-w-[36px] min-h-[36px] px-0 shadow-none"
+            aria-label="新对话"
+            title="新建对话"
+            onClick={startNewChat}
+          >
+            <Plus size={17} strokeWidth={2.6} />
+          </button>
+          <button
+            type="button"
+            className="btn-icon min-w-[36px] min-h-[36px]"
+            aria-label="关闭顾问"
+            onClick={onClose}
+          >
+            <X size={17} strokeWidth={2.2} />
+          </button>
+        </div>
+      </motion.header>
+
+      {/* 通知与状态条 */}
+      {notice && (
+        <div
+          role="status"
+          className="mx-3 mt-2 px-3 py-2 rounded-xl bg-accent text-[#0b0c0f] border-2 border-[#0b0c0f] shadow-hard-sm text-caption font-bold shrink-0"
+        >
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="mx-3 mt-2 px-3 py-2 rounded-xl border border-danger bg-danger/10 text-danger text-caption font-bold flex items-center justify-between gap-2 shrink-0"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <AlertCircle size={14} className="shrink-0" />
+            <span className="truncate">{error}</span>
+          </span>
+          <button type="button" onClick={() => setError('')} aria-label="关闭提示">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* 消息滚动区 */}
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar px-3.5 py-4 space-y-4">
+        {!canSend && (
+          <div className="sticker-card p-4 border-accent-violet space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Sparkles size={16} className="text-accent-violet shrink-0" />
+              <h2 className="display-title text-h3">
+                {!aiEnabled ? '已关闭云端 AI' : '尚未配置 AI 顾问模型'}
+              </h2>
+            </div>
+            <p className="text-caption text-fg-secondary leading-relaxed">
+              {!aiEnabled
+                ? '衣橱自由问答需要调用云端模型。你可以随时在「我的 → 云端 AI」开启。'
+                : '顾问暂不可用。你仍然可以查看历史对话和管理穿搭笔记。'}
+            </p>
+            <div className="flex gap-2">
+              {!aiEnabled && (
+                <button
+                  type="button"
+                  className="btn-primary min-h-[36px] px-3 text-caption"
+                  onClick={() => navigate('/me')}
+                >
+                  去「我的」开启
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-ghost min-h-[36px] px-3 text-caption"
+                onClick={() => setNotesOpen(true)}
+              >
+                管理穿搭笔记
+              </button>
+            </div>
+          </div>
+        )}
+
+        {detailQ.isLoading && sessionId && messages.length === 0 ? (
+          <div className="space-y-3">
+            <Skeleton className="h-16 w-4/5 ml-auto rounded-2xl" />
+            <Skeleton className="h-36 w-11/12 rounded-2xl" />
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="space-y-4 pt-2">
+            <div className="sticker-card card-hero p-4 space-y-2" data-tone="violet">
+              <div className="flex items-center">
+                <span className="sticker-badge sticker-badge-acid">WARDROBE KB</span>
+              </div>
+              <h2 className="display-title text-h2">问你的私人衣橱知识库</h2>
+              <p className="text-caption text-fg-secondary leading-relaxed">
+                我会结合你真实录入的单品、历史穿着、统计数据、天气和个人穿搭笔记来回答，不会编造衣柜里没有的衣服。
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <span className="label">今日推荐提问</span>
+
+                {canSend && (daily.data?.ai_available ?? true) && (
+                  <button
+                    type="button"
+                    disabled={
+                      daily.isLoading ||
+                      daily.isRefreshing ||
+                      sending ||
+                      (daily.data !== undefined && daily.data.manual_refresh_remaining <= 0)
+                    }
+                    onClick={() => void handleRefreshDaily()}
+                    title={
+                      daily.data && daily.data.manual_refresh_remaining <= 0
+                        ? '今日手动换一批次数已用完，明天将自动更新'
+                        : daily.data
+                          ? `今日还可手动换 ${daily.data.manual_refresh_remaining}/${daily.data.manual_refresh_limit} 次`
+                          : '换一批推荐提问'
+                    }
+                    className="inline-flex items-center gap-1 min-h-[28px] px-2 rounded-lg bg-elevated border border-line-strong text-[11px] font-bold text-fg-secondary hover:text-fg hover:border-accent transition-colors disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                  >
+                    <RefreshCw
+                      size={12}
+                      strokeWidth={2.2}
+                      className={daily.isRefreshing ? 'animate-spin text-accent-fg' : ''}
+                    />
+                    <span>
+                      {daily.isRefreshing
+                        ? '生成中...'
+                        : daily.data && daily.data.manual_refresh_remaining <= 0
+                          ? '今日已换完'
+                          : '换一批'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {daily.isLoading ? (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-fg-tertiary px-0.5 flex items-center gap-1.5">
+                    <Sparkles size={12} className="text-accent-violet animate-pulse" />
+                    <span>正在结合今日天气与衣橱为你定制提问...</span>
+                  </p>
+                  <Skeleton className="h-[88px] w-full rounded-xl" />
+                  <Skeleton className="h-[88px] w-full rounded-xl" />
+                  <Skeleton className="h-[88px] w-full rounded-xl" />
+                  <Skeleton className="h-[88px] w-full rounded-xl" />
+                </div>
+              ) : (
+                <div
+                  className={`grid grid-cols-1 gap-2.5 transition-opacity ${
+                    daily.isRefreshing ? 'opacity-55 pointer-events-none' : ''
+                  }`}
+                >
+                  {daily.quickPrompts.map((q, idx) => (
+                    <button
+                      key={`${q.tag}-${idx}-${q.title}`}
+                      type="button"
+                      disabled={!canSend || sending || daily.isRefreshing}
+                      onClick={() => void sendPrompt(q.text)}
+                      className="sticker-card card-flat p-3.5 text-left pressable hover:border-accent transition-colors disabled:opacity-50"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-mono text-[10px] font-bold text-accent-violet tracking-wider">
+                          {q.tag}
+                        </span>
+                        <Sparkles size={13} className="text-accent-fg" />
+                      </div>
+                      <div className="text-body-sm font-bold">{q.title}</div>
+                      <p className="text-caption text-fg-secondary mt-0.5 line-clamp-2">{q.text}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          messages.map((m) =>
+            m.role === 'user' ? (
+              <div key={m.id} className="flex flex-col items-end gap-1.5">
+                {m.focused_items && m.focused_items.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1 max-w-[88%]">
+                    {m.focused_items.map((fi) => (
+                      <button
+                        key={fi.id}
+                        type="button"
+                        onClick={() => navigate(`/items/${fi.id}`)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-elevated border border-line-strong text-[11px] font-bold text-fg-secondary hover:text-fg"
+                      >
+                        <Shirt size={11} />
+                        <span className="max-w-[120px] truncate">{fi.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {m.attachment && (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxUrl(m.attachment!.medium_url || m.attachment!.thumb_url)}
+                    className="rounded-xl overflow-hidden border-2 border-line-hard shadow-hard-sm max-w-[160px]"
+                  >
+                    <img
+                      src={m.attachment.thumb_url}
+                      alt="对话参考图"
+                      className="w-full max-h-[180px] object-cover"
+                    />
+                  </button>
+                )}
+                <div className="max-w-[86%] px-3.5 py-2.5 rounded-2xl rounded-tr-sm bg-accent text-[#0b0c0f] border-2 border-[#0b0c0f] shadow-hard-sm text-body-sm font-semibold whitespace-pre-wrap break-words">
+                  {m.content}
+                </div>
+              </div>
+            ) : (
+              <div key={m.id} className="space-y-2.5">
+                <div className="rounded-2xl bg-elevated border border-line px-4 py-3.5 space-y-2.5">
+                  {/* 仅在流式思考/调用工具阶段展示进度，完成后自动收起不干扰阅读 */}
+                  {m.streaming && ((m.tool_traces && m.tool_traces.length > 0) || m.status_label) && (
+                    <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-line">
+                      {m.status_label && (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-sunken border border-line text-[11px] text-fg-secondary font-medium">
+                          <AiSpinner size={11} />
+                          {m.status_label}
+                        </span>
+                      )}
+                      {(m.tool_traces || []).map((t, idx) => (
+                        <span
+                          key={`${t.name}-${idx}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sunken border border-line text-[11px] text-fg-tertiary"
+                        >
+                          {t.state === 'running' ? (
+                            <AiSpinner size={10} />
+                          ) : (
+                            <Wrench size={10} className="text-accent-fg" />
+                          )}
+                          <span>{t.label}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 正文（含流式光标与可点击单品胶囊） */}
+                  {m.content ? (
+                    <AssistantMessageBody
+                      content={m.content}
+                      referencedItems={m.referenced_items}
+                      aliases={aliases}
+                      onOpenItem={(itemId) => navigate(`/items/${itemId}`)}
+                      streaming={m.streaming}
+                    />
+                  ) : m.streaming ? (
+                    <div className="flex items-center gap-2 text-caption text-fg-tertiary py-1">
+                      <AiSpinner size={14} />
+                      <span>正在结合你的衣橱组织回答...</span>
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* 关联单品横滑贴纸条 */}
+                {m.referenced_items && m.referenced_items.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="label pl-1">提到的衣橱单品 ({m.referenced_items.length})</div>
+                    <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                      {m.referenced_items.map((it) => (
+                        <button
+                          key={it.id}
+                          type="button"
+                          onClick={() => navigate(`/items/${it.id}`)}
+                          className="w-[88px] shrink-0 text-left pressable"
+                        >
+                          <ItemThumb
+                            src={it.image_urls?.thumb || it.thumb_url || undefined}
+                            alt={it.name}
+                            className="aspect-[3/4]"
+                            graffitiSeed={it.id}
+                            graffitiDensity="compact"
+                          />
+                          <div className="text-[11px] font-bold truncate mt-1">{it.name}</div>
+                          <div className="text-[10px] text-fg-tertiary tabular">
+                            {it.wear_count ? `穿过 ${it.wear_count} 次` : '还没穿'}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 建议搭配卡片 */}
+                {m.suggested_outfits && m.suggested_outfits.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="label pl-1">建议搭配方案</div>
+                    {m.suggested_outfits.map((o) => {
+                      const saveKey = `${m.id}:${o.index}`
+                      const isSaving = savingOutfitKey === saveKey
+                      return (
+                        <article key={saveKey} className="sticker-card p-3 space-y-2.5">
+                          <div className="flex gap-3">
+                            <OutfitCollagePreview
+                              items={o.items}
+                              background={o.suggested_background}
+                              layers={o.suggested_layers}
+                              occasions={o.occasions}
+                              className="w-[104px] shrink-0"
+                            />
+                            <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="sticker-badge sticker-badge-violet">OUTFIT</span>
+                                  <h3 className="display-title text-h3 leading-snug">{o.title}</h3>
+                                </div>
+                                {o.reason && (
+                                  <p className="text-caption text-fg-secondary mt-1.5 leading-relaxed">{o.reason}</p>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-fg-tertiary truncate">
+                                {o.items.map((i) => i.name).join(' + ')}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              className="btn-primary min-h-[38px] text-caption"
+                              onClick={() => pushOutfitToCanvas(o)}
+                            >
+                              <Palette size={14} strokeWidth={2.2} />
+                              去画布微调
+                            </button>
+                            {o.adopted_outfit_id ? (
+                              <button
+                                type="button"
+                                className="btn-violet min-h-[38px] text-caption"
+                                onClick={() => navigate(`/canvas?outfit=${o.adopted_outfit_id}`)}
+                              >
+                                <Check size={14} strokeWidth={2.5} />
+                                已存 · 去查看
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                className="btn-ghost min-h-[38px] text-caption"
+                                onClick={() => void saveSuggestedOutfit(m.id, o)}
+                              >
+                                {isSaving ? <AiSpinner size={12} /> : <Save size={14} strokeWidth={2.1} />}
+                                {isSaving ? '保存中...' : '保存为搭配'}
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {/* 个人笔记提议确认卡片 */}
+                {m.note_proposals &&
+                  m.note_proposals.filter((p) => p.status !== 'dismissed').length > 0 && (
+                    <div className="space-y-2">
+                      {m.note_proposals
+                        .filter((p) => p.status !== 'dismissed')
+                        .map((p) => (
+                          <NoteProposalCardItem
+                            key={`${m.id}:n:${p.index}`}
+                            proposal={p}
+                            busy={noteBusyKey === `${m.id}:${p.index}`}
+                            onAccept={(overrides) => void acceptProposal(m.id, p, overrides)}
+                            onDismiss={() => void dismissProposal(m.id, p)}
+                          />
+                        ))}
+                    </div>
+                  )}
+              </div>
+            ),
+          )
+        )}
+      </div>
+
+      {/* 底部一体化双层输入卡片 */}
+      <div className="px-3 pt-2 pb-[max(12px,env(safe-area-inset-bottom))] bg-elevated/95 backdrop-blur border-t-2 border-line-hard shrink-0">
+        <div className="rounded-2xl bg-sunken border-[1.5px] border-line-strong transition-colors focus-within:border-accent-fg focus-within:shadow-[0_0_0_2px_var(--accent-weak)]">
+          {/* 已选焦点单品与参考图预览 */}
+          {hasComposerAttachments && (
+            <div className="px-2.5 pt-2.5 pb-0.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {uploadingPhoto && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-elevated border border-line text-caption text-fg-secondary shrink-0">
+                  <AiSpinner size={12} />
+                  上传参考图...
+                </span>
+              )}
+              {attachment && (
+                <div className="relative shrink-0">
+                  <img
+                    src={attachment.thumb_url}
+                    alt="待发送参考图"
+                    className="w-10 h-10 rounded-lg object-cover border-2 border-accent"
+                  />
+                  <button
+                    type="button"
+                    aria-label="移除参考图"
+                    onClick={() => replaceAttachment(null)}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#0b0c0f] text-white border border-line-strong flex items-center justify-center"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
+              {focusedItems.map((fi) => (
+                <span
+                  key={fi.id}
+                  className="inline-flex items-center gap-1 pl-1.5 pr-1 py-1 rounded-lg bg-elevated border border-accent-violet text-[11px] font-bold shrink-0"
+                >
+                  {fi.thumb_url && (
+                    <img src={fi.thumb_url} alt="" className="w-4 h-4 rounded object-contain garment-plate" />
+                  )}
+                  <span className="max-w-[120px] truncate">{fi.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除${fi.name}`}
+                    onClick={() => setFocusedItems((prev) => prev.filter((x) => x.id !== fi.id))}
+                    className="p-0.5 text-fg-tertiary hover:text-fg"
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* 上层：全宽多行输入区 */}
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            maxLength={2000}
+            disabled={!canSend || sending}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onFocus={() => onExpandedChange(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void sendPrompt()
+              }
+            }}
+            placeholder={canSend ? '问穿搭、打包或选款...' : '请先开启云端 AI 后提问'}
+            className={`block w-full bg-transparent px-3.5 pb-1 text-[15px] leading-[22px] text-fg placeholder:text-fg-tertiary max-h-[120px] resize-none overflow-hidden focus:outline-none no-scrollbar disabled:opacity-60 ${
+              hasComposerAttachments ? 'pt-1.5 h-[32px] min-h-[32px]' : 'pt-2.5 h-[36px] min-h-[36px]'
+            }`}
+          />
+
+          {/* 下层：左侧工具栏 + 右侧发送/停止 */}
+          <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                className={`inline-flex items-center gap-1.5 h-[34px] px-2.5 rounded-[9px] border text-caption font-bold transition-colors shrink-0 disabled:opacity-45 ${
+                  focusedItems.length > 0
+                    ? 'bg-accent-violet-weak border-accent-violet text-accent-violet'
+                    : 'bg-elevated border-line-strong text-fg-secondary hover:text-fg'
+                }`}
+                aria-label="选择焦点单品"
+                title="指定衣柜单品"
+                disabled={sending}
+                onClick={() => setPickerOpen(true)}
+              >
+                <Shirt size={14} strokeWidth={2.2} />
+                <span>{focusedItems.length > 0 ? `单品 ${focusedItems.length}` : '单品'}</span>
+              </button>
+
+              {visionEnabled && (
+                <>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*,.heic,.heif"
+                    className="hidden"
+                    onChange={(e) => void handlePickPhoto(e.target.files?.[0] || null)}
+                  />
+                  <button
+                    type="button"
+                    className={`inline-flex items-center gap-1.5 h-[34px] px-2.5 rounded-[9px] border text-caption font-bold transition-colors shrink-0 disabled:opacity-45 ${
+                      attachment
+                        ? 'bg-accent-weak border-accent-fg text-fg'
+                        : 'bg-elevated border-line-strong text-fg-secondary hover:text-fg'
+                    }`}
+                    aria-label="附带参考图"
+                    title="附带参考图（将发往云端视觉模型并随会话保存）"
+                    disabled={sending || uploadingPhoto}
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    <ImagePlus size={14} strokeWidth={2.2} />
+                    <span>参考图</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {sending ? (
+              <button
+                type="button"
+                aria-label="停止生成"
+                onClick={() => abortRef.current?.abort()}
+                className="btn-danger w-[36px] h-[36px] min-w-[36px] min-h-[36px] px-0 rounded-[9px] shrink-0"
+              >
+                <Square size={13} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="发送"
+                disabled={!canSend || uploadingPhoto || (!input.trim() && !attachment)}
+                onClick={() => void sendPrompt()}
+                className="btn-primary w-[36px] h-[36px] min-w-[36px] min-h-[36px] px-0 rounded-[9px] shrink-0 disabled:opacity-45"
+              >
+                <SendHorizontal size={15} strokeWidth={2.4} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 历史会话抽屉 */}
+      <AssistantSessionsSheet
+        open={sessionsOpen}
+        sessions={sessions}
+        activeSessionId={sessionId}
+        onSelectSession={openSession}
+        onRenameSession={submitRename}
+        onDeleteSession={confirmDeleteSession}
+        onClose={() => setSessionsOpen(false)}
+      />
+
+      {/* 个人穿搭笔记抽屉 */}
+      <WardrobeNotesDrawer open={notesOpen} onClose={() => setNotesOpen(false)} />
+
+      {/* 焦点单品选择器 */}
+      <FocusItemPicker
+        open={pickerOpen}
+        selected={focusedItems}
+        onChange={setFocusedItems}
+        onClose={() => setPickerOpen(false)}
+      />
+
+      {/* 参考图灯箱 */}
+      {lightboxUrl && createPortal(
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="参考图预览"
+        >
+          <img
+            src={lightboxUrl}
+            alt="参考图大图"
+            className="max-w-full max-h-[85dvh] rounded-xl border-2 border-line-hard object-contain"
+          />
+        </div>,
+        document.body,
+      )}
+    </div>
+  )
+}
+
+function NoteProposalCardItem({
+  proposal,
+  busy,
+  onAccept,
+  onDismiss,
+}: {
+  proposal: NoteProposalCard
+  busy: boolean
+  onAccept: (overrides?: { content?: string }) => void
+  onDismiss: () => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [content, setContent] = useState(proposal.content)
+
+  if (proposal.status === 'accepted') {
+    return (
+      <div className="px-3.5 py-2.5 rounded-xl bg-sunken border border-accent/60 flex items-start gap-1.5 text-caption">
+        <Check size={14} strokeWidth={2.8} className="text-accent-fg shrink-0 mt-0.5" />
+        <span className="font-bold text-fg leading-snug break-words">
+          已记入个人笔记：{proposal.content}
+        </span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="sticker-card p-3.5 border-accent-violet space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-accent-violet">
+          <BookOpen size={13} strokeWidth={2.3} />
+          要记入你的「个人穿搭笔记」吗？
+        </span>
+        <button
+          type="button"
+          className="text-[11px] font-bold text-fg-tertiary hover:text-fg"
+          onClick={() => setEditing((v) => !v)}
+        >
+          {editing ? '完成编辑' : '微调内容'}
+        </button>
+      </div>
+
+      {editing ? (
+        <div className="space-y-1">
+          <textarea
+            rows={2}
+            maxLength={200}
+            className="input py-1.5 text-caption resize-none"
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+          />
+          <div className="text-right font-mono text-[10px] text-fg-tertiary tabular">
+            {content.length}/200
+          </div>
+        </div>
+      ) : (
+        <p className="text-caption text-fg-secondary leading-relaxed whitespace-pre-wrap break-words">
+          {content}
+        </p>
+      )}
+
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={busy || !content.trim()}
+          className="btn-primary flex-1 min-h-[36px] text-caption"
+          onClick={() => onAccept({ content: content.trim() })}
+        >
+          <Check size={14} strokeWidth={2.6} />
+          {busy ? '保存中...' : '确认记住'}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className="btn-ghost min-h-[36px] px-3 text-caption"
+          onClick={onDismiss}
+        >
+          忽略
+        </button>
+      </div>
+    </div>
+  )
+}

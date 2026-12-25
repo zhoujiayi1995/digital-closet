@@ -34,6 +34,10 @@ async def redis_dep(request: Request) -> Redis:
     return request.app.state.redis
 
 
+def arq_dep(request: Request):
+    return getattr(request.app.state, "arq", None)
+
+
 async def current_user(
     creds: HTTPAuthorizationCredentials | None = Depends(bearer),
     settings: Settings = Depends(settings_dep),
@@ -72,3 +76,7 @@ async def weather_service_dep(
     settings: Settings = Depends(settings_dep),
 ) -> WeatherService:
     return WeatherService(session, settings, build_weather_provider(settings))
+
+
+def styling_provider_dep(settings: Settings = Depends(settings_dep)):
+    return build_styling_provider(settings)

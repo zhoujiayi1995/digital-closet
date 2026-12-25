@@ -255,3 +255,8 @@ CATEGORY_BY_ID = {c.id: c for c in CATEGORY_SEED}
 CATEGORY_BY_CODE = {c.code: c for c in CATEGORY_SEED}
 L3_CATEGORIES = [c for c in CATEGORY_SEED if c.level == 3]
 PENDING_CATEGORY_ID = 997
+
+
+def effective_warmth(warmth_level: int | None, category_id: int) -> int:
+    cat = CATEGORY_BY_ID.get(category_id)
+    return warmth_level or (cat.default_warmth if cat else None) or 2

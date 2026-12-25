@@ -131,7 +131,8 @@ Authorization: Bearer <access_token>
 | --- | --- |
 | 登录 / 注册 | 每 IP 每分钟 10 次 |
 | 图片上传 | 每用户每分钟 30 次 |
-| AI 搭配生成 | 每用户每分钟 5 次，每天 100 次 |
+| 搭配推荐 | 每用户每分钟 5 次。新建云端推荐计入共享对话额度（默认每日 200 次），本地规则、命中缓存和复用进行中的任务不占日额度 |
+| 云端抠图和效果图 | 共享生图额度（默认每用户每日 100 次）。批量抠图按整批检查，剩余额度不足返回 429，保留剩余额度 |
 | 天气查询 | 每用户每分钟 20 次（后端有缓存，主要防滥用） |
 | 其他 | 每用户每分钟 300 次 |
 
@@ -202,7 +203,9 @@ Web 端从 Cookie 读取，App 端在 body 传 `{ "refresh_token": "..." }`。�
     "week_start": 1,
     "dormant_threshold_days": 90,
     "canvas_background": "kinari",
-    "ai_enabled": true
+    "ai_enabled": false,
+    "daily_ai_enabled": false,
+    "upload_cloud_mode": "ask"
   },
   "stats_summary": {
     "total_items": 128,
@@ -217,7 +220,9 @@ Web 端从 Cookie 读取，App 端在 body 传 `{ "refresh_token": "..." }`。�
 
 ### `PATCH /api/v1/me/profile` / `PATCH /api/v1/me/settings`
 
-部分更新，只传需要修改的字段。
+部分更新，只传需要修改的字段。新账号两个 AI 开关默认关闭。`daily_ai_enabled` 独立控制自动生成每日提问，仅在总开关开启时有效。关闭总开关会重置后台生成授权。将 `settings` 接口的 `ai_enabled` 设为 `false` 会关闭云端识别、生图和模型推荐，搭配推荐回退为本地规则。
+
+`upload_cloud_mode` 取值 `ask`（每次询问，默认）/ `always`（直接用云端）/ `never`（只存衣橱）。它只决定客户端是否弹窗，以及上传时传什么 `allow_cloud`；`ai_enabled` 为 `false` 时一律不走云端。
 
 ### `POST /api/v1/me/avatar`
 
@@ -258,7 +263,7 @@ Web 端从 Cookie 读取，App 端在 body 传 `{ "refresh_token": "..." }`。�
 
 ### `POST /api/v1/items/upload`
 
-上传图片并创建单品，**这是建档链路的入口**。
+上传图片并创建单品。查询参数 `allow_cloud` 默认为 `false`。客户端应先读取 `GET /api/v1/meta/ai-capabilities`，告知用户第三方处理用途，用户选择本次使用云端 AI 后才传 `allow_cloud=true`。未授权时不使用云端抠图，也不会自动发起视觉识别。
 
 ```http
 POST /api/v1/items/upload
@@ -284,6 +289,8 @@ files: [File, File, ...]   // 最多 9 个
 }
 ```
 
+**4xx 表示整个请求没有保存任何照片**：服务端先校验完全部图片再开始写入，客户端可以拆开重试。5xx 或响应丢失时可能已保存一部分，客户端不得自动重发，否则会产生重复单品。
+
 返回 202 而非 201，明确表示处理尚未完成。客户端立即用返回的 ID 在网格中插入占位卡片。
 
 **客户端必须先压缩再上传**：图片长边超过 2048px 的部分会被服务端强制缩放。客户端在上传前完成压缩不只是为了省流量——5Mbps 的上行链路下，一张未压缩的 4000px 照片可能要传十几秒。
@@ -308,7 +315,9 @@ files: [File, File, ...]   // 最多 9 个
 | `tag_id` | uuid[] | 标签 |
 | `status` | string[] | 状态，**默认 `active`**，需显式传值才能看到收纳与已出清 |
 | `warmth_level` | int[] | 保暖等级 |
-| `warmth_min` / `warmth_max` | int | 保暖等级区间，天气推荐场景使用 |
+| `warmth_min` / `warmth_max` | int | 保暖等级区间，默认按单品记录值筛选 |
+| `weather_suitable` | bool | 默认 false。首页传 true，仅筛选在用且可搭配的单品，缺省厚薄按品类补齐，包袋和非保暖配饰免厚薄限制 |
+| `avoid_suede` | bool | 天气推荐时传入天气建议的同名字段，为 true 时排除麂皮鞋包 |
 | `never_worn` | bool | 仅从未穿过 |
 | `dormant_days` | int | 超过 N 天未穿 |
 | `price_min` / `price_max` | number | 价格区间 |
@@ -366,7 +375,6 @@ files: [File, File, ...]   // 最多 9 个
 ```json
 {
   "note": "洗后略缩水",
-  "size_label": "M",
   "ai_filled_fields": ["material", "warmth_level"],
   "original_image_url": "/api/v1/images/01923fb0.../1200",
   "temperature_insight": {
@@ -407,7 +415,7 @@ files: [File, File, ...]   // 最多 9 个
 
 ### `POST /api/v1/items/{id}/resegment`
 
-对已保存的原图重新执行一次抠图。无请求体。
+对已保存的原图重新执行一次抠图。无请求体。云端抠图需要用户授权后传查询参数 `allow_cloud=true`。
 
 ```json
 // 202 Response
@@ -456,6 +464,8 @@ files: [File, File, ...]   // 最多 9 个
 
 ```json
 {
+  "pending_count": 1,
+  "recommendation_min": 8,
   "categories": [{ "id": 100, "name_zh": "上装", "count": 42 }],
   "colors": [{ "key": "black", "name_zh": "黑色", "hex": "#1A1A1A", "count": 23 }],
   "brands": [{ "name": "UNIQLO", "count": 18 }],
@@ -464,6 +474,50 @@ files: [File, File, ...]   // 最多 9 个
   "warmth_levels": [{ "level": 2, "count": 31 }]
 }
 ```
+
+### `POST /api/v1/items/identify`
+
+购买前拍照识别。照片会发给云端视觉模型，但不落盘，也不创建单品。
+
+```http
+POST /api/v1/items/identify
+Content-Type: multipart/form-data
+
+file: File
+```
+
+```json
+{
+  "category": { "id": 213, "name_zh": "Cargo pants", "slot_category_id": 200, "group_category_id": 210 },
+  "color": { "key": "dark_green", "name_zh": "Dark green", "hex": "#2E4A38", "group": "cool" },
+  "confidence": 0.95
+}
+```
+
+没认出来时返回 200，`category` 与 `color` 均为 `null`。`ai_enabled` 为 `false` 返回 403 `AI_DISABLED`；未配置识别服务返回 503 `AI_NOT_CONFIGURED`；模型超时或出错返回 503 `IDENTIFY_UNAVAILABLE`；每分钟 10 次、每天 `ITEM_IDENTIFY_DAILY_LIMIT_PER_USER`（默认 50）次，超出返回 429。
+
+### `GET /api/v1/items/similar`
+
+购买前查重。
+
+```http
+GET /api/v1/items/similar?category_id=111&color=white
+GET /api/v1/items/similar?category_id=111&color_hex=%23FDFDFD
+```
+
+`category_id` 必填，可传任意层级；可选 `color`、`color_hex`、`warmth`（1–5）和 `material`。只比较在用和收纳中的单品。
+
+```json
+{
+  "category": { "id": 111, "name_zh": "短袖T恤" },
+  "same_slot_count": 9,
+  "counts": { "duplicate": 3, "similar": 0, "related": 2 },
+  "unworn_counts": { "duplicate": 2, "similar": 0, "related": 1 },
+  "items": [ { "id": "01923fa1-...", "name": "...", "match": "duplicate", "color_distance": 0.6 } ]
+}
+```
+
+`duplicate` 需要三级品类相同、颜色接近。`similar` 表示品类或部位相同且颜色相近。选定材质或厚薄后，信息缺失或不符的结果只标为 `related`。`counts` 与 `unworn_counts` 按全部匹配项统计，卡片只展示前 12 件。
 
 ---
 
@@ -523,6 +577,10 @@ Cache-Control: public, max-age=31536000, immutable
 ---
 
 ## 8. 搭配
+
+普通保存及采纳推荐只创建画布封面。直接调用创建接口时仍可显式传 `auto_ai_render: true` 请求额外生成通用模特图，失败不影响保存。单独调用 `POST /api/v1/outfits/{outfit_id}/ai-render` 时，`mode` 支持 `flatlay` 与 `model`，只有上身模式显式传入布尔值 `use_portrait: true` 才使用本次提交时的肖像。肖像已删除或更换时回退至通用模特。
+
+生成效果图前需先保存画布。任务记录提交时的图层、单品、图片 ID 和场合。执行前发现搭配已删除、快照缺失或内容变化时，任务以 `OUTFIT_CHANGED` 失败，不向第三方发送图片。生成期间内容变化时，保留生成记录，跳过自动设为封面。
 
 ### `POST /api/v1/outfits`
 
@@ -704,8 +762,11 @@ GET /api/v1/weather/current?latitude=31.2304&longitude=121.4737
   "advice": {
     "band": "warm",
     "headline": "轻薄透气即可",
+    "description": "短袖或薄长袖，注意室内空调可备薄开衫",
+    "skeleton": "短袖或衬衫 + 长裤或半裙 + 帆布鞋",
     "layers": 1,
     "warmth_range": { "min": 1, "max": 2 },
+    "avoid_suede": false,
     "notes": ["紫外线较强，注意防晒", "昼夜温差 6.7 度，晚间可备一件薄外套"]
   }
 }
@@ -861,15 +922,11 @@ GET /api/v1/calendar?start_date=2026-09-01&end_date=2026-09-30
 
 **天气快照**在创建时自动写入：日期为今天或过去则取实测，为未来则取预报。写入后固化不变。
 
-**重复检测**：同日同 `outfit_id` 已有 actual 记录时返回 409 `DUPLICATE_WEAR_LOG`，客户端确认后可带 `force=true` 重试。
-
-### `PATCH /api/v1/wear-logs/{id}`
-
-修改记录。`log_type` 从 `planned` 改为 `actual` 时，服务端在同一事务内更新相关单品与搭配的穿着计数并写入 `confirmed_at`。
+同一天同类型的记录若搭配 ID 相同，或单品集合相同（忽略顺序），返回 409 `DUPLICATE_WEAR_LOG`。用户明确要求重复记录后可传 `force=true`。按用户档案时区判断日期，未来只接受计划，强制提交也不能提前记为已穿。
 
 ### `POST /api/v1/wear-logs/{id}/confirm`
 
-计划转实际的语义化快捷端点，等价于上面的 PATCH，但意图更清晰。
+仅允许确认当天或更早的计划。确认时同样检查是否已穿过该组合，确认成功后更新单品、搭配的次数和最后穿着日期。
 
 ### `DELETE /api/v1/wear-logs/{id}`
 
@@ -877,7 +934,7 @@ GET /api/v1/calendar?start_date=2026-09-01&end_date=2026-09-30
 
 ### `GET /api/v1/wear-logs/suggestions`
 
-「今天穿了什么」快捷记录的候选，用于降低记录门槛。
+「今天穿了什么」快捷记录的候选，用于降低记录门槛。可选参数 `date`（客户端本地日期），避免服务器时区与用户不同时取错「今天」。
 
 ```json
 {
@@ -971,18 +1028,22 @@ GET /api/v1/stats/distribution?dimension=category&level=1
       "wear_count": 48,
       "top_items": [ /* 该温度带高频单品 */ ],
       "available_items": 34,
-      "gap_warning": false
+      "gap_warning": false,
+      "gap_level": null
     },
     {
       "band": "cold", "band_text": "寒冷", "range": { "min": 0, "max": 9 },
       "wear_count": 12,
       "top_items": [],
       "available_items": 6,
-      "gap_warning": true
+      "gap_warning": true,
+      "gap_level": "few"
     }
   ]
 }
 ```
+
+只返回有穿着记录的温度带。`top_items` 每项含 `id` / `name` / `thumb_url` / `count`。`gap_level`：`severe` 严重不足 / `few` 偏少 / `null` 充足。
 
 样本量不足 10 条时返回 `{ "sufficient": false, "sample_size": 4, "required": 10 }`，客户端展示「再记录 6 天即可解锁」。
 
@@ -995,6 +1056,29 @@ GET /api/v1/stats/distribution?dimension=category&level=1
 ## 12. AI 智能搭配
 
 > Prompt 与召回策略详见文档 06。
+
+### `GET /api/v1/styling/today`
+
+首页「今天穿哪套」。纯本地规则，不调用云端，也不占 AI 额度；衣橱不变时，同一用户、日期、场合的结果稳定。
+
+```http
+GET /api/v1/styling/today?date=2026-12-24&occasion=commute
+```
+
+```json
+{
+  "date": "2026-12-24",
+  "status": "ok",
+  "occasion": "commute",
+  "weather": { "city_name": "...", "apparent_temp_min": -8.5, "apparent_temp_max": -3.4, "temperature_band": "frigid", "temperature_band_text": "...", "needs_outer": true },
+  "missing_slots": [],
+  "outfits": [ { "key": "...", "reason": "...", "notes": [], "anchor": { "id": "...", "never_worn": true, "idle_days": null }, "items": [] } ]
+}
+```
+
+- `status`：`ok` / `not_enough_items` / `no_city` / `weather_unavailable` / `no_match`，都返回 200，由客户端给出对应的下一步。
+- `outfits` 最多 4 套，优先安排很久没穿或从没穿过的单品，供「换一套」在本地切换。
+- `notes`：`missing_outer` 需要外套但没有合适的 / `warmth_stretched` 厚薄不完全合适。
 
 ### `POST /api/v1/styling/suggest`
 

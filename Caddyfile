@@ -6,6 +6,12 @@
         header Cache-Control "public, max-age=31536000, immutable"
     }
 
+    handle /api/v1/assistant/* {
+        reverse_proxy api:8000 {
+            flush_interval -1
+        }
+    }
+
     handle /api/* {
         reverse_proxy api:8000
     }

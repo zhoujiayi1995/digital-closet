@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    assistant,
     auth,
     calendar,
     categories,
@@ -8,6 +9,7 @@ from app.api.v1 import (
     items,
     jobs,
     meta,
+    notes,
     outfits,
     stats,
     styling,
@@ -30,5 +32,7 @@ api_router.include_router(calendar.router)
 api_router.include_router(wear_logs.router)
 api_router.include_router(stats.router)
 api_router.include_router(styling.router)
+api_router.include_router(notes.router)
+api_router.include_router(assistant.router)
 api_router.include_router(jobs.router)
 api_router.include_router(meta.router)

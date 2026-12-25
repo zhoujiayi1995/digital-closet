@@ -1,0 +1,1117 @@
+"""Run with RUN_POSTGRES_TESTS=1. Uses a disposable PostgreSQL 16 container only."""
+
+import asyncio
+import io
+import os
+import secrets
+import subprocess
+import sys
+import time
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from PIL import Image
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.config import Settings
+from app.core.errors import AppError
+from app.models import (
+    ImageAsset,
+    Item,
+    Job,
+    Outfit,
+    OutfitRender,
+    User,
+    UserProfile,
+    UserSettings,
+    WeatherCache,
+)
+from app.providers.storage.local_fs import LocalFsProvider
+from app.providers.weather.base import CurrentWeather, DailyWeather
+from app.services.image_service import ImageService
+from app.services.item_service import ItemService
+from app.services.job_service import JobService
+from app.services.outfit_render_service import OutfitRenderService
+from app.services.outfit_service import OutfitService
+from app.services.weather_service import WeatherService
+from app.workers.handlers.segmentation import run_attributes, run_segmentation
+
+pytestmark = pytest.mark.skipif(os.getenv("RUN_POSTGRES_TESTS") != "1", reason="requires Docker")
+
+
+@pytest.fixture(scope="module")
+def postgres():
+    password = secrets.token_hex(16)
+    cid = subprocess.check_output(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--rm",
+            "-e",
+            f"POSTGRES_PASSWORD={password}",
+            "-p",
+            "127.0.0.1::5432",
+            "postgres:16-alpine",
+        ],
+        text=True,
+    ).strip()
+    try:
+        port = (
+            subprocess.check_output(["docker", "port", cid, "5432/tcp"], text=True)
+            .strip()
+            .split(":")[-1]
+        )
+        url = f"postgresql+asyncpg://postgres:{password}@127.0.0.1:{port}/postgres"
+        for _ in range(60):
+            if not subprocess.call(
+                ["docker", "exec", cid, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            ):
+                break
+            time.sleep(0.5)
+        else:
+            pytest.fail("PostgreSQL did not start")
+
+        def migrate(*args):
+            subprocess.run(
+                [sys.executable, "-m", "alembic", *args],
+                check=True,
+                cwd=Path(__file__).resolve().parents[1],
+                env={**os.environ, "DATABASE_URL": url, "APP_SECRET_KEY": "test"},
+            )
+
+        migrate("upgrade", "head")
+        migrate("downgrade", "0001_initial")
+        migrate("upgrade", "head")
+        yield url
+    finally:
+        subprocess.run(["docker", "stop", "-t", "1", cid], check=True)
+
+
+@pytest.fixture
+async def db(postgres):
+    engine = create_async_engine(postgres)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    settings = Settings(
+        _env_file=None,
+        APP_SECRET_KEY="test",
+        DATABASE_URL=postgres,
+        IMAGE_GEN_API_KEY="test",
+        STYLING_VISION_API_KEY="test",
+    )
+    uid, iid, aid = uuid4(), uuid4(), uuid4()
+    try:
+        async with sessions() as session:
+            session.add(User(id=uid, email=f"{uid}@example.com", password_hash="test"))
+            await session.flush()
+            session.add(
+                ImageAsset(
+                    id=aid,
+                    user_id=uid,
+                    kind="original",
+                    storage_key="test.jpg",
+                    mime_type="image/jpeg",
+                    width=64,
+                    height=64,
+                    file_size=128,
+                )
+            )
+            await session.flush()
+            session.add(UserSettings(user_id=uid, ai_enabled=True))
+            session.add(UserProfile(user_id=uid, nickname="test", portrait_image_id=aid))
+            session.add(
+                Item(
+                    id=iid,
+                    user_id=uid,
+                    category_id=111,
+                    status="active",
+                    original_image_id=aid,
+                    name="白色单品",
+                )
+            )
+            await session.commit()
+        yield sessions, settings, uid, iid
+    finally:
+        await engine.dispose()
+
+
+def outfit_body(iid, x=200):
+    return {
+        "name": "test",
+        "layers": [
+            {"item_id": str(iid), "pos_x": x, "pos_y": 100, "width": 60, "height": 90},
+        ],
+    }
+
+
+async def test_quota_failure_preserves_saved_outfit_and_put_returns_new_layers(db):
+    sessions, cfg, uid, iid = db
+
+    class OverQuota:
+        async def incr(self, key):
+            return cfg.IMAGE_GEN_DAILY_LIMIT_PER_USER + 1
+
+    async with sessions() as session:
+        svc = OutfitService(session, cfg, JobService(session, cfg), uid, redis=OverQuota())
+        result = await svc.create({**outfit_body(iid), "auto_ai_render": True})
+        assert result["cover_job_id"] and "ai_render_job_id" not in result
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(Outfit).where(Outfit.user_id == uid)
+            )
+            == 1
+        )
+        updated = await svc.replace(UUID(result["id"]), outfit_body(iid, 420))
+        assert [layer["pos_x"] for layer in updated["layers"]] == [420]
+
+
+async def test_concurrent_renders_deduplicate_per_mode_and_portrait(db):
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        result = await OutfitService(session, cfg, JobService(session, cfg), uid).create(
+            outfit_body(iid)
+        )
+        assert "ai_render_job_id" not in result
+        oid = UUID(result["id"])
+
+    async def render(mode, **params):
+        async with sessions() as session:
+            svc = OutfitRenderService(session, cfg, JobService(session, cfg), uid)
+            return await svc.create_render(oid, dict(mode=mode, **params))
+
+    flat, model, duplicate = await asyncio.gather(
+        render("flatlay"), render("model"), render("model")
+    )
+    assert model["job_id"] == duplicate["job_id"] != flat["job_id"]
+    assert not model["used_portrait"]
+    assert (await render("model", use_portrait="false"))["job_id"] == model["job_id"]
+    personal = await render("model", use_portrait=True)
+    assert personal["used_portrait"] and personal["job_id"] != model["job_id"]
+    async with sessions() as session:
+        job = await session.get(Job, UUID(personal["job_id"]))
+        assert job.payload["portrait_image_id"] == str(
+            (await session.get(UserProfile, uid)).portrait_image_id
+        )
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(OutfitRender).where(OutfitRender.user_id == uid)
+            )
+            == 3
+        )
+        (await session.get(UserSettings, uid)).ai_enabled = False
+        await session.commit()
+    with pytest.raises(AppError, match="已关闭"):
+        await render("model", use_portrait=True)
+
+
+def sample_photo():
+    buf = io.BytesIO()
+    photo = Image.new("RGB", (64, 64), "blue")
+    photo.paste("white", (0, 0, 32, 64))
+    photo.paste("black", (32, 0, 64, 32))
+    photo.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("trigger", ["manual", "post_segmentation"])
+async def test_manual_edits_during_recognition_win(db, tmp_path, trigger):
+    sessions, cfg, uid, iid = db
+    storage = LocalFsProvider(str(tmp_path))
+    await storage.put("test.jpg", sample_photo(), "image/jpeg")
+
+    class Vision:
+        async def recognize_attributes(self, *args, **kwargs):
+            async with sessions() as manual:
+                await ItemService(manual, cfg, None, JobService(manual, cfg), uid).patch(
+                    iid, {"category_id": 200, "name": "custom", "warmth_level": 5}
+                )
+            return {
+                "category_code": "shirt_formal",
+                "warmth_level": 2,
+                "material": "cotton",
+                "confidence": 0.98,
+            }
+
+    async with sessions() as session:
+        job = await JobService(session, cfg).enqueue(
+            user_id=uid,
+            job_type="attribute_recognition",
+            target_type="item",
+            target_id=iid,
+            payload={"trigger": trigger},
+        )
+        await run_attributes(
+            session, cfg, job, {"storage_provider": storage, "styling_provider": Vision()}
+        )
+        await session.commit()
+    async with sessions() as session:
+        item = await session.get(Item, iid)
+        assert (item.category_id, item.name, item.warmth_level) == (200, "custom", 5)
+        assert item.material == "cotton" and "warmth_level" not in item.ai_filled_fields
+
+
+@pytest.mark.parametrize(
+    "category_id,seasons,ai_fields,patches,expected",
+    [
+        (721, ["winter"], ["seasons", "warmth_level"], [{"warmth_level": 1}], ["spring", "summer"]),
+        # An empty value keeps following after the first automatic fill.
+        (721, [], [], [{"warmth_level": 1}, {"warmth_level": 5}], ["winter"]),
+        (721, ["winter"], ["seasons"], [{"seasons": ["summer"]}, {"warmth_level": 1}], ["summer"]),
+        (721, ["autumn"], [], [{"warmth_level": 1}], ["autumn"]),
+        (721, ["winter"], ["seasons"], [{"warmth_level": 1, "seasons": ["autumn"]}], ["autumn"]),
+        # Saving the same level is not a change.
+        (721, ["autumn"], ["seasons"], [{"warmth_level": 4}], ["autumn"]),
+        (611, ["spring", "summer", "autumn", "winter"], ["seasons"], [{"warmth_level": 5}],
+         ["spring", "summer", "autumn", "winter"]),
+        # Seasons filled from category defaults are still automatic.
+        (997, [], [], [{"category_id": 721}, {"warmth_level": 2}], ["spring", "autumn"]),
+    ],
+)
+async def test_seasons_follow_warmth_until_the_user_sets_them(
+    db, category_id, seasons, ai_fields, patches, expected
+):
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        item = await session.get(Item, iid)
+        item.category_id, item.warmth_level = category_id, 4
+        item.seasons, item.ai_filled_fields = seasons, ai_fields
+        await session.commit()
+    for body in patches:
+        async with sessions() as session:
+            await ItemService(session, cfg, None, JobService(session, cfg), uid).patch(iid, body)
+    async with sessions() as session:
+        assert (await session.get(Item, iid)).seasons == expected
+
+
+@pytest.mark.parametrize("allow_cloud,enabled", [(False, True), (True, False)])
+async def test_upload_without_cloud_consent_never_calls_provider(
+    db, tmp_path, allow_cloud, enabled
+):
+    sessions, cfg, uid, _ = db
+    storage = LocalFsProvider(str(tmp_path))
+    async with sessions() as session:
+        svc = ItemService(session, cfg, ImageService(cfg, storage), JobService(session, cfg), uid)
+        (result,) = await svc.upload([(sample_photo(), "item.jpg")], allow_cloud=allow_cloud)
+        # User can also disable AI between submission and execution.
+        (await session.get(UserSettings, uid)).ai_enabled = enabled
+        await session.commit()
+    async with sessions() as session:
+        job = await session.get(Job, UUID(result["job_id"]))
+        await run_segmentation(
+            session, cfg, job, {"storage_provider": storage, "segmentation_provider": object()}
+        )
+        assert job.result["model_name"] == "passthrough"
+        assert not job.result["attribute_job_id"]
+
+
+async def test_upload_rejection_saves_none_of_the_batch(db, tmp_path):
+    sessions, cfg, uid, _ = db
+    storage = LocalFsProvider(str(tmp_path))
+    count = select(func.count()).select_from(Item).where(Item.user_id == uid)
+    async with sessions() as session:
+        before = await session.scalar(count)
+        svc = ItemService(session, cfg, ImageService(cfg, storage), JobService(session, cfg), uid)
+        with pytest.raises(AppError):
+            await svc.upload([(sample_photo(), "good.jpg"), (b"not an image", "bad.jpg")])
+    async with sessions() as session:
+        assert await session.scalar(count) == before
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+class Weather:
+    name = "test"
+
+    def daily(self, day):
+        return DailyWeather(day, 25, 18, 26, 18, 0, 0, 12, 1, 1, None, None)
+
+    async def get_current(self, lat, lon):
+        return CurrentWeather(22, 23, 31, 0, 12, 1, True, datetime.now(UTC)), self.daily(
+            date.today()
+        )
+
+    async def get_forecast(self, lat, lon, days):
+        return [self.daily(date.today())]
+
+    async def get_archive(self, lat, lon, start, end):
+        return [self.daily(start + timedelta(days=i)) for i in range((end - start).days + 1)]
+
+
+async def test_weather_cache_location_and_ranges(db):
+    sessions, cfg, uid, _ = db
+    for lat, cached in [(31.123456, False), (31.121111, True)]:
+        async with sessions() as session:
+            svc = WeatherService(session, cfg, Weather())
+            res = await svc.current(lat, 121.12, uid)
+            assert res["location"]["latitude"] == lat and res["is_cached"] is cached
+            await svc.forecast(lat, 121.12, uid)
+            assert all(
+                "location" not in row.payload for row in await session.scalars(select(WeatherCache))
+            )
+    for first, last in [(1, 1), (1, 5), (1, 2), (2, 4)]:
+        async with sessions() as session:
+            svc = WeatherService(session, cfg, Weather())
+            res = await svc.archive(31, 120, date(2026, 1, first), date(2026, 1, last))
+            assert [day["date"] for day in res["daily"]] == [
+                date(2026, 1, i).isoformat() for i in range(first, last + 1)
+            ]
+
+
+async def test_manual_job_skips_an_edit_while_queued(db):
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        svc = ItemService(session, cfg, None, JobService(session, cfg), uid)
+        result = await svc.recognize_attributes(iid)
+        await svc.patch(iid, {"name": "my edit"})
+    async with sessions() as session:
+        job = await session.get(Job, UUID(result["job_id"]))
+        await run_attributes(session, cfg, job, {"styling_provider": object()})
+        assert job.result == {"skipped": True, "reason": "item_changed"}
+
+
+async def test_disabled_ai_uses_rules_and_adoption_is_local(db):
+    from app.services.styling_service import StylingService
+
+    sessions, cfg, uid, _ = db
+    cfg.STYLING_API_KEY = "test"
+    cfg.AI_STYLING_MIN_ITEMS = 2
+
+    class ExhaustedRedis:
+        async def incr(self, key):
+            assert "styling_min:" in key, "local suggestions cannot spend model quota"
+            return 2
+
+    class NoCloud:
+        name = "mock"
+
+        async def generate_outfits(self, request):
+            pytest.fail("User disabled cloud AI")
+
+    async with sessions() as session:
+        (await session.get(UserSettings, uid)).ai_enabled = False
+        session.add(Item(id=uuid4(), user_id=uid, category_id=200, status="active", name="pants"))
+        await session.commit()
+        svc = StylingService(
+            session, cfg, NoCloud(), None, JobService(session, cfg), uid, redis=ExhaustedRedis()
+        )
+        result = await svc.suggest({})
+        sid = UUID(result["suggestion_id"])
+    async with sessions() as session:
+        svc = StylingService(session, cfg, NoCloud(), None, JobService(session, cfg), uid)
+        suggestion = await svc.get(sid)
+        assert suggestion["generation_mode"] == "rule"
+        # Even with AI re-enabled, plain save must not submit a paid render.
+        (await session.get(UserSettings, uid)).ai_enabled = True
+        await session.commit()
+        saved = await svc.adopt(sid, UUID(suggestion["outfits"][0]["id"]), {"action": "save"})
+        assert "ai_render_job_id" not in saved
+        assert await session.scalar(select(OutfitRender).where(OutfitRender.user_id == uid)) is None
+
+
+async def test_insights_similarity_and_client_date(db):
+    from app.models.wear_log import WearLog, WearLogItem
+    from app.services.stats_service import StatsService
+    from app.services.wear_log_service import WearLogService
+
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        item = await session.get(Item, iid)
+        item.primary_color, item.warmth_level = "white", 1
+        for name, category, status, color in [
+            ("stored twin", 111, "stored", "off_white"),
+            ("disposed twin", 111, "disposed", "white"),
+            ("black tee", 112, "active", "black"),
+            ("white shirt", 121, "active", "white"),
+        ]:
+            session.add(
+                Item(id=uuid4(), user_id=uid, category_id=category, status=status, name=name, primary_color=color)
+            )
+
+        def log(day, kind="actual", **extra):
+            row = WearLog(
+                id=uuid4(),
+                user_id=uid,
+                worn_date=date(2026, 6, day),
+                log_type=kind,
+                weather_snapshot={
+                    "apparent_temp_min": 22, "apparent_temp_max": 28, "temperature_band": "warm",
+                },
+                **extra,
+            )
+            session.add(row)
+            return row
+
+        rows = [log(day) for day in range(1, 11)]
+        ignored = [log(11, "planned"), log(12, deleted_at=datetime.now(UTC))]
+        await session.flush()
+        session.add_all(WearLogItem(wear_log_id=r.id, item_id=iid, slot="top") for r in [*rows, *ignored])
+        await session.commit()
+
+    async with sessions() as session:
+        items = ItemService(session, cfg, None, JobService(session, cfg), uid)
+        insight = (await items.get(iid))["temperature_insight"]
+        assert insight["sample_size"] == 10
+        assert insight["comfortable_range"] == {"min": 22.0, "max": 28.0}
+
+        found = await items.similar(111, color="white")
+        assert [(i["name"], i["match"]) for i in found["items"]] == [
+            ("白色单品", "duplicate"), ("stored twin", "duplicate"), ("black tee", "related"),
+        ]
+        with pytest.raises(AppError):
+            await items.similar(997)
+
+        temperature = await StatsService(session, cfg, uid).temperature()
+        assert temperature["sample_size"] == 10
+        (band,) = temperature["bands"]
+        assert (band["band"], band["wear_count"], band["gap_warning"]) == ("warm", 10, True)
+        assert band["top_items"][0]["count"] == 10 and band["top_items"][0]["thumb_url"]
+
+        logs = WearLogService(session, cfg, WeatherService(session, cfg, Weather()), uid)
+        assert len((await logs.suggestions(date(2026, 6, 1)))["today_actual"]) == 1
+        assert (await logs.suggestions(date(2026, 6, 20)))["today_actual"] == []
+
+
+async def test_today_uses_real_rows_and_forecast(db):
+    from app.services.styling_service import StylingService
+
+    sessions, cfg, uid, _ = db
+    async with sessions() as session:
+        profile = await session.get(UserProfile, uid)
+        profile.latitude, profile.longitude, profile.city_name = 31.2, 121.5, "上海"
+        session.add(Item(id=uuid4(), user_id=uid, category_id=212, status="active", name="pants"))
+        await session.commit()
+    async with sessions() as session:
+        svc = StylingService(
+            session, cfg, None, WeatherService(session, cfg, Weather()), JobService(session, cfg), uid
+        )
+        res = await svc.today(date.today())
+        assert res["status"] == "ok"
+        assert {i["name"] for i in res["outfits"][0]["items"]} == {"白色单品", "pants"}
+        assert len(res["outfits"][0]["suggested_layers"]) == 2
+
+
+async def test_upload_cloud_mode_defaults_to_ask_and_rejects_unknown_values(db):
+    from pydantic import ValidationError
+
+    from app.api.v1.users import SettingsPatch, patch_settings
+
+    sessions, _, uid, _ = db
+    async with sessions() as session:
+        row = await session.get(UserSettings, uid)
+        assert row.upload_cloud_mode == "ask"
+        user = await session.get(User, uid)
+        await patch_settings(SettingsPatch(upload_cloud_mode="never"), user, session)
+        await patch_settings(SettingsPatch(upload_cloud_mode=None, week_start=0), user, session)
+    async with sessions() as session:
+        row = await session.get(UserSettings, uid)
+        assert (row.upload_cloud_mode, row.week_start) == ("never", 0)
+    with pytest.raises(ValidationError):
+        SettingsPatch(upload_cloud_mode="sometimes")
+
+
+async def test_wardrobe_notes_and_assistant_session_cascade_cleanup(db, tmp_path):
+    from app.models.assistant import AssistantMessage, AssistantSession, WardrobeNote
+    from app.services.assistant_service import AssistantService
+    from app.services.wardrobe_note_service import WardrobeNoteService
+
+    sessions, base_cfg, uid, _ = db
+    cfg = Settings(
+        _env_file=None,
+        APP_SECRET_KEY=base_cfg.APP_SECRET_KEY,
+        DATABASE_URL=base_cfg.DATABASE_URL,
+        STORAGE_LOCAL_ROOT=str(tmp_path),
+        STYLING_API_KEY="sk-test",
+        STYLING_VISION_API_KEY="sk-test",
+        ASSISTANT_ENABLED=True,
+    )
+    storage = LocalFsProvider(str(tmp_path))
+    images = ImageService(cfg, storage)
+
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 160), (40, 60, 120)).save(buf, format="JPEG")
+    jpg_bytes = buf.getvalue()
+
+    async with sessions() as session:
+        notes_svc = WardrobeNoteService(session, cfg, uid)
+        created = await notes_svc.create({"content": "上班不穿拖鞋"})
+        listed = await notes_svc.list_notes()
+        assert listed["total"] == 1 and listed["max_total"] == 30
+        updated = await notes_svc.update(UUID(created["id"]), {"content": "工作日上班不穿拖鞋"})
+        assert updated["content"] == "工作日上班不穿拖鞋"
+        with pytest.raises(AppError):
+            await notes_svc.create({"content": "超" * 201})
+        await notes_svc.delete(UUID(created["id"]))
+        assert (await notes_svc.list_notes())["items"] == []
+
+        assist = AssistantService(session, cfg, None, images, None, None, uid)
+        sess = await assist.create_session({"title": "买前参谋"})
+        att = await assist.upload_attachment(jpg_bytes)
+        att_id = UUID(att["image_id"])
+
+        asset = await session.get(ImageAsset, att_id)
+        assert asset is not None and asset.kind == "assistant_ref"
+        orig_path = tmp_path / asset.storage_key
+        assert orig_path.exists()
+
+        sid = UUID(sess["id"])
+        u_msg = AssistantMessage(
+            id=uuid4(),
+            session_id=sid,
+            user_id=uid,
+            role="user",
+            content="这件值得买吗",
+            attachment_image_id=att_id,
+        )
+        # Also verify backward-compatible hydration/acceptance of legacy title+content proposals
+        a_msg = AssistantMessage(
+            id=uuid4(),
+            session_id=sid,
+            user_id=uid,
+            role="assistant",
+            content="可以搭配你现有的白衬衫",
+            structured_payload={
+                "referenced_item_ids": [],
+                "suggested_outfits": [],
+                "note_proposals": [
+                    {
+                        "category": "style",
+                        "title": "偏好极简",
+                        "content": "日常通勤偏爱低饱和度极简风格",
+                        "status": "pending",
+                        "accepted_note_id": None,
+                    }
+                ],
+            },
+        )
+        session.add_all([u_msg, a_msg])
+        await session.commit()
+
+        accepted = await assist.accept_note_proposal(a_msg.id, 0)
+        assert accepted["note"]["source"] == "assistant"
+        assert accepted["note"]["content"] == "偏好极简：日常通勤偏爱低饱和度极简风格"
+        assert accepted["proposal"]["status"] == "accepted"
+
+    # Verify JSONB update persisted across sessions and delete_session cascades cleanly
+    async with sessions() as session:
+        assist = AssistantService(session, cfg, None, images, None, None, uid)
+        detail = await assist.get_session_detail(sid)
+        assert len(detail["messages"]) == 2
+        assert detail["messages"][1]["note_proposals"][0]["status"] == "accepted"
+        assert detail["messages"][1]["note_proposals"][0]["content"] == "偏好极简：日常通勤偏爱低饱和度极简风格"
+
+        await assist.delete_session(sid)
+
+    async with sessions() as session:
+        assert await session.get(AssistantSession, sid) is None
+        assert await session.get(ImageAsset, att_id) is None
+        assert not orig_path.exists()
+        saved_notes = (
+            await session.execute(
+                select(WardrobeNote).where(
+                    WardrobeNote.user_id == uid,
+                    WardrobeNote.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+        assert len(saved_notes) == 1 and saved_notes[0].content == "偏好极简：日常通勤偏爱低饱和度极简风格"
+
+
+
+async def test_concurrent_recognition_upserts_shared_tags(db, tmp_path, monkeypatch):
+    from app.models.item import ItemTag, Tag
+    from app.workers.handlers import segmentation
+
+    sessions, cfg, uid, iid = db
+    monkeypatch.setattr(segmentation, "get_settings", lambda: cfg)
+    storage = LocalFsProvider(str(tmp_path))
+    await storage.put("test.jpg", sample_photo(), "image/jpeg")
+    barrier = asyncio.Barrier(2)
+
+    class Vision:
+        async def recognize_attributes(self, *args, **kwargs):
+            index = await asyncio.wait_for(barrier.wait(), 10)
+            tags = ["minimal", "commute", "minimal"] if index else ["commute", "minimal"]
+            return {"style_tags": tags, "confidence": 0.95}
+
+    async with sessions() as session:
+        other = uuid4()
+        original_id = (await session.get(Item, iid)).original_image_id
+        session.add(Item(id=other, user_id=uid, category_id=111, status="active", original_image_id=original_id))
+        jobs = [
+            await JobService(session, cfg).enqueue(
+                user_id=uid, job_type="attribute_recognition", target_type="item", target_id=target
+            )
+            for target in (iid, other)
+        ]
+
+    ctx = {"session_factory": sessions, "storage_provider": storage, "styling_provider": Vision()}
+    await asyncio.gather(*(segmentation.process_job(ctx, str(job.id)) for job in jobs))
+    async with sessions() as session:
+        assert [(await session.get(Job, job.id)).status for job in jobs] == ["succeeded"] * 2
+        tags = (await session.scalars(select(Tag).where(Tag.user_id == uid))).all()
+        assert {t.name: t.usage_count for t in tags} == {"简约": 2, "通勤": 2}
+        assert await session.scalar(
+            select(func.count()).select_from(ItemTag).where(ItemTag.item_id.in_([iid, other]))
+        ) == 4
+
+
+@pytest.mark.parametrize("fail_at_flush", [True, False])
+async def test_worker_rolls_back_database_error_and_marks_failed(db, monkeypatch, fail_at_flush):
+    from app.workers.handlers import segmentation
+
+    sessions, cfg, uid, iid = db
+
+    async def invalid_update(session, *args):
+        item = await session.get(Item, iid)
+        item.warmth_level = 99  # PostgreSQL check constraint
+        if fail_at_flush:
+            await session.flush()
+
+    monkeypatch.setattr(segmentation, "get_settings", lambda: cfg)
+    monkeypatch.setattr(segmentation, "run_attributes", invalid_update)
+    async with sessions() as session:
+        job = await JobService(session, cfg).enqueue(
+            user_id=uid, job_type="attribute_recognition", target_type="item", target_id=iid
+        )
+    await segmentation.process_job({"session_factory": sessions}, str(job.id))
+    async with sessions() as session:
+        failed = await session.get(Job, job.id)
+        assert failed.status == "failed" and failed.finished_at and failed.error_code
+        assert (await session.get(Item, iid)).warmth_level is None
+
+
+@pytest.mark.parametrize("change", ["layers", "photo", "delete", "disable", "legacy", "during", "unchanged"])
+async def test_render_only_sends_approved_images(db, tmp_path, monkeypatch, change):
+    from app.providers.image_gen.base import ImageGenResult
+    from app.workers.handlers import segmentation
+
+    sessions, cfg, uid, iid = db
+    monkeypatch.setattr(segmentation, "get_settings", lambda: cfg)
+    storage = LocalFsProvider(str(tmp_path))
+    await storage.put("test.jpg", sample_photo(), "image/jpeg")
+    async with sessions() as session:
+        jobs = JobService(session, cfg)
+        result = await OutfitService(session, cfg, jobs, uid).create(outfit_body(iid))
+        oid = UUID(result["id"])
+        render = await OutfitRenderService(session, cfg, jobs, uid).create_render(
+            oid, {"mode": "flatlay", "set_as_cover": True}
+        )
+        jid = UUID(render["job_id"])
+        rid = UUID(render["render_id"])
+
+    async def replace():
+        async with sessions() as session:
+            replacement = uuid4()
+            session.add(Item(
+                id=replacement, user_id=uid, category_id=111, status="active", name="替换单品",
+                original_image_id=(await session.get(Item, iid)).original_image_id,
+            ))
+            await session.flush()
+            await OutfitService(session, cfg, JobService(session, cfg), uid).replace(oid, outfit_body(replacement))
+
+    if change == "layers":
+        await replace()
+    async with sessions() as session:
+        if change == "photo":
+            item = await session.get(Item, iid)
+            asset = ImageAsset(
+                id=uuid4(), user_id=uid, storage_key="test.jpg", kind="cutout",
+                mime_type="image/jpeg", width=64, height=64, file_size=128,
+            )
+            session.add(asset)
+            await session.flush()
+            item.cutout_image_id = asset.id
+        elif change == "delete":
+            (await session.get(Outfit, oid)).deleted_at = datetime.now(UTC)
+        elif change == "disable":
+            (await session.get(UserSettings, uid)).ai_enabled = False
+        elif change == "legacy":
+            job = await session.get(Job, jid)
+            job.payload = {k: v for k, v in job.payload.items() if k != "snapshot"}
+        await session.commit()
+
+    calls = []
+
+    class Provider:
+        async def edit_images(self, images, prompt, **kwargs):
+            calls.append(prompt)
+            if change == "during":
+                await replace()
+            return ImageGenResult(sample_photo(), 64, 64, "mock", 1)
+
+    await segmentation.process_job(
+        {"session_factory": sessions, "storage_provider": storage, "image_gen_provider": Provider()},
+        str(jid),
+    )
+    async with sessions() as session:
+        job = await session.get(Job, jid)
+        record = await session.get(OutfitRender, rid)
+        if change in ("during", "unchanged"):
+            assert len(calls) == 1 and "白色单品" in calls[0]
+            assert job.status == record.status == "succeeded"
+            assert job.result["set_as_cover"] == (change == "unchanged")
+        else:
+            assert not calls
+            assert job.status == record.status == "failed"
+            assert job.error_code == ("AI_DISABLED" if change == "disable" else "OUTFIT_CHANGED")
+        assert (await session.get(Outfit, oid)).featured_render_id == (rid if change == "unchanged" else None)
+
+
+async def test_draft_cleanup_preserves_attached_recent_and_other_users_photos(db, tmp_path, monkeypatch):
+    from app.models.assistant import AssistantMessage
+    from app.services.assistant_service import AssistantService, purge_unused_attachments
+    from app.workers import main
+
+    sessions, cfg, uid, iid = db
+    cfg.STYLING_API_KEY = "test"
+    storage = LocalFsProvider(str(tmp_path))
+    images = ImageService(cfg, storage)
+    monkeypatch.setattr(main, "get_settings", lambda: cfg)
+    async with sessions() as session:
+        svc = AssistantService(session, cfg, None, images, None, None, uid)
+        sid = UUID((await svc.create_session())["id"])
+        ids = [UUID((await svc.upload_attachment(sample_photo()))["image_id"]) for _ in range(4)]
+        old, linked, fresh, removed = ids
+        keys = {}
+        for aid in ids:
+            asset = await session.get(ImageAsset, aid)
+            keys[aid] = [asset.storage_key, *(v["key"] for v in asset.variants.values())]
+            if aid in (old, linked):
+                asset.created_at = datetime.now(UTC) - timedelta(days=2)
+        session.add(AssistantMessage(
+            id=uuid4(), session_id=sid, user_id=uid, role="user", content="test", attachment_image_id=linked
+        ))
+        await session.commit()
+        original = (await session.get(Item, iid)).original_image_id
+        assert await purge_unused_attachments(session, images, user_id=uuid4(), image_ids=[fresh]) == 0
+        assert await purge_unused_attachments(session, images, user_id=uid, image_ids=[removed, linked, original]) == 1
+        assert await session.get(ImageAsset, original)
+    await main.cleanup_attachments({"session_factory": sessions, "storage_provider": storage})
+    async with sessions() as session:
+        for aid, paths in keys.items():
+            keep = aid in (linked, fresh)
+            assert (await session.get(ImageAsset, aid) is not None) == keep
+            for key in paths:
+                assert await storage.exists(key) == keep
+
+
+async def test_note_proposal_is_atomic_and_serialized(db, monkeypatch):
+    from app.models.assistant import AssistantMessage, WardrobeNote
+    from app.services.assistant_service import AssistantService
+    from app.services.wardrobe_note_service import WardrobeNoteService
+
+    sessions, cfg, uid, _ = db
+    async with sessions() as session:
+        svc = AssistantService(session, cfg, None, None, None, None, uid)
+        sid = UUID((await svc.create_session())["id"])
+        mid = uuid4()
+        session.add(AssistantMessage(
+            id=mid, session_id=sid, user_id=uid, role="assistant", content="建议",
+            structured_payload={"note_proposals": [{"content": "偏好极简通勤风格", "status": "pending"}]},
+        ))
+        await session.commit()
+
+    async def accept():
+        async with sessions() as session:
+            return await AssistantService(session, cfg, None, None, None, None, uid).accept_note_proposal(mid, 0)
+
+    original = WardrobeNoteService.stage_create
+
+    async def interrupt(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WardrobeNoteService, "stage_create", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await accept()
+    async with sessions() as session:
+        assert await session.scalar(select(WardrobeNote).where(WardrobeNote.user_id == uid)) is None
+
+    results = await asyncio.gather(accept(), accept(), return_exceptions=True)
+    assert sum(isinstance(r, AppError) and "已经记入" in str(r) for r in results) == 1
+    async with sessions() as session:
+        note = (await session.scalars(select(WardrobeNote).where(WardrobeNote.user_id == uid))).one()
+        prop = (await session.get(AssistantMessage, mid)).structured_payload["note_proposals"][0]
+        assert prop["status"] == "accepted" and prop["accepted_note_id"] == str(note.id)
+
+
+async def test_concurrent_note_limits(db):
+    from app.services.wardrobe_note_service import WardrobeNoteService
+
+    sessions, cfg, uid, _ = db
+    cfg.WARDROBE_NOTES_MAX_COUNT = 1
+    body = {"content": "通勤偏爱简约低饱和度"}
+
+    async def add():
+        async with sessions() as session:
+            svc = WardrobeNoteService(session, cfg, uid)
+            return await svc.create(body)
+
+    results = await asyncio.gather(add(), add(), return_exceptions=True)
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert sum(isinstance(r, AppError) and r.code == "NOTES_LIMIT_REACHED" for r in results) == 1
+
+
+async def test_cleanup_skips_sending_draft_and_retries_file_errors(db, tmp_path, monkeypatch):
+    from app.services.assistant_service import AssistantService, purge_unused_attachments
+
+    sessions, cfg, uid, _ = db
+    cfg.STYLING_API_KEY = "test"
+    storage = LocalFsProvider(str(tmp_path))
+    images = ImageService(cfg, storage)
+    async with sessions() as session:
+        svc = AssistantService(session, cfg, None, images, None, None, uid)
+        sid = UUID((await svc.create_session())["id"])
+        aid = UUID((await svc.upload_attachment(sample_photo()))["image_id"])
+        await svc.prepare_message(sid, {"attachment_image_id": str(aid)})
+        async with sessions() as cleanup:
+            assert await purge_unused_attachments(cleanup, images, user_id=uid, image_ids=[aid]) == 0
+        # Simulate an interrupted send before the message is persisted.
+        await session.rollback()
+
+    async def unavailable(key):
+        raise OSError("temporary storage error")
+
+    async with sessions() as session:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "delete", unavailable)
+            assert await purge_unused_attachments(session, images, user_id=uid, image_ids=[aid]) == 0
+        asset = await session.get(ImageAsset, aid)
+        assert asset.deleted_at is not None and await storage.exists(asset.storage_key)
+        assert await purge_unused_attachments(session, images) == 1
+        assert not await storage.exists(asset.storage_key)
+
+
+async def test_weather_feed_keeps_accessories_and_preserves_manual_filters(db):
+    sessions, cfg, uid, _ = db
+    async with sessions() as session:
+        for name, category, warmth, material in [
+            ("tote", 611, 1, None), ("suede", 612, 1, "suede"), ("ring", 744, None, None),
+            ("belt", 751, 1, None), ("scarf", 721, None, None), ("hoodie", 144, 4, None),
+            ("thermal", 814, None, None), ("pending", 997, None, None),
+        ]:
+            session.add(Item(
+                id=uuid4(), user_id=uid, name=name, category_id=category, status="active",
+                warmth_level=warmth, material=material,
+            ))
+        await session.commit()
+        service = ItemService(session, cfg, None, JobService(session, cfg), uid)
+
+        async def names(**filters):
+            result = await service.list_items({"warmth_min": 4, "warmth_max": 5, **filters})
+            return {i["name"] for i in result["items"]}
+
+        assert await names() == {"hoodie"}
+        assert await names(weather_suitable=True) == {
+            "hoodie", "scarf", "tote", "suede", "belt", "ring",
+        }
+        assert await names(weather_suitable=True, avoid_suede=True, slots=["bag"]) == {"tote"}
+        assert await names(weather_suitable=True, warmth_min=1, warmth_max=2) == {
+            "白色单品", "tote", "suede", "belt", "ring",
+        }
+
+
+async def test_styling_fallback_and_temperature_feedback_with_real_items(db):
+    from app.providers.styling.base import StylingResult
+    from app.services.styling_service import StylingService
+
+    sessions, cfg, uid, top_id = db
+    cfg.STYLING_ENABLED = True
+    cfg.STYLING_API_KEY = "test"
+    cfg.STYLING_MAX_RETRIES = 0
+    cfg.AI_STYLING_MIN_ITEMS = 4
+    bag_id, necklace_id, pants_id = uuid4(), uuid4(), uuid4()
+
+    class InvalidModel:
+        name = "test"
+        calls = 0
+
+        async def generate_outfits(self, request):
+            self.calls += 1
+            return StylingResult([{"item_ids": ["i01", "i02"]}], "{}", "test", 0, 0, 1)
+
+    class ColdForecast:
+        async def forecast(self, *_):
+            return {"daily": [{
+                "date": date.today().isoformat(), "apparent_temp_min": 1, "apparent_temp_max": 5,
+                "weather_code": 0, "temperature_band": "cold",
+            }]}
+
+    provider = InvalidModel()
+    async with sessions() as session:
+        (await session.get(Item, top_id)).category_id = 144
+        profile = await session.get(UserProfile, uid)
+        profile.latitude, profile.longitude = 31.2, 121.5
+        for iid, cid in [(bag_id, 611), (necklace_id, 741), (pants_id, 216)]:
+            session.add(Item(id=iid, category_id=cid, user_id=uid, status="active", name=str(cid)))
+        await session.commit()
+        svc = StylingService(session, cfg, provider, ColdForecast(), None, uid)
+        with pytest.raises(AppError, match="不能同时排除"):
+            await svc.suggest({
+                "must_include_item_ids": [str(bag_id)], "exclude_item_ids": [str(bag_id)]
+            })
+        assert provider.calls == 0
+        result = await svc.suggest({
+            "must_include_item_ids": [str(bag_id), str(necklace_id)], "user_note": "以蓝色为主"
+        })
+        assert provider.calls == 1
+    async with sessions() as session:
+        svc = StylingService(session, cfg, provider, None, None, uid)
+        suggestion = await svc.get(UUID(result["suggestion_id"]))
+        assert suggestion["generation_mode"] == "rule"
+        assert any(w["code"] == "note_not_applied" for w in suggestion["warnings"])
+        outfit = suggestion["outfits"][0]
+        assert {i["slot"] for i in outfit["items"]} == {"top", "bottom", "bag", "accessory"}
+        await svc.feedback({
+            "sentiment": "dislike", "reason_code": "temperature_mismatch",
+            "suggestion_outfit_id": outfit["id"],
+        })
+        penalties = (await svc._load_feedback_signals())["temp_penalty"]
+        assert set(penalties) == {(top_id, "cold"), (pants_id, "cold")}
+
+
+async def test_wear_history_dates_and_confirmation(db):
+    from app.core.local_time import resolve_local_now
+    from app.services.wear_log_service import WearLogService
+    from app.services.stats_service import StatsService
+
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        profile = await session.get(UserProfile, uid)
+        profile.timezone = "Pacific/Kiritimati"
+        today = resolve_local_now(profile.timezone).date()
+        tomorrow = today + timedelta(days=1)
+        svc = WearLogService(session, cfg, None, uid)
+        body = {"item_ids": [str(iid)], "worn_date": tomorrow.isoformat(), "log_type": "planned"}
+        plan = await svc.create(body)
+        with pytest.raises(AppError, match="未来日期"):
+            await svc.confirm(UUID(plan["id"]), force=True)
+        with pytest.raises(AppError, match="未来日期"):
+            await svc.create({**body, "log_type": "actual"}, force=True)
+        assert (await StatsService(session, cfg, uid).overview())["utilization"]["worn_items_90d"] == 0
+        due = await svc.create({**body, "worn_date": today.isoformat()})
+        await svc.confirm(UUID(due["id"]))
+        yesterday = today - timedelta(days=1)
+        backfill = await svc.create({**body, "log_type": "actual", "worn_date": yesterday.isoformat()})
+        item = await session.get(Item, iid)
+        assert (item.wear_count, item.last_worn_at) == (2, today)
+        await svc.delete(UUID(due["id"]))
+        assert (item.wear_count, item.last_worn_at) == (1, yesterday)
+        await svc.delete(UUID(backfill["id"]))
+        assert (item.wear_count, item.last_worn_at) == (0, None)
+
+
+async def test_duplicate_wear_set_is_order_independent_and_serialized(db):
+    from app.services.wear_log_service import WearLogService
+
+    sessions, cfg, uid, iid = db
+    second = uuid4()
+    async with sessions() as session:
+        session.add(Item(id=second, user_id=uid, category_id=211, status="active", name="西装裤"))
+        await session.commit()
+
+    async def record(ids, force=False):
+        async with sessions() as session:
+            return await WearLogService(session, cfg, None, uid).create({
+                "worn_date": "2020-06-13", "log_type": "actual", "item_ids": list(map(str, ids)),
+            }, force=force)
+
+    results = await asyncio.gather(record([iid, second]), record([second, iid]), return_exceptions=True)
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert sum(isinstance(r, AppError) and r.code == "DUPLICATE_WEAR_LOG" for r in results) == 1
+    await record([iid])
+    await record([iid, second], force=True)
+    async with sessions() as session:
+        assert (await session.get(Item, iid)).wear_count == 3
+        assert (await session.get(Item, second)).wear_count == 2
+
+
+async def test_buy_check_uses_full_set_and_distinguishes_sleeves(db):
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        shirt = await session.get(Item, iid)
+        shirt.primary_color = "white"
+        shirt.material = "cotton"
+        shirt.warmth_level = 1
+        for index in range(34):
+            session.add(Item(user_id=uid, name="长袖", category_id=112, primary_color="white",
+                             status="active", wear_count=int(index < 2)))
+        await session.commit()
+        svc = ItemService(session, cfg, None, None, uid)
+        result = await svc.similar(110, color="white")
+        assert len(result["items"]) == 12
+        assert result["counts"]["similar"] == 35
+        assert result["unworn_counts"]["similar"] == 33
+        assert (await svc.similar(111, color="white"))["counts"]["duplicate"] == 1
+        assert (await svc.similar(111, color="white", warmth=4))["counts"]["duplicate"] == 0
+        assert (await svc.similar(111, color="white", material="silk"))["counts"]["duplicate"] == 0
+
+
+async def test_cloud_defaults_and_disabled_background_cannot_resume_silently(db):
+    from app.api.v1.users import patch_settings, SettingsPatch
+    from app.services.ai_preferences import ai_enabled
+
+    sessions, cfg, uid, _ = db
+    async with sessions() as session:
+        new_uid = uuid4()
+        session.add(User(id=new_uid, email=f"{new_uid}@example.com", password_hash="test"))
+        await session.flush()
+        assert not await ai_enabled(session, new_uid)
+        settings = UserSettings(user_id=new_uid)
+        session.add(settings)
+        await session.commit()
+        assert not settings.ai_enabled and not settings.daily_ai_enabled
+        user = await session.get(User, new_uid)
+        async def patch(**kw):
+            await patch_settings(SettingsPatch(**kw), user=user, session=session, settings=cfg, redis=None, arq=None)
+        await patch(ai_enabled=True)
+        assert settings.ai_enabled and not settings.daily_ai_enabled
+        await patch(daily_ai_enabled=True)
+        assert settings.daily_ai_enabled
+        await patch(ai_enabled=False)
+        await patch(ai_enabled=True)
+        assert not settings.daily_ai_enabled
+
+
+async def test_outfit_last_worn_reverts_on_deletion(db):
+    from app.models.outfit import OutfitLayer
+    from app.services.wear_log_service import WearLogService
+
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        outfit = Outfit(user_id=uid, name="通勤", layers=[
+            OutfitLayer(item_id=iid, z_index=0, pos_x=0, pos_y=0, width=100, height=100),
+        ])
+        session.add(outfit)
+        await session.commit()
+        svc = WearLogService(session, cfg, None, uid)
+        body = {"log_type": "actual", "outfit_id": str(outfit.id)}
+        recent = await svc.create({**body, "worn_date": "2020-06-12"})
+        earlier = await svc.create({**body, "worn_date": "2020-06-10"})
+        assert (outfit.wear_count, outfit.last_worn_at) == (2, date(2020, 6, 12))
+        await svc.delete(UUID(recent["id"]))
+        assert (outfit.wear_count, outfit.last_worn_at) == (1, date(2020, 6, 10))
+        await svc.delete(UUID(earlier["id"]))
+        assert (outfit.wear_count, outfit.last_worn_at) == (0, None)
+
+
+async def test_facets_pending_count_tracks_active_uncategorized_items(db):
+    from app.domain.categories import PENDING_CATEGORY_ID
+
+    sessions, cfg, uid, _ = db
+    async with sessions() as session:
+        session.add_all(
+            [
+                Item(user_id=uid, name="未归类在柜", category_id=PENDING_CATEGORY_ID, status="active"),
+                Item(user_id=uid, name="待确认", category_id=PENDING_CATEGORY_ID, status="pending_review"),
+                Item(user_id=uid, name="处理中", category_id=PENDING_CATEGORY_ID, status="processing"),
+                Item(user_id=uid, name="已收纳未归类", category_id=PENDING_CATEGORY_ID, status="stored"),
+            ]
+        )
+        await session.commit()
+        res = await ItemService(session, cfg, None, None, uid).facets()
+        assert res["pending_count"] == 2
+        assert all(c["id"] < 900 for c in res["categories"])

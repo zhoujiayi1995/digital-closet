@@ -1,10 +1,24 @@
 import { create } from 'zustand'
 
-type ThemeMode = 'light' | 'dark' | 'system'
+export type ThemeMode = 'light' | 'dark' | 'system'
+
+export function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'light' || value === 'dark' || value === 'system'
+}
+
+export function resolveEffectiveTheme(mode: ThemeMode): 'dark' | 'light' {
+  if (mode === 'light') return 'light'
+  if (mode === 'dark') return 'dark'
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  }
+  return 'dark'
+}
 
 function readMode(): ThemeMode {
   try {
-    return (localStorage.getItem('theme-mode') as ThemeMode) || 'system'
+    const stored = localStorage.getItem('theme-mode')
+    return isThemeMode(stored) ? stored : 'system'
   } catch {
     return 'system'
   }
@@ -19,11 +33,10 @@ function writeMode(mode: ThemeMode) {
 }
 
 function applyTheme(mode: ThemeMode) {
-  const dark =
-    mode === 'dark' ||
-    (mode === 'system' && typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
-  writeMode(mode)
+  const theme = resolveEffectiveTheme(mode)
+  document.documentElement.setAttribute('data-theme', theme)
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#0C0D10' : '#F6F5F0')
 }
 
 interface ThemeState {
@@ -34,6 +47,7 @@ interface ThemeState {
 export const useThemeStore = create<ThemeState>((set) => ({
   mode: typeof window === 'undefined' ? 'system' : readMode(),
   setMode: (mode) => {
+    writeMode(mode)
     applyTheme(mode)
     set({ mode })
   },
@@ -42,9 +56,15 @@ export const useThemeStore = create<ThemeState>((set) => ({
 export function initTheme() {
   const mode = readMode()
   applyTheme(mode)
+  document.documentElement.removeAttribute('data-ambient-motion')
+  try {
+    localStorage.removeItem('ambient-motion')
+  } catch {
+    /* ignore */
+  }
   try {
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-      if (readMode() === 'system') applyTheme('system')
+      if (useThemeStore.getState().mode === 'system') applyTheme('system')
     })
   } catch {
     /* ignore */

@@ -1,0 +1,356 @@
+import { after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+
+const storage = new Map()
+globalThis.sessionStorage = {
+  getItem: (key) => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: (key) => storage.delete(key),
+}
+const vite = await createServer({
+  configFile: false,
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+})
+const { uploadInBatches, UPLOAD_BATCH_SIZE } = await vite.ssrLoadModule('/src/lib/uploadBatches.ts')
+const { starterProgress } = await vite.ssrLoadModule('/src/lib/starterKit.ts')
+const { thicknessLevels, warmthForThickness, warmthToThickness } = await vite.ssrLoadModule('/src/lib/slots.ts')
+const { averageHex } = await vite.ssrLoadModule('/src/lib/colorSample.ts')
+const { GRAFFITI_PLATE_COUNT, resolveGraffitiVariant } = await vite.ssrLoadModule('/src/lib/graffitiPlate.ts')
+const { changeSession, queryClient } = await vite.ssrLoadModule('/src/api/client.ts')
+const { useUploadStore } = await vite.ssrLoadModule('/src/stores/uploadStore.ts')
+
+after(async () => {
+  queryClient.clear()
+  await vite.close()
+})
+
+const photos = (n) => Array.from({ length: n }, (_, i) => ({ name: `p${i}`, size: 1000 }))
+const names = (files) => files.map((f) => f.name)
+const httpError = (status, message) =>
+  Object.assign(new Error('http'), { response: { status, data: { error: { message } } } })
+
+function harness(respond, overrides = {}) {
+  const sent = []
+  const progress = []
+  const deps = {
+    prepare: async (f) => f,
+    send: async (files) => {
+      sent.push(names(files))
+      const err = respond?.(names(files), sent.length)
+      if (err) throw err
+      return files.map((f) => ({ id: f.name }))
+    },
+    isCurrent: () => true,
+    onUploaded: (_, done) => progress.push(done),
+    ...overrides,
+  }
+  return { sent, progress, deps }
+}
+
+test('uploads in small batches and reports progress', async () => {
+  const { sent, progress, deps } = harness()
+  const out = await uploadInBatches(photos(7), deps)
+  assert.deepEqual(sent.map((b) => b.length), [UPLOAD_BATCH_SIZE, UPLOAD_BATCH_SIZE, 1])
+  assert.deepEqual(progress, [3, 6, 7])
+  assert.deepEqual(out, { uploaded: 7, failed: [], quotaBlocked: [], message: '' })
+})
+
+test('one rejected photo does not take its neighbours down', async () => {
+  const { deps } = harness((batch) => (batch.includes('p1') ? httpError(422, 'bad image') : null))
+  const out = await uploadInBatches(photos(6), deps)
+  assert.equal(out.uploaded, 5)
+  assert.deepEqual(names(out.failed), ['p1'])
+  assert.equal(out.message, 'bad image')
+})
+
+test('quota exhaustion stops and keeps every unsent photo', async () => {
+  const { sent, deps } = harness((_, call) => (call === 2 ? httpError(429) : null))
+  const out = await uploadInBatches(photos(8), deps)
+  assert.equal(sent.length, 2)
+  assert.equal(out.uploaded, 3)
+  assert.deepEqual(names(out.quotaBlocked), ['p3', 'p4', 'p5', 'p6', 'p7'])
+  assert.deepEqual(out.failed, [])
+})
+
+for (const [label, error] of [['network failure', new Error('offline')], ['server error', httpError(500)], ['gateway timeout', httpError(504)]]) {
+  test(`${label} never resends photos that may already be saved`, async () => {
+    const { sent, deps } = harness((_, call) => (call === 2 ? error : null))
+    const out = await uploadInBatches(photos(8), deps)
+    assert.equal(sent.length, 2)
+    assert.deepEqual(names(out.failed), ['p3', 'p4', 'p5', 'p6', 'p7'])
+  })
+}
+
+test('an account change stops the remaining batches', async () => {
+  let current = true
+  const { sent, deps } = harness(() => { current = false }, { isCurrent: () => current })
+  await uploadInBatches(photos(9), deps)
+  assert.equal(sent.length, 1)
+})
+
+test('photos the browser cannot decode are sent as they are', async () => {
+  const { sent, deps } = harness(null, { prepare: async () => { throw new Error('decode') } })
+  const out = await uploadInBatches(photos(2), deps)
+  assert.deepEqual(sent, [['p0', 'p1']])
+  assert.equal(out.uploaded, 2)
+})
+
+test('changing account clears upload progress and leftover photos', () => {
+  useUploadStore.getState().patch({
+    active: true,
+    total: 5,
+    failed: photos(2),
+    aiPromptDismissed: true,
+    aiEnabledInGuide: true,
+  })
+  changeSession('token-B', 'B')
+  const state = useUploadStore.getState()
+  assert.equal(state.active, false)
+  assert.equal(state.total, 0)
+  assert.deepEqual(state.failed, [])
+  assert.equal(state.aiPromptDismissed, false)
+  assert.equal(state.aiEnabledInGuide, false)
+})
+
+test('first outfit needs separates or a one-piece, without requiring shoes or a large closet', () => {
+  assert.equal(starterProgress([]).phase, 'collect')
+  assert.equal(starterProgress([{ id: 100, count: 5 }]).missing, '下装')
+  assert.equal(starterProgress([{ id: 200, count: 1 }]).missing, '上装')
+  const pair = [{ id: 100, count: 1 }, { id: 200, count: 1 }]
+  assert.equal(starterProgress(pair).phase, 'wear')
+  assert.equal(starterProgress([{ id: 400, count: 1 }]).phase, 'wear')
+  assert.equal(starterProgress(pair, true).phase, 'grow')
+  assert.equal(starterProgress(pair, true, 2).phase, 'explore')
+  assert.equal(starterProgress([{ id: 400, count: 8 }], true).phase, 'explore')
+  assert.equal(starterProgress([{ id: 500, count: 9 }], true).ready, false)
+})
+
+test('picker follows every cursor, deduplicates overlapping pages and searches the oldest item', async () => {
+  const { pickerPages, matchesItem } = await vite.ssrLoadModule('/src/lib/pickerPages.ts')
+  const rows = Array.from({ length: 152 }, (_, i) => ({ id: String(i), name: i === 151 ? '珍珠白短袖' : '衬衫' }))
+  const result = await pickerPages(async (cursor) => cursor
+    ? { items: rows.slice(99), has_more: false }
+    : { items: rows.slice(0, 100), has_more: true, next_cursor: 'next' })
+  assert.equal(result.total, 152)
+  assert.deepEqual(result.items.filter((it) => matchesItem(it, '珍珠白')), [rows[151]])
+  assert.ok(matchesItem({ name: '白色', brand: 'TEST' }, 'test'))
+  assert.ok(matchesItem({ name: '夏天', category: { name_zh: '短袖' } }, '短袖'))
+  await assert.rejects(() => pickerPages(async () => ({ items: [], has_more: true, next_cursor: 'loop' })))
+})
+
+test('wear actions preserve the date on the generated result across timezones', async () => {
+  const { closetDate, wearForDate } = await vite.ssrLoadModule('/src/lib/closetDate.ts')
+  const instant = new Date('2026-12-31T17:00:00Z')
+  const today = closetDate('Asia/Shanghai', instant)
+  assert.equal(today, '2027-01-01')
+  assert.equal(closetDate('America/New_York', instant), '2026-12-31')
+  assert.deepEqual(wearForDate('2027-01-02', today), { worn_date: '2027-01-02', log_type: 'planned' })
+  assert.equal(wearForDate(today, today).log_type, 'actual')
+  assert.equal(wearForDate('2026-12-31', today).log_type, 'actual')
+})
+
+test('every warmth level belongs to exactly one thickness tier', () => {
+  assert.deepEqual([1, 2, 3, 4, 5].map(warmthToThickness), ['thin', 'mid', 'mid', 'thick', 'thick'])
+  assert.equal(warmthToThickness(null), 'mid')
+  assert.deepEqual(['thin', 'mid', 'thick', ''].map(thicknessLevels), [[1], [2, 3], [4, 5], undefined])
+})
+
+test('picking a thickness tier moves to its closest level', () => {
+  for (const level of [1, 2, 3, 4, 5]) {
+    assert.equal(warmthForThickness(warmthToThickness(level), level), level)
+  }
+  assert.equal(warmthForThickness('mid', 5), 3)
+  assert.equal(warmthForThickness('mid', 1), 2)
+  assert.equal(warmthForThickness('thick', 2), 4)
+  assert.equal(warmthForThickness('thin', 5), 1)
+  assert.deepEqual(['thin', 'mid', 'thick'].map((k) => warmthForThickness(k, null)), [1, 2, 4])
+})
+
+test('color averaging ignores transparent pixels', () => {
+  assert.equal(averageHex(new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255, 9, 9, 9, 0])), '#800080')
+  assert.equal(averageHex(new Uint8ClampedArray([1, 2, 3, 0])), null)
+})
+
+test('graffiti plate variant is deterministic, bounded, and spreads across ids', () => {
+  const sampleIds = [
+    '0f7a8b12-91a3-4a2b-81f1-23c84a5a0001',
+    '1d9e44b0-71a0-49f1-9d2c-84a62f001002',
+    '2b3c77e1-48f3-4e11-a8b0-55d12c002003',
+    '3e1f22a8-12b4-4099-b1c2-98f03d003004',
+    '4a5b66c9-87d1-42c3-8f4e-77a94e004005',
+    '5c6d88f2-33e9-46a7-9c1d-12b85f005006',
+    '6f8e00a4-90c2-4b5d-a3e6-45c76a006007',
+    '7a9b11d5-22f8-4e8a-b7f9-67d67b007008',
+    '8b0c22e6-55a7-41f2-8c0a-89e58c008009',
+    '9c1d33f7-66b6-43e5-9d1b-01f49d009010',
+    'a02e44a8-77c5-45d8-ae2c-23a3ae010011',
+    'b13f55b9-88d4-47cb-bf3d-45b2bf011012',
+    '',
+    '特殊字符-中文-id',
+  ]
+  const seen = new Set()
+  for (const id of sampleIds) {
+    const first = resolveGraffitiVariant(id)
+    const second = resolveGraffitiVariant(id)
+    assert.equal(first, second)
+    assert.equal(Number.isInteger(first), true)
+    assert.equal(first >= 0 && first < GRAFFITI_PLATE_COUNT, true)
+    seen.add(first)
+  }
+  assert.equal(seen.size >= 4, true)
+})
+
+test('onboarding previews only complete looks and swaps as soon as a second look exists', async () => {
+  const { starterLook } = await vite.ssrLoadModule('/src/lib/starterKit.ts')
+  const { isStylableItem } = await vite.ssrLoadModule('/src/lib/slots.ts')
+  const top = { id: 't', category: { slot: 'top' } }
+  const second = { ...top, id: 't2' }
+  const bottom = { id: 'b', category: { slot: 'bottom' } }
+  const dress = { id: 'd', category: { slot: 'onepiece' } }
+  const uncategorized = { id: 'u', status: 'active', category: { id: 997, slot: 'top' } }
+  const pending = { id: 'p', status: 'pending_review', category: { id: 100, slot: 'top' } }
+  const intimate = { id: 'in', status: 'active', category: { id: 811, slot: 'intimate' } }
+
+  assert.equal(isStylableItem(top), true)
+  assert.equal(isStylableItem(uncategorized), false)
+  assert.equal(isStylableItem(pending), false)
+  assert.equal(isStylableItem(intimate), false)
+
+  assert.deepEqual(starterLook([top], 0), [])
+  assert.deepEqual(starterLook([uncategorized, bottom], 0), [])
+  assert.deepEqual(starterLook([uncategorized, pending, top, bottom], 0), [top, bottom])
+  assert.deepEqual(starterLook([top, dress], 0), [dress])
+  const items = [uncategorized, top, second, bottom, dress]
+  assert.deepEqual([0, 1, 2, 3].map(i => starterLook(items, i)),
+    [[dress], [top, bottom], [second, bottom], [dress]])
+  const counts = [{ id: 100, count: 2 }, { id: 200, count: 1 }]
+  assert.equal(starterProgress(counts, true).combinations, 2)
+  assert.equal(starterProgress([{ id: 400, count: 1 }, { id: 800, count: 7 }], true).total, 1)
+  assert.equal(starterProgress([{ id: 400, count: 1 }, { id: 800, count: 7 }], true).phase, 'grow')
+  assert.equal(starterProgress([...counts, { id: 400, count: 6 }], true).phase, 'explore')
+})
+
+test('cloud AI capability detection and summary adapt to configured server features', async () => {
+  const {
+    hasCloudCutout,
+    hasCloudUploadAi,
+    hasAnyCloudAi,
+    describeCloudAiSummary,
+    describeUploadDialogAi,
+  } = await vite.ssrLoadModule('/src/lib/uploadConsent.ts')
+
+  const none = {
+    segmentation_provider: 'passthrough',
+    segmentation_configured: true,
+    attribute_recognition_enabled: false,
+    styling_enabled: false,
+    assistant_enabled: false,
+    outfit_ai_render_enabled: false,
+  }
+  assert.equal(hasCloudCutout(none), false)
+  assert.equal(hasCloudUploadAi(none), false)
+  assert.equal(hasAnyCloudAi(none), false)
+  assert.equal(describeCloudAiSummary(none), '')
+
+  const full = {
+    segmentation_provider: 'image_gen',
+    segmentation_configured: true,
+    attribute_recognition_enabled: true,
+    styling_enabled: true,
+    assistant_enabled: true,
+    outfit_ai_render_enabled: true,
+  }
+  assert.equal(hasCloudCutout(full), true)
+  assert.equal(hasCloudUploadAi(full), true)
+  assert.equal(hasAnyCloudAi(full), true)
+  assert.match(describeCloudAiSummary(full), /自动抠图并识别品类/)
+  assert.match(describeCloudAiSummary(full), /AI 搭配与衣橱顾问/)
+  assert.match(describeUploadDialogAi(full), /抠图与识别衣物属性/)
+
+  const textOnly = {
+    segmentation_provider: 'passthrough',
+    attribute_recognition_enabled: false,
+    styling_enabled: true,
+    assistant_enabled: false,
+  }
+  assert.equal(hasCloudUploadAi(textOnly), false)
+  assert.equal(hasAnyCloudAi(textOnly), true)
+  assert.match(describeCloudAiSummary(textOnly), /AI 搭配/)
+})
+
+test('upload cloud consent resolves every onboarding and settings combination accurately', async () => {
+  const {
+    resolveUploadCloudMode,
+    buildInlineEnableAiPatch,
+    buildUploadConsentPatch,
+  } = await vite.ssrLoadModule('/src/lib/uploadConsent.ts')
+
+  const uploadCaps = {
+    segmentation_provider: 'image_gen',
+    segmentation_configured: true,
+    attribute_recognition_enabled: true,
+  }
+  const localCaps = {
+    segmentation_provider: 'passthrough',
+    attribute_recognition_enabled: false,
+    styling_enabled: true,
+  }
+
+  assert.equal(resolveUploadCloudMode({ aiEnabled: false, onboardingCompleted: false, caps: localCaps }), 'direct_local')
+  assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'always', caps: uploadCaps }), 'direct_cloud')
+  assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'never', caps: uploadCaps }), 'direct_local')
+  assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'ask', caps: uploadCaps }), 'ask_existing_ai')
+
+  // Onboarding opt-in trigger and suppression guards
+  assert.equal(
+    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'ask', onboardingCompleted: false, caps: uploadCaps, dismissedInSession: false }),
+    'ask_onboarding_ai',
+  )
+  assert.equal(
+    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'ask', onboardingCompleted: false, caps: uploadCaps, dismissedInSession: true }),
+    'direct_local',
+  )
+  assert.equal(
+    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'never', onboardingCompleted: false, caps: uploadCaps, dismissedInSession: false }),
+    'direct_local',
+  )
+  assert.equal(
+    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'ask', onboardingCompleted: true, caps: uploadCaps, dismissedInSession: false }),
+    'direct_local',
+  )
+
+  // Settings patch builders never silently enable daily_ai_enabled
+  assert.deepEqual(buildInlineEnableAiPatch(uploadCaps), { ai_enabled: true, upload_cloud_mode: 'always' })
+  assert.deepEqual(buildInlineEnableAiPatch(localCaps), { ai_enabled: true })
+
+  assert.deepEqual(
+    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: true, rememberChoice: false }),
+    { ai_enabled: true },
+  )
+  assert.deepEqual(
+    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: true, rememberChoice: true }),
+    { ai_enabled: true, upload_cloud_mode: 'always' },
+  )
+  assert.equal(
+    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: false, rememberChoice: false }),
+    null,
+  )
+  assert.deepEqual(
+    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: false, rememberChoice: true }),
+    { upload_cloud_mode: 'never' },
+  )
+  assert.equal(
+    buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: true, rememberChoice: false }),
+    null,
+  )
+  assert.deepEqual(
+    buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: true, rememberChoice: true }),
+    { upload_cloud_mode: 'always' },
+  )
+  assert.deepEqual(
+    buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: false, rememberChoice: true }),
+    { upload_cloud_mode: 'never' },
+  )
+})

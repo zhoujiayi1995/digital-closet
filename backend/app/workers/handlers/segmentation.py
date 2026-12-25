@@ -1,24 +1,64 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID
 
+import structlog
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
 from app.config import get_settings
 from app.core.ids import uuid7
-from app.domain.categories import CATEGORY_BY_ID, PENDING_CATEGORY_ID
+from app.domain.categories import (
+    CATEGORY_BY_ID,
+    PENDING_CATEGORY_ID,
+)
 from app.domain.colors import COLOR_BY_KEY
-from app.domain.enums import CoverStatus, ItemStatus, JobStatus, SegmentationStatus
+from app.domain.enums import (
+    MATERIAL_LABELS,
+    OCCASION_LABELS,
+    SEASON_LABELS,
+    STYLE_LABELS,
+    CoverStatus,
+    ItemStatus,
+    JobStatus,
+    JobType,
+    SegmentationStatus,
+)
+from app.domain.recognition import (
+    categories_hint_for_gender,
+    normalize_enum_key,
+    recognition_dictionaries,
+    resolve_category,
+    resolve_color_key,
+)
 from app.domain.temperature import infer_warmth
-from app.models.item import ImageAsset, Item
+from app.models.ai import AISuggestion
+from app.models.item import ImageAsset, Item, ItemTag, Tag
 from app.models.job import Job
-from app.models.outfit import Outfit
+from app.models.outfit import Outfit, OutfitRender
+from app.models.user import UserProfile
 from app.providers.segmentation.factory import build_segmentation_provider
+from app.providers.segmentation.rembg_local import PassthroughProvider
 from app.providers.storage.factory import build_storage_provider
 from app.providers.styling.factory import build_styling_provider
+from app.services.ai_preferences import ai_enabled, require_ai
 from app.services.image_service import ImageService
+from app.services.job_service import JobService
+
+logger = structlog.get_logger(__name__)
+
+
+async def _set_progress(session, job: Job | None, progress: int) -> None:
+    if job is None:
+        return
+    job.progress = max(0, min(100, int(progress)))
+    commit = getattr(session, "commit", None)
+    if commit is not None:
+        await commit()
 
 
 async def process_job(ctx: dict, job_id: str) -> None:
@@ -29,47 +69,100 @@ async def process_job(ctx: dict, job_id: str) -> None:
         if not job or job.status not in (JobStatus.QUEUED, JobStatus.FAILED, JobStatus.TIMEOUT):
             return
         job.status = JobStatus.PROCESSING
+        job.progress = max(job.progress or 0, 5)
         job.started_at = datetime.now(UTC)
         job.attempt += 1
         await session.commit()
         try:
-            if job.job_type == "segmentation":
-                await run_segmentation(session, settings, job)
-            elif job.job_type == "outfit_cover_render":
-                await run_cover(session, settings, job)
-            elif job.job_type == "attribute_recognition":
-                await run_attributes(session, settings, job)
+            if job.job_type == JobType.SEGMENTATION:
+                await run_segmentation(session, settings, job, ctx)
+            elif job.job_type == JobType.OUTFIT_COVER_RENDER:
+                await run_cover(session, settings, job, ctx)
+            elif job.job_type == JobType.ATTRIBUTE_RECOGNITION:
+                await run_attributes(session, settings, job, ctx)
+            elif job.job_type == JobType.OUTFIT_AI_RENDER:
+                from app.workers.handlers.outfit_ai_render import run_outfit_ai_render
+
+                await run_outfit_ai_render(session, settings, job, ctx)
+            elif job.job_type == JobType.AI_STYLING:
+                from app.workers.handlers.ai_styling import run_ai_styling
+
+                await run_ai_styling(session, settings, job, ctx)
             job.status = JobStatus.SUCCEEDED
             job.progress = 100
             job.finished_at = datetime.now(UTC)
+            await session.commit()
         except Exception as exc:
-            job.status = JobStatus.FAILED
-            job.error_code = getattr(exc, "code", "INTERNAL_ERROR")
-            job.error_message = str(exc)[:500]
+            # A failed flush invalidates the transaction and expires the ORM objects.
+            await session.rollback()
+            job = await session.get(Job, UUID(job_id))
+            if job is None:
+                return
+            logger.exception("worker_job_failed", job_id=job_id, job_type=job.job_type, error=str(exc))
+            is_timeout = isinstance(exc, TimeoutError) or getattr(exc, "code", None) == "IMAGE_GEN_TIMEOUT"
+            job.status = JobStatus.TIMEOUT if is_timeout else JobStatus.FAILED
+            job.error_code = str(getattr(exc, "code", None) or ("TIMEOUT" if is_timeout else "INTERNAL_ERROR"))[:48]
+            if isinstance(exc, SQLAlchemyError):
+                job.error_message = "保存处理结果失败，请重试"
+            elif is_timeout and not str(exc).strip():
+                job.error_message = "云端 AI 处理超时，请稍后重试"
+            else:
+                job.error_message = (str(exc).strip() or "后台任务处理失败，请重试")[:500]
             job.finished_at = datetime.now(UTC)
-            if job.target_type == "item" and job.target_id:
+            # Only segmentation failures transition the item to review_failed;
+            # attribute recognition failures must never corrupt an active item.
+            if job.job_type == JobType.SEGMENTATION and job.target_type == "item" and job.target_id:
                 item = await session.get(Item, job.target_id)
                 if item:
                     item.status = ItemStatus.REVIEW_FAILED
                     item.segmentation_status = SegmentationStatus.FAILED
                     item.segmentation_error = job.error_code
-        await session.commit()
+            elif job.job_type == JobType.OUTFIT_AI_RENDER and job.target_id:
+                render_id = (job.payload or {}).get("render_id")
+                if render_id:
+                    render = await session.get(OutfitRender, UUID(render_id))
+                    if render:
+                        render.status = "failed"
+                        render.error_code = job.error_code
+                        render.error_message = job.error_message[:300]
+            elif job.job_type == JobType.AI_STYLING and job.target_id:
+                suggestion = await session.get(AISuggestion, job.target_id)
+                if suggestion:
+                    suggestion.status = "failed"
+                    suggestion.error_code = (job.error_code or "INTERNAL_ERROR")[:48]
+            await session.commit()
 
 
-async def run_segmentation(session, settings, job: Job) -> None:
+async def run_segmentation(session, settings, job: Job, ctx: dict | None = None) -> None:
     item = (
         await session.execute(
             select(Item).where(Item.id == job.target_id).options(selectinload(Item.original_image))
         )
     ).scalar_one()
+    if item.deleted_at or item.segmentation_status == SegmentationStatus.SKIPPED:
+        job.result = {"skipped": True, "reason": "item_changed"}
+        return
+    before = (item.primary_color, item.secondary_color)
     item.segmentation_status = SegmentationStatus.PROCESSING
     await session.flush()
-    storage = build_storage_provider(settings)
+
+    storage = (ctx or {}).get("storage_provider") or build_storage_provider(settings)
     images = ImageService(settings, storage)
     original = await storage.get(item.original_image.storage_key)
-    provider = ctx_provider(settings)
-    result = await provider.remove_background(original)
-    processed = images.crop_and_pad(result.image_bytes)
+    allow_cloud = (job.payload or {}).get("allow_cloud") is True and await ai_enabled(session, item.user_id)
+    if settings.effective_segmentation_provider == "image_gen" and not allow_cloud:
+        provider = PassthroughProvider()
+    else:
+        provider = (ctx or {}).get("segmentation_provider") or build_segmentation_provider(settings)
+    await _set_progress(session, job, 30)
+
+    result = await asyncio.wait_for(
+        provider.remove_background(original),
+        timeout=float(settings.SEGMENTATION_TIMEOUT),
+    )
+    await _set_progress(session, job, 75)
+    processed, crop_w, crop_h = images.crop_and_pad_with_size(result.image_bytes)
+
     cutout_id = uuid7()
     key = await storage.put(
         f"{item.user_id}/{cutout_id}_cutout.png",
@@ -83,51 +176,78 @@ async def run_segmentation(session, settings, job: Job) -> None:
         kind="cutout",
         storage_key=key,
         mime_type="image/png",
-        width=result.width,
-        height=result.height,
+        width=crop_w,
+        height=crop_h,
         file_size=len(processed),
         variants=variants,
         checksum=images.checksum(processed),
     )
+    primary, secondary = images.extract_colors(result.image_bytes)
+    await session.refresh(item, with_for_update=True)
+    if item.deleted_at or item.segmentation_status != SegmentationStatus.PROCESSING:
+        await images.delete_asset_files(asset)
+        job.result = {"skipped": True, "reason": "item_changed"}
+        return
     session.add(asset)
-    primary, secondary = images.extract_colors(processed)
     item.cutout_image_id = asset.id
-    item.primary_color = primary
-    item.secondary_color = secondary
+    if (item.primary_color, item.secondary_color) == before:
+        item.primary_color = primary
+        item.secondary_color = secondary
     item.segmentation_status = SegmentationStatus.SUCCEEDED
-    item.status = ItemStatus.PENDING_REVIEW
-    if not item.name or item.name == "处理中":
-        cat = CATEGORY_BY_ID.get(item.category_id)
-        color_name = COLOR_BY_KEY[primary].name_zh if primary and primary in COLOR_BY_KEY else ""
-        item.name = f"{color_name}{cat.name_zh if cat else '单品'}"[:50]
+    item.segmentation_error = None
+    item.status = ItemStatus.ACTIVE
+    if _is_auto_name(item):
+        item.name = _compose_auto_name(item.primary_color, item.category_id)
+    await session.flush()
+
+    attribute_job_id: str | None = None
+    if allow_cloud and settings.ATTRIBUTE_RECOGNITION_ENABLED and settings.effective_vision_api_key:
+        try:
+            jobs = JobService(session, settings, (ctx or {}).get("arq"))
+            existing_attr = await jobs.find_active(item.user_id, JobType.ATTRIBUTE_RECOGNITION, item.id)
+            if existing_attr:
+                attribute_job_id = str(existing_attr.id)
+            else:
+                attr_job = await jobs.enqueue(
+                    user_id=item.user_id,
+                    job_type=JobType.ATTRIBUTE_RECOGNITION,
+                    target_type="item",
+                    target_id=item.id,
+                    payload={"item_id": str(item.id), "trigger": "post_segmentation"},
+                )
+                attribute_job_id = str(attr_job.id)
+        except Exception as exc:
+            logger.warning("enqueue_attribute_recognition_failed", item_id=str(item.id), error=str(exc))
+
     job.result = {
         "item_id": str(item.id),
         "status": item.status,
         "detected": {"primary_color": primary, "secondary_color": secondary},
-        "foreground_ratio": result.foreground_ratio,
+        "foreground_ratio": round(result.foreground_ratio, 4),
+        "suspicious": result.foreground_ratio < 0.05,
+        "model_name": result.model_name,
         "duration_ms": result.duration_ms,
         "image_urls": images.signed_urls(asset, item.user_id),
+        "attribute_job_id": attribute_job_id,
     }
     job.progress = 100
 
 
-def ctx_provider(settings):
-    return build_segmentation_provider(settings)
-
-
-async def run_cover(session, settings, job: Job) -> None:
+async def run_cover(session, settings, job: Job, ctx: dict | None = None) -> None:
     outfit = (
         await session.execute(
             select(Outfit).where(Outfit.id == job.target_id).options(selectinload(Outfit.layers))
         )
     ).scalar_one()
     outfit.cover_status = CoverStatus.PROCESSING
-    storage = build_storage_provider(settings)
+    storage = (ctx or {}).get("storage_provider") or build_storage_provider(settings)
     images = ImageService(settings, storage)
     item_ids = [l.item_id for l in outfit.layers]
     items = (
         await session.execute(
-            select(Item).where(Item.id.in_(item_ids)).options(selectinload(Item.cutout_image), selectinload(Item.original_image))
+            select(Item)
+            .where(Item.id.in_(item_ids))
+            .options(selectinload(Item.cutout_image), selectinload(Item.original_image))
         )
     ).scalars().all()
     by_id = {i.id: i for i in items}
@@ -158,48 +278,205 @@ async def run_cover(session, settings, job: Job) -> None:
     job.result = {"cover_image_id": str(asset.id)}
 
 
-async def run_attributes(session, settings, job: Job) -> None:
+async def run_attributes(session, settings, job: Job, ctx: dict | None = None) -> None:
     item = (
         await session.execute(
-            select(Item).where(Item.id == job.target_id).options(selectinload(Item.cutout_image))
+            select(Item)
+            .where(Item.id == job.target_id)
+            .options(
+                selectinload(Item.cutout_image),
+                selectinload(Item.original_image),
+                selectinload(Item.tags),
+            )
         )
     ).scalar_one()
-    if not settings.STYLING_API_KEY or not item.cutout_image:
+
+    if not settings.ATTRIBUTE_RECOGNITION_ENABLED or not settings.effective_vision_api_key:
+        job.result = {"skipped": True, "reason": "disabled_or_missing_key"}
         return
-    storage = build_storage_provider(settings)
+
+    queued_version = (job.payload or {}).get("item_updated_at")
+    if item.deleted_at or (queued_version and queued_version != item.updated_at.isoformat()):
+        job.result = {"skipped": True, "reason": "item_changed"}
+        return
+    await require_ai(session, item.user_id)
+    source_asset = item.cutout_image or item.original_image
+    if not source_asset:
+        job.result = {"skipped": True, "reason": "no_image"}
+        return
+
+    storage = (ctx or {}).get("storage_provider") or build_storage_provider(settings)
     images = ImageService(settings, storage)
-    png = await storage.get(item.cutout_image.storage_key)
-    jpeg = images.composite_white_jpeg(png)
-    from app.domain.categories import L3_CATEGORIES
+    raw = await storage.get(source_asset.storage_key)
+    jpeg = images.composite_white_jpeg(raw, size=600)
 
-    hint = [{"code": c.code, "name_zh": c.name_zh} for c in L3_CATEGORIES if c.slot != "intimate"]
-    provider = build_styling_provider(settings)
-    detected = await provider.recognize_attributes(jpeg, hint)
-    filled = []
-    code = detected.get("category_code")
-    from app.domain.categories import CATEGORY_BY_CODE
+    profile = await session.get(UserProfile, item.user_id)
+    gender = profile.gender_preference if profile else "neutral"
+    hint = categories_hint_for_gender(gender)
+    dictionaries = recognition_dictionaries()
 
-    cat = CATEGORY_BY_CODE.get(code) if code else None
-    if cat and cat.level == 3:
+    fields = (
+        "name", "category_id", "material", "warmth_level", "seasons",
+        "occasions", "primary_color", "secondary_color",
+    )
+    before = {key: getattr(item, key) for key in fields}
+    provider = (ctx or {}).get("styling_provider") or build_styling_provider(settings)
+    await _set_progress(session, job, 30)
+    detected = await asyncio.wait_for(
+        provider.recognize_attributes(jpeg, hint, dictionaries=dictionaries),
+        timeout=float(settings.STYLING_TIMEOUT),
+    )
+    await _set_progress(session, job, 80)
+
+    # Lock only while merging results. The model call may take tens of seconds.
+    await session.refresh(
+        item,
+        attribute_names=[
+            *fields, "tags", "ai_filled_fields", "deleted_at", "cutout_image_id", "original_image_id",
+        ],
+        with_for_update=True,
+    )
+    if item.deleted_at or (item.cutout_image_id or item.original_image_id) != source_asset.id:
+        job.result = {"skipped": True, "reason": "source_changed"}
+        return
+    automatic = (job.payload or {}).get("trigger") == "post_segmentation"
+    protected = {key for key in fields if getattr(item, key) != before[key]}
+    if automatic:
+        # Preserve manual input even if the job waited in the queue before starting.
+        for key in fields:
+            if key == "category_id" and item.category_id == PENDING_CATEGORY_ID:
+                continue
+            if key == "name" and _is_auto_name(item):
+                continue
+            if getattr(item, key) and key not in item.ai_filled_fields:
+                protected.add(key)
+
+    try:
+        confidence = float(detected.get("confidence", 0.8))
+    except (TypeError, ValueError):
+        confidence = 0.8
+    high_conf = confidence >= 0.6
+
+    was_auto_name = "name" not in protected and _is_auto_name(item)
+    filled: list[str] = list(item.ai_filled_fields or [])
+
+    cat = resolve_category(detected.get("category_code"))
+    if "category_id" in protected:
+        cat = CATEGORY_BY_ID.get(item.category_id)
+    elif cat and cat.level == 3 and cat.id != PENDING_CATEGORY_ID:
         item.category_id = cat.id
         filled.append("category_id")
-    if detected.get("material"):
-        item.material = detected["material"]
-        filled.append("material")
-    if detected.get("warmth_level"):
-        item.warmth_level = int(detected["warmth_level"])
-        filled.append("warmth_level")
+
+    # Color: trust deterministic KMeans extraction first; fallback to VLM only when missing
+    if "primary_color" not in protected and not item.primary_color:
+        pc = resolve_color_key(detected.get("primary_color"))
+        if pc:
+            item.primary_color = pc
+            filled.append("primary_color")
+    if "secondary_color" not in protected and not item.secondary_color and high_conf:
+        sc = resolve_color_key(detected.get("secondary_color"))
+        if sc and sc != item.primary_color:
+            item.secondary_color = sc
+            filled.append("secondary_color")
+
+    if high_conf:
+        mat = _resolve_dict_key(detected.get("material"), MATERIAL_LABELS)
+        if mat and "material" not in protected:
+            item.material = mat
+            filled.append("material")
+
+        wl = detected.get("warmth_level")
+        valid_wl: int | None = None
+        try:
+            parsed_wl = int(wl) if wl is not None else None
+            if parsed_wl is not None and 1 <= parsed_wl <= 5:
+                valid_wl = parsed_wl
+        except (TypeError, ValueError):
+            valid_wl = None
+
+        if "warmth_level" not in protected and (valid_wl is not None or cat):
+            item.warmth_level = valid_wl or infer_warmth(cat.default_warmth, item.material)
+            filled.append("warmth_level")
+
+        raw_seasons = detected.get("seasons") or []
+        valid_seasons = [k for s in raw_seasons if (k := _resolve_dict_key(s, SEASON_LABELS))]
+        if "seasons" not in protected and (valid_seasons or (cat and cat.default_seasons)):
+            item.seasons = list(dict.fromkeys(valid_seasons or cat.default_seasons))
+            filled.append("seasons")
+
+        raw_occasions = detected.get("occasions") or []
+        valid_occasions = [k for o in raw_occasions if (k := _resolve_dict_key(o, OCCASION_LABELS))]
+        if valid_occasions and "occasions" not in protected:
+            item.occasions = list(dict.fromkeys(valid_occasions))[:4]
+            filled.append("occasions")
+
+        raw_styles = detected.get("style_tags") or []
+        valid_style_names = [
+            STYLE_LABELS[k] for s in raw_styles if (k := _resolve_dict_key(s, STYLE_LABELS))
+        ][:3]
+        if valid_style_names and not item.tags:
+            # Use the same lock order even if two model responses list tags in reverse.
+            for tag_name in sorted(set(valid_style_names)):
+                stmt = (
+                    insert(Tag)
+                    .values(id=uuid7(), user_id=item.user_id, name=tag_name, usage_count=1)
+                    .on_conflict_do_update(
+                        index_elements=[Tag.user_id, Tag.name],
+                        set_={"usage_count": Tag.usage_count + 1},
+                    )
+                    .returning(Tag.id)
+                )
+                tag_id = (await session.execute(stmt)).scalar_one()
+                session.add(ItemTag(item_id=item.id, tag_id=tag_id))
+            filled.append("tags")
     elif cat:
-        item.warmth_level = infer_warmth(cat.default_warmth, item.material)
-    if detected.get("seasons"):
-        item.seasons = detected["seasons"]
-        filled.append("seasons")
-    elif cat:
-        item.seasons = list(cat.default_seasons)
-    if detected.get("occasions"):
-        item.occasions = detected["occasions"]
-        filled.append("occasions")
-    item.ai_filled_fields = filled
-    if item.name == "处理中" or not item.name:
-        color_name = COLOR_BY_KEY[item.primary_color].name_zh if item.primary_color in COLOR_BY_KEY else ""
-        item.name = f"{color_name}{cat.name_zh if cat else '单品'}"[:50]
+        # Even at lower confidence, provide sensible category defaults for warmth/seasons
+        if "warmth_level" not in protected and item.warmth_level is None:
+            item.warmth_level = infer_warmth(cat.default_warmth, item.material)
+        if "seasons" not in protected and not item.seasons and cat.default_seasons:
+            item.seasons = list(cat.default_seasons)
+
+    item.ai_filled_fields = list(dict.fromkeys(filled))
+
+    if was_auto_name:
+        item.name = _compose_auto_name(item.primary_color, item.category_id)
+
+    job.result = {
+        "item_id": str(item.id),
+        "confidence": round(confidence, 3),
+        "filled_fields": item.ai_filled_fields,
+        "category_code": cat.code if cat else None,
+        "material": item.material,
+        "warmth_level": item.warmth_level,
+        "seasons": item.seasons,
+        "occasions": item.occasions,
+    }
+
+
+def _compose_auto_name(primary_color: str | None, category_id: int) -> str:
+    cat = CATEGORY_BY_ID.get(category_id)
+    color_name = COLOR_BY_KEY[primary_color].name_zh if primary_color and primary_color in COLOR_BY_KEY else ""
+    cat_label = "单品" if (not cat or cat.id == PENDING_CATEGORY_ID) else cat.name_zh
+    return f"{color_name}{cat_label}"[:50]
+
+
+def _is_auto_name(item: Item) -> bool:
+    name = (item.name or "").strip()
+    if not name or name == "处理中" or name.endswith("待确认品类") or name.endswith("单品"):
+        return True
+    cat = CATEGORY_BY_ID.get(item.category_id)
+    if cat and name == _compose_auto_name(item.primary_color, cat.id):
+        return True
+    return False
+
+
+def _resolve_dict_key(val, mapping: dict[str, str]) -> str | None:
+    key = normalize_enum_key(val)
+    if not key:
+        return None
+    if key in mapping:
+        return key
+    for k, zh in mapping.items():
+        if zh == key or key.rstrip("色") == zh.rstrip("色"):
+            return k
+    return None

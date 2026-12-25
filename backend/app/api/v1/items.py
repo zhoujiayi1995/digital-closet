@@ -4,10 +4,17 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AppError
 from app.db import get_session
-from app.deps import current_user, image_service_dep, job_service_dep, settings_dep
+from app.deps import (
+    current_user,
+    image_service_dep,
+    job_service_dep,
+    redis_dep,
+    settings_dep,
+    styling_provider_dep,
+)
 from app.models.user import User
+from app.services.item_identify_service import ItemIdentifyService
 from app.services.item_service import ItemService
 
 router = APIRouter(prefix="/items", tags=["items"])
@@ -27,24 +34,26 @@ class RestoreIn(BaseModel):
     undo_token: UUID
 
 
-def _svc(session, settings, images, jobs, user) -> ItemService:
-    return ItemService(session, settings, images, jobs, user.id)
+def _svc(session, settings, images, jobs, user, redis=None) -> ItemService:
+    return ItemService(session, settings, images, jobs, user.id, redis=redis)
 
 
 @router.post("/upload", status_code=202)
 async def upload(
     files: list[UploadFile] = File(...),
+    allow_cloud: bool = False,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
     images=Depends(image_service_dep),
     jobs=Depends(job_service_dep),
+    redis=Depends(redis_dep),
 ):
     blobs = []
     for f in files:
         data = await f.read()
         blobs.append((data, f.filename or "upload.jpg"))
-    items = await _svc(session, settings, images, jobs, user).upload(blobs)
+    items = await _svc(session, settings, images, jobs, user, redis=redis).upload(blobs, allow_cloud=allow_cloud)
     return {"items": items}
 
 
@@ -61,6 +70,8 @@ async def list_items(
     warmth_level: list[int] | None = Query(default=None),
     warmth_min: int | None = None,
     warmth_max: int | None = None,
+    weather_suitable: bool = False,
+    avoid_suede: bool = False,
     never_worn: bool | None = None,
     sort: str = "-created_at",
     cursor: str | None = None,
@@ -84,6 +95,8 @@ async def list_items(
             "warmth_levels": warmth_level,
             "warmth_min": warmth_min,
             "warmth_max": warmth_max,
+            "weather_suitable": weather_suitable,
+            "avoid_suede": avoid_suede,
             "never_worn": never_worn,
             "sort": sort,
             "cursor": cursor,
@@ -101,6 +114,38 @@ async def facets(
     jobs=Depends(job_service_dep),
 ):
     return await _svc(session, settings, images, jobs, user).facets()
+
+
+@router.get("/similar")
+async def similar_items(
+    category_id: int,
+    color: str | None = None,
+    color_hex: str | None = None,
+    material: str | None = None,
+    warmth: int | None = Query(None, ge=1, le=5),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    images=Depends(image_service_dep),
+    jobs=Depends(job_service_dep),
+):
+    return await _svc(session, settings, images, jobs, user).similar(
+        category_id, color=color, color_hex=color_hex, material=material, warmth=warmth,
+    )
+
+
+@router.post("/identify")
+async def identify_item(
+    file: UploadFile = File(...),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    images=Depends(image_service_dep),
+    provider=Depends(styling_provider_dep),
+    redis=Depends(redis_dep),
+):
+    svc = ItemIdentifyService(session, settings, images, provider, redis, user.id)
+    return await svc.identify(await file.read())
 
 
 @router.get("/{item_id}")
@@ -156,13 +201,27 @@ async def patch_status(
 @router.post("/{item_id}/resegment", status_code=202)
 async def resegment(
     item_id: UUID,
+    allow_cloud: bool = False,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    images=Depends(image_service_dep),
+    jobs=Depends(job_service_dep),
+    redis=Depends(redis_dep),
+):
+    return await _svc(session, settings, images, jobs, user, redis=redis).resegment(item_id, allow_cloud=allow_cloud)
+
+
+@router.post("/{item_id}/recognize-attributes", status_code=202)
+async def recognize_attributes(
+    item_id: UUID,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
     images=Depends(image_service_dep),
     jobs=Depends(job_service_dep),
 ):
-    return await _svc(session, settings, images, jobs, user).resegment(item_id)
+    return await _svc(session, settings, images, jobs, user).recognize_attributes(item_id)
 
 
 @router.post("/{item_id}/skip-segmentation")

@@ -12,11 +12,13 @@ RUN pip install --no-cache-dir pip -U && pip install --no-cache-dir .
 ARG INSTALL_REMBG=false
 RUN if [ "$INSTALL_REMBG" = "true" ]; then pip install --no-cache-dir rembg onnxruntime; fi
 
-# Optional: bake model at build time. Skip if download fails.
+# Optional: bake model at build time only when rembg is enabled.
 RUN mkdir -p /opt/models && \
-    curl -fsSL -o /opt/models/isnet-general-use.onnx \
-      https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx \
-    || true
+    if [ "$INSTALL_REMBG" = "true" ]; then \
+      curl -fsSL -o /opt/models/isnet-general-use.onnx \
+        https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx \
+      || true; \
+    fi
 
 COPY . /app
 ENV PYTHONPATH=/app

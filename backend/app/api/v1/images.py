@@ -38,7 +38,7 @@ async def derivative(
 
 async def _serve(image_id: UUID, size: str, sig: str, exp: int, session, settings):
     asset = await session.get(ImageAsset, image_id)
-    if not asset:
+    if not asset or asset.deleted_at is not None:
         raise NotFound("ITEM_NOT_FOUND", "图片不存在")
     if not verify_image_signature(settings, image_id, size, asset.user_id, sig, exp):
         raise Unauthorized("UNAUTHORIZED", "图片链接已失效")

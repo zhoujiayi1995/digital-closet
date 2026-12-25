@@ -68,9 +68,15 @@ class JobType(StrEnum):
     SEGMENTATION = "segmentation"
     ATTRIBUTE_RECOGNITION = "attribute_recognition"
     OUTFIT_COVER_RENDER = "outfit_cover_render"
+    OUTFIT_AI_RENDER = "outfit_ai_render"
     AI_STYLING = "ai_styling"
     WEATHER_BACKFILL = "weather_backfill"
     STATS_RECOMPUTE = "stats_recompute"
+
+
+class OutfitRenderMode(StrEnum):
+    FLATLAY = "flatlay"
+    MODEL = "model"
 
 
 class Slot(StrEnum):
@@ -106,8 +112,11 @@ class ImageKind(StrEnum):
     ORIGINAL = "original"
     CUTOUT = "cutout"
     OUTFIT_COVER = "outfit_cover"
+    OUTFIT_AI_RENDER = "outfit_ai_render"
     WEAR_PHOTO = "wear_photo"
     AVATAR = "avatar"
+    PORTRAIT = "portrait"
+    ASSISTANT_REF = "assistant_ref"
 
 
 class WeatherDataType(StrEnum):
@@ -277,14 +286,49 @@ MATERIAL_WARMTH_DELTA: dict[str, int] = {
     "linen": -1,
 }
 
-CANVAS_BACKGROUNDS: dict[str, tuple[str, str]] = {
-    "kinari": ("生成色", "#FAF8F5"),
-    "white": ("纯白", "#FFFFFF"),
-    "ash": ("灰白", "#EDEAE4"),
-    "sand": ("砂色", "#F0E9DC"),
-    "mist": ("雾青", "#E8ECEE"),
-    "linen": ("亚麻", "#E6E1D6"),
+DEFAULT_CANVAS_BACKGROUND = "grid_dark"
+
+# key -> (name_zh, fallback_hex, group, tone)
+CANVAS_BACKGROUND_SPECS: dict[str, tuple[str, str, str, str]] = {
+    "grid_dark": ("暗黑切割垫", "#13161F", "grid", "dark"),
+    "grid_light": ("潮白切割垫", "#F2F1EC", "grid", "light"),
+    "concrete_dark": ("暗黑水泥", "#1D2027", "concrete", "dark"),
+    "concrete_light": ("潮灰水泥", "#D6D9DF", "concrete", "light"),
+    "neon_dark": ("霓虹暗墙", "#141824", "neon", "dark"),
+    "neon_light": ("荧光潮墙", "#ECEAE2", "neon", "light"),
+    "metal_dark": ("枪灰拉丝", "#1B202A", "metal", "dark"),
+    "metal_light": ("哑光银箔", "#D4D9E2", "metal", "light"),
+    "matte_dark": ("暗房哑光", "#171920", "matte", "dark"),
+    "matte_light": ("极简潮白", "#F2F4F7", "matte", "light"),
 }
+
+CANVAS_BACKGROUNDS: dict[str, tuple[str, str]] = {
+    key: (name_zh, hex_color)
+    for key, (name_zh, hex_color, _, _) in CANVAS_BACKGROUND_SPECS.items()
+}
+
+LEGACY_CANVAS_BACKGROUND_MAP: dict[str, str] = {
+    "kinari": "grid_light",
+    "ash": "concrete_light",
+    "sand": "metal_light",
+    "linen": "neon_light",
+    "mist": "metal_light",
+    "white": "matte_light",
+}
+
+
+def resolve_canvas_background(key: str | None, default: str = DEFAULT_CANVAS_BACKGROUND) -> str:
+    """Resolve current or legacy canvas_background keys into a valid studio backdrop key."""
+    if key in CANVAS_BACKGROUND_SPECS:
+        return key
+    if key in LEGACY_CANVAS_BACKGROUND_MAP:
+        return LEGACY_CANVAS_BACKGROUND_MAP[key]
+    return default if default in CANVAS_BACKGROUND_SPECS else DEFAULT_CANVAS_BACKGROUND
+
+
+def is_dark_canvas_background(key: str | None) -> bool:
+    resolved = resolve_canvas_background(key)
+    return CANVAS_BACKGROUND_SPECS[resolved][3] == "dark"
 
 ADJACENT_OCCASIONS: dict[str, set[str]] = {
     "commute": {"casual", "formal"},

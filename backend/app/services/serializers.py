@@ -87,7 +87,6 @@ def serialize_item(settings: Settings, item: Item, user_id: UUID, *, detail: boo
         data.update(
             {
                 "note": item.note,
-                "size_label": item.size_label,
                 "ai_filled_fields": item.ai_filled_fields or [],
                 "original_image_url": (
                     sign_image_url(settings, item.original_image.id, "original", user_id)
@@ -99,8 +98,33 @@ def serialize_item(settings: Settings, item: Item, user_id: UUID, *, detail: boo
     return data
 
 
+def resolve_outfit_cover(
+    settings: Settings,
+    outfit: Outfit,
+    user_id: UUID,
+    size: str = "600",
+) -> tuple[str | None, str | None, bool, str | None]:
+    """Return (active_cover_url, collage_cover_url, cover_is_ai, cover_ai_mode)."""
+    collage_id = outfit.cover_image_id or (outfit.cover_image.id if outfit.cover_image else None)
+    collage_url = sign_image_url(settings, collage_id, size, user_id) if collage_id else None
+    featured = getattr(outfit, "featured_render", None)
+    ai_asset_id = None
+    if featured and featured.status == "succeeded":
+        ai_asset_id = featured.image_asset_id or (featured.image_asset.id if featured.image_asset else None)
+    if ai_asset_id:
+        return (
+            sign_image_url(settings, ai_asset_id, size, user_id),
+            collage_url,
+            True,
+            featured.mode,
+        )
+    return collage_url, collage_url, False, None
+
+
 def serialize_outfit_list(settings: Settings, outfit: Outfit, user_id: UUID) -> dict:
-    cover = outfit.cover_image
+    active_cover_url, collage_url, cover_is_ai, cover_ai_mode = resolve_outfit_cover(
+        settings, outfit, user_id, size="600"
+    )
     return {
         "id": str(outfit.id),
         "name": outfit.name,
@@ -108,7 +132,11 @@ def serialize_outfit_list(settings: Settings, outfit: Outfit, user_id: UUID) -> 
         "seasons": outfit.seasons or [],
         "rating": outfit.rating,
         "source": outfit.source,
-        "cover_url": sign_image_url(settings, cover.id, "600", user_id) if cover else None,
+        "cover_url": active_cover_url,
+        "collage_cover_url": collage_url,
+        "cover_is_ai": cover_is_ai,
+        "cover_ai_mode": cover_ai_mode,
+        "featured_render_id": str(outfit.featured_render_id) if outfit.featured_render_id else None,
         "cover_status": outfit.cover_status,
         "item_count": len(outfit.layers or []),
         "wear_count": outfit.wear_count,

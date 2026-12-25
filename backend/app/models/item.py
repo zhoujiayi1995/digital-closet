@@ -98,6 +98,7 @@ class Item(Base, TimestampMixin):
     occasions: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
     material: Mapped[str | None] = mapped_column(String(32))
     brand: Mapped[str | None] = mapped_column(String(30))
+    # Retired: no longer read or written, kept only to avoid a migration.
     size_label: Mapped[str | None] = mapped_column(String(10))
     purchase_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     purchase_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="CNY")

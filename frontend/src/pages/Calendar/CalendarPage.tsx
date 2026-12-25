@@ -1,97 +1,415 @@
-import { addMonths, eachDayOfInterval, endOfMonth, format, startOfMonth, startOfWeek, endOfWeek } from 'date-fns'
+import { useClosetDay } from '../../hooks/useClosetDay'
+import { extractApiError } from '../../lib/apiError'
+import { pickerPages } from '../../lib/pickerPages'
+import { usePickerItems } from '../../hooks/usePickerItems'
+import {
+  addMonths,
+  eachDayOfInterval,
+  endOfMonth,
+  endOfWeek,
+  format,
+  isSameMonth,
+  startOfMonth,
+  startOfWeek,
+} from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
+import { ArrowLeft, ChevronLeft, ChevronRight, Shuffle, Trash2, X } from 'lucide-react'
 import { calendarApi, outfitsApi, wearApi } from '../../api'
-import { SectionHead } from '../../components/ui/primitives'
+import { ItemThumb, Panel, SegmentedTabs } from '../../components/ui/primitives'
+import { WearItemPicker } from '../../components/wear/WearItemPicker'
+
+interface LogItemBrief {
+  id: string
+  name: string
+  thumb_url?: string
+}
+
+interface DayLog {
+  id: string
+  outfit_name?: string
+  log_type: string
+  cover_url?: string
+  item_count?: number
+  items?: LogItemBrief[]
+}
+
+interface DayInfo {
+  date: string
+  logs?: DayLog[]
+}
 
 export default function CalendarPage() {
-  const [cursor, setCursor] = useState(new Date())
+  const navigate = useNavigate()
+  const today = useClosetDay()
+  const todayDate = new Date(`${today}T12:00:00`)
+  const [cursor, setCursor] = useState(todayDate)
   const start = startOfWeek(startOfMonth(cursor), { weekStartsOn: 1 })
   const end = endOfWeek(endOfMonth(cursor), { weekStartsOn: 1 })
   const q = useQuery({
     queryKey: ['calendar', format(start, 'yyyy-MM-dd'), format(end, 'yyyy-MM-dd')],
     queryFn: () => calendarApi.month(format(start, 'yyyy-MM-dd'), format(end, 'yyyy-MM-dd')),
   })
-  const outfits = useQuery({ queryKey: ['outfits'], queryFn: () => outfitsApi.list() })
   const [picked, setPicked] = useState<string | null>(null)
+  const outfits = useQuery({
+    queryKey: ['outfits', 'calendar-picker'],
+    queryFn: ({ signal }) => pickerPages((cursor) => outfitsApi.list({ cursor, limit: 100 }), signal),
+    enabled: Boolean(picked),
+  })
+  const wardrobe = usePickerItems(Boolean(picked))
+  const [mode, setMode] = useState<'outfits' | 'items' | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    if (!notice) return
+    const t = window.setTimeout(() => setNotice(''), 3000)
+    return () => window.clearTimeout(t)
+  }, [notice])
+
   const days = eachDayOfInterval({ start, end })
-  const map = Object.fromEntries((q.data?.days || []).map((d: { date: string }) => [d.date, d]))
+  const map: Record<string, DayInfo> = Object.fromEntries(
+    ((q.data?.days || []) as DayInfo[]).map((d) => [d.date, d]),
+  )
+  const isCurrentMonth = isSameMonth(cursor, todayDate)
+  const hasOutfits = Boolean(outfits.data?.items?.length)
+  const tab = mode ?? (!outfits.isFetched || hasOutfits ? 'outfits' : 'items')
+
+  function syncWear(msg: string) {
+    setNotice(msg)
+  }
+
+  async function removeLog(logId: string) {
+    setBusyId(logId)
+    try {
+      await wearApi.remove(logId)
+      syncWear('已删除穿着记录')
+    } catch {
+      setNotice('删除失败，请重试')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function confirmLog(logId: string) {
+    setBusyId(logId)
+    try {
+      await wearApi.confirm(logId)
+      syncWear('已确认穿着')
+    } catch (err) {
+      setNotice(extractApiError(err, '确认失败，请重试'))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const pickedInfo = picked ? map[picked] : undefined
 
   return (
-    <div className="px-5 pt-10 max-w-[1280px] mx-auto lg:px-12 pb-16">
-      <SectionHead
-        en="CALENDAR"
-        zh="日历"
-        extra={
-          <div className="flex gap-4">
-            <button onClick={() => setCursor(addMonths(cursor, -1))}>‹</button>
-            <span className="tabular">{format(cursor, 'yyyy 年 M 月', { locale: zhCN })}</span>
-            <button onClick={() => setCursor(addMonths(cursor, 1))}>›</button>
+    <div className="px-4 pt-5 space-y-4">
+      <header className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            className="btn-icon min-w-[38px] min-h-[38px]"
+            aria-label="返回搭配"
+            onClick={() => navigate('/outfits')}
+          >
+            <ArrowLeft size={18} strokeWidth={2.2} />
+          </button>
+          <div className="min-w-0">
+            <h1 className="display-title text-h1 leading-tight">穿搭日历</h1>
           </div>
-        }
-      />
-      <div className="grid grid-cols-7 text-center label mb-3">
-        {['一', '二', '三', '四', '五', '六', '日'].map((d) => (
-          <div key={d}>{d}</div>
-        ))}
-      </div>
-      <div className="grid grid-cols-7 gap-px bg-line">
-        {days.map((d) => {
-          const key = format(d, 'yyyy-MM-dd')
-          const info = map[key]
-          const isToday = key === format(new Date(), 'yyyy-MM-dd')
-          return (
+        </div>
+
+        <button
+          type="button"
+          className="chip min-h-[34px] px-2.5 text-caption"
+          onClick={() => navigate('/styling')}
+        >
+          <Shuffle size={13} strokeWidth={2} />
+          去试搭
+        </button>
+      </header>
+
+      {/* 月份切换条 */}
+      <div className="sticker-card card-flat p-2.5 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className="btn-icon min-w-[36px] min-h-[36px]"
+          aria-label="上个月"
+          onClick={() => setCursor(addMonths(cursor, -1))}
+        >
+          <ChevronLeft size={18} strokeWidth={2} />
+        </button>
+
+        <div className="flex items-center gap-2">
+          <span className="display-title text-h3 tabular">
+            {format(cursor, 'yyyy 年 M 月', { locale: zhCN })}
+          </span>
+          {!isCurrentMonth && (
             <button
-              key={key}
-              className="bg-base min-h-[88px] p-1 text-left"
-              onClick={() => setPicked(key)}
+              type="button"
+              className="sticker-badge sticker-badge-acid"
+              onClick={() => {
+                setCursor(todayDate)
+                setPicked(today)
+              }}
             >
-              <div className={`text-[13px] ${isToday ? 'underline decoration-accent' : ''}`}>{d.getDate()}</div>
-              {info?.weather && (
-                <div className="text-[10px] text-fg-tertiary tabular">
-                  {Math.round(info.weather.apparent_temp_min)}-{Math.round(info.weather.apparent_temp_max)}°
-                </div>
-              )}
-              <div className="flex gap-0.5 mt-1">
-                {(info?.logs || []).slice(0, 2).map((log: { id: string; cover_url?: string }) => (
-                  <div key={log.id} className="w-5 h-6 bg-image border border-line overflow-hidden">
-                    {log.cover_url && <img src={log.cover_url} alt="" className="w-full h-full object-cover" />}
-                  </div>
-                ))}
-              </div>
+              今天
             </button>
-          )
-        })}
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="btn-icon min-w-[36px] min-h-[36px]"
+          aria-label="下个月"
+          onClick={() => setCursor(addMonths(cursor, 1))}
+        >
+          <ChevronRight size={18} strokeWidth={2} />
+        </button>
       </div>
-      {picked && (
-        <div className="mt-10">
-          <h3 className="serif-display text-[22px] mb-4">{picked}</h3>
-          {(map[picked]?.logs || []).map((log: { id: string; outfit_name?: string; log_type: string }) => (
-            <div key={log.id} className="py-3 hairline flex justify-between">
-              <span>{log.outfit_name || '临时组合'} · {log.log_type === 'planned' ? '计划' : '已穿'}</span>
-            </div>
-          ))}
-          <p className="text-[13px] text-fg-secondary mt-4 mb-3">选择一套搭配记入这天</p>
-          {(outfits.data?.items || []).slice(0, 8).map((o: { id: string; name: string }) => (
-            <button
-              key={o.id}
-              className="block py-3 hairline w-full text-left"
-              onClick={() =>
-                wearApi
-                  .create({
-                    worn_date: picked,
-                    log_type: picked >= format(new Date(), 'yyyy-MM-dd') && picked !== format(new Date(), 'yyyy-MM-dd') ? 'planned' : 'actual',
-                    outfit_id: o.id,
-                  })
-                  .then(() => q.refetch())
-              }
-            >
-              {o.name}
-            </button>
+
+      {/* 日历网格卡 */}
+      <div className="sticker-card card-hero overflow-hidden">
+        <div className="grid grid-cols-7 bg-sunken border-b border-line py-2 text-center font-mono text-[11px] font-bold text-fg-tertiary">
+          {['一', '二', '三', '四', '五', '六', '日'].map((d) => (
+            <div key={d}>{d}</div>
           ))}
         </div>
+
+        <div className="grid grid-cols-7">
+          {days.map((d) => {
+            const key = format(d, 'yyyy-MM-dd')
+            const info = map[key]
+            const isToday = key === today
+            const inMonth = isSameMonth(d, cursor)
+            const isPicked = key === picked
+            const dayLogs = info?.logs || []
+            const cellThumbs = collectCellThumbs(dayLogs)
+            const totalItems = dayLogs.reduce((acc, l) => acc + (l.item_count || (l.cover_url ? 1 : 0)), 0)
+            const extraCount = Math.max(0, dayLogs.length > 2 ? dayLogs.length - 2 : totalItems - cellThumbs.length)
+
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-label={key}
+                aria-current={isToday ? 'date' : undefined}
+                className={`flex flex-col items-start border-t border-line min-w-0 overflow-hidden min-h-[72px] p-1 text-left transition-colors ${
+                  isPicked ? 'bg-accent-weak' : 'hover:bg-sunken/70'
+                } ${inMonth ? '' : 'opacity-35'}`}
+                onClick={() => setPicked(isPicked ? null : key)}
+              >
+                <span
+                  className={`inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded text-[12px] font-bold tabular ${
+                    isToday ? 'bg-accent text-[#0b0c0f]' : 'text-fg'
+                  }`}
+                >
+                  {d.getDate()}
+                </span>
+
+                {cellThumbs.length > 0 && (
+                  <div className="flex items-end mt-1.5 pl-0.5">
+                    {cellThumbs.slice(0, 2).map((src, idx) => (
+                      <div key={`${key}-${idx}`} className="w-4 h-5 [&+&]:-ml-1 ring-1 ring-[var(--bg-elevated)] garment-plate border border-line-hard rounded-[2px] overflow-hidden shrink-0">
+                        <img src={src} alt="" className="w-full h-full object-contain garment-cutout-img" />
+                      </div>
+                    ))}
+                    {extraCount > 0 && (
+                      <span className="hidden min-[360px]:inline ml-0.5 text-[10px] font-mono tabular text-accent-fg font-bold leading-none">
+                        +{extraCount}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* 日详情面板 */}
+      {picked && (
+        <Panel
+          en={format(new Date(`${picked}T00:00:00`), 'MM.dd EEE', { locale: zhCN }).toUpperCase()}
+          zh={picked > today ? '这天的计划' : '这天的穿搭'}
+          extra={
+            <button
+              type="button"
+              className="btn-icon min-w-[34px] min-h-[34px]"
+              aria-label="关闭日详情"
+              onClick={() => setPicked(null)}
+            >
+              <X size={16} strokeWidth={2} />
+            </button>
+          }
+        >
+          {notice && (
+            <p role="status" className="mb-4 px-3 py-2 rounded-lg bg-accent text-[#0b0c0f] text-caption font-bold">
+              {notice}
+            </p>
+          )}
+
+          {(pickedInfo?.logs || []).length ? (
+            <div className="mb-5 space-y-2.5">
+              {(pickedInfo?.logs || []).map((log) => (
+                <div
+                  key={log.id}
+                  className="p-2.5 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex -space-x-2 shrink-0">
+                      {log.items && log.items.length > 0
+                        ? log.items.slice(0, 3).map((it) => (
+                            <ItemThumb key={it.id} src={it.thumb_url} alt={it.name} className="w-9 h-12" flat />
+                          ))
+                        : log.cover_url
+                          ? [<ItemThumb key="cover" src={log.cover_url} alt="" className="w-9 h-12" flat fit="cover" />]
+                          : []}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            log.log_type === 'planned'
+                              ? 'bg-accent-violet text-accent-violet-ink'
+                              : 'bg-accent text-[#0b0c0f]'
+                          }`}
+                        >
+                          {log.log_type === 'planned' ? '计划' : '已穿'}
+                        </span>
+                      </div>
+                      <div className="text-body-sm font-bold truncate mt-1">
+                        {log.outfit_name ||
+                          (log.items?.length
+                            ? log.items.map((i) => i.name).join(' + ')
+                            : `临时组合 · ${log.item_count || 0} 件`)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {log.log_type === 'planned' && picked <= today && (
+                      <button
+                        type="button"
+                        className="btn-primary min-h-[32px] px-2.5 text-caption"
+                        disabled={busyId === log.id}
+                        onClick={() => void confirmLog(log.id)}
+                      >
+                        确认
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="删除记录"
+                      className="btn-icon min-w-[32px] min-h-[32px] text-fg-tertiary hover:text-danger"
+                      disabled={busyId === log.id}
+                      onClick={() => void removeLog(log.id)}
+                    >
+                      <Trash2 size={14} strokeWidth={2} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-fg-secondary text-body-sm mb-5">这天还没有穿搭记录</p>
+          )}
+
+          <SegmentedTabs
+            value={tab}
+            onChange={(v) => setMode(v)}
+            layoutId="cal-pick-tab"
+            options={[
+              { key: 'outfits', label: '已有搭配' },
+              { key: 'items', label: '挑单品' },
+            ]}
+          />
+
+          <div className="mt-4">
+            {tab === 'outfits' ? (
+              outfits.isError ? (
+                <button className="btn-text" onClick={() => void outfits.refetch()}>加载失败，重试</button>
+              ) : outfits.isLoading ? <p>正在加载搭配…</p> : outfits.data?.items?.length ? (
+                <div className="max-h-60 overflow-y-auto space-y-2">
+                  {(outfits.data.items as { id: string; name: string; cover_url?: string; item_count?: number }[]).map((o) => (
+                    <div
+                      key={o.id}
+                      className="p-2 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ItemThumb src={o.cover_url} alt={o.name} className="w-9 h-12 shrink-0" flat fit="cover" />
+                        <div className="min-w-0">
+                          <div className="text-body-sm font-bold truncate">{o.name}</div>
+                          {o.item_count != null && (
+                            <div className="text-micro text-fg-tertiary tabular">{o.item_count} 件</div>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-ghost min-h-[36px] px-3 text-caption shrink-0"
+                        disabled={busyId === o.id}
+                        onClick={async () => {
+                          setBusyId(o.id)
+                          try {
+                            await wearApi.create({
+                              worn_date: picked,
+                              log_type: picked > today ? 'planned' : 'actual',
+                              outfit_id: o.id,
+                            })
+                            syncWear(picked > today ? `已加入计划：${o.name}` : `已记入这天：${o.name}`)
+                          } catch (err: unknown) {
+                            const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response
+                              ?.data?.error?.code
+                            setNotice(code === 'DUPLICATE_WEAR_LOG' ? `这天已记录过「${o.name}」` : '记录失败')
+                          } finally {
+                            setBusyId(null)
+                          }
+                        }}
+                      >
+                        {picked > today ? '计划' : '记录'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-fg-secondary text-body-sm">还没有搭配，可切到「挑单品」或去搭配页创建</p>
+              )
+            ) : (
+              <div>
+                <WearItemPicker
+                  key={picked}
+                  items={wardrobe.data?.items || []}
+                  retry={wardrobe.isError ? () => void wardrobe.refetch() : undefined}
+                  loading={wardrobe.isLoading}
+                  wornDate={picked}
+                  logType={picked > today ? 'planned' : 'actual'}
+                  submitLabel={picked > today ? '加入计划' : '记入这天'}
+                  onRecorded={(count) => syncWear(picked > today ? `已加入计划（${count} 件）` : `已记入这天（${count} 件）`)}
+                />
+              </div>
+            )}
+          </div>
+        </Panel>
       )}
     </div>
   )
+}
+
+function collectCellThumbs(logs: DayLog[]): string[] {
+  const out: string[] = []
+  for (const log of logs) {
+    if (log.cover_url && !out.includes(log.cover_url)) out.push(log.cover_url)
+    for (const it of log.items || []) {
+      if (it.thumb_url && !out.includes(it.thumb_url)) out.push(it.thumb_url)
+      if (out.length >= 2) return out
+    }
+    if (out.length >= 2) return out
+  }
+  return out
 }

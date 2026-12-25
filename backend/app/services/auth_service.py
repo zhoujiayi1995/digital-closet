@@ -25,14 +25,14 @@ class AuthService:
         self.session = session
         self.settings = settings
 
-    async def register(self, email: str, password: str, nickname: str | None, device: str | None) -> dict:
+    async def register(self, email: str, password: str, nickname: str | None, device: str | None, timezone: str | None = None) -> dict:
         email = email.strip().lower()
         existing = await self._get_user_by_email(email)
         if existing:
             raise Conflict("EMAIL_ALREADY_EXISTS", "该邮箱已注册")
         user = User(id=uuid7(), email=email, password_hash=hash_password(password))
         nick = (nickname or email.split("@")[0])[:20]
-        profile = UserProfile(user_id=user.id, nickname=nick)
+        profile = UserProfile(user_id=user.id, nickname=nick, timezone=timezone)
         settings = UserSettings(user_id=user.id)
         self.session.add_all([user, profile, settings])
         await self.session.flush()

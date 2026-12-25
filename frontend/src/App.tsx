@@ -1,38 +1,82 @@
-import { lazy, Suspense } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import { Component, Suspense, type ReactNode } from 'react'
+import { Navigate, Route, Routes, useSearchParams } from 'react-router-dom'
 import AppShell from './components/layout/AppShell'
+import { advisorIntentFromParams } from './lib/advisorIntent'
+import { lazyWithReload } from './lib/lazyWithReload'
 import AuthPage from './pages/Auth/AuthPage'
 
-const HomePage = lazy(() => import('./pages/Home/HomePage'))
-const WardrobePage = lazy(() => import('./pages/Wardrobe/WardrobePage'))
-const ItemDetailPage = lazy(() => import('./pages/ItemDetail/ItemDetailPage'))
-const CanvasPage = lazy(() => import('./pages/Canvas/CanvasPage'))
-const CalendarPage = lazy(() => import('./pages/Calendar/CalendarPage'))
-const StatsPage = lazy(() => import('./pages/Stats/StatsPage'))
-const MePage = lazy(() => import('./pages/Settings/MePage'))
-const StylingPage = lazy(() => import('./pages/Styling/StylingPage'))
+class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-[100dvh] w-full bg-outer flex items-center justify-center p-6">
+          <div className="w-full max-w-[360px] sticker-card p-5 text-center space-y-3">
+            <h1 className="display-title text-h2">页面已更新，请刷新</h1>
+            <p className="text-caption text-fg-secondary break-all">{this.state.error.message}</p>
+            <button type="button" className="btn-primary w-full" onClick={() => window.location.reload()}>
+              立即刷新
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+const HomePage = lazyWithReload(() => import('./pages/Home/HomePage'))
+const OutfitsPage = lazyWithReload(() => import('./pages/Outfits/OutfitsPage'))
+const WardrobePage = lazyWithReload(() => import('./pages/Wardrobe/WardrobePage'))
+const ItemDetailPage = lazyWithReload(() => import('./pages/ItemDetail/ItemDetailPage'))
+const CanvasPage = lazyWithReload(() => import('./pages/Canvas/CanvasPage'))
+const CalendarPage = lazyWithReload(() => import('./pages/Calendar/CalendarPage'))
+const BuyCheckPage = lazyWithReload(() => import('./pages/BuyCheck/BuyCheckPage'))
+const StatsPage = lazyWithReload(() => import('./pages/Stats/StatsPage'))
+const MePage = lazyWithReload(() => import('./pages/Settings/MePage'))
+const StylingPage = lazyWithReload(() => import('./pages/Styling/StylingPage'))
 
 function Fallback() {
-  return <div className="min-h-svh bg-base" />
+  return (
+    <div className="min-h-[100dvh] w-full bg-outer flex justify-center">
+      <div className="w-full max-w-[430px] min-h-[100dvh] bg-grid-mat" />
+    </div>
+  )
+}
+
+/** The advisor is a sheet now; links to its former page open it over Home. */
+function AdvisorRedirect() {
+  const [params] = useSearchParams()
+  return <Navigate to="/" replace state={{ advisor: advisorIntentFromParams(params) }} />
 }
 
 export default function App() {
   return (
-    <Suspense fallback={<Fallback />}>
-      <Routes>
-        <Route path="/login" element={<AuthPage mode="login" />} />
-        <Route path="/register" element={<AuthPage mode="register" />} />
-        <Route element={<AppShell />}>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/wardrobe" element={<WardrobePage />} />
-          <Route path="/items/:id" element={<ItemDetailPage />} />
-          <Route path="/canvas" element={<CanvasPage />} />
-          <Route path="/calendar" element={<CalendarPage />} />
-          <Route path="/stats" element={<StatsPage />} />
-          <Route path="/me" element={<MePage />} />
-          <Route path="/styling" element={<StylingPage />} />
-        </Route>
-      </Routes>
-    </Suspense>
+    <AppErrorBoundary>
+      <Suspense fallback={<Fallback />}>
+        <Routes>
+          <Route path="/login" element={<AuthPage mode="login" />} />
+          <Route path="/register" element={<AuthPage mode="register" />} />
+          <Route element={<AppShell />}>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/outfits" element={<OutfitsPage />} />
+            <Route path="/wardrobe" element={<WardrobePage />} />
+            <Route path="/items/:id" element={<ItemDetailPage />} />
+            <Route path="/canvas" element={<CanvasPage />} />
+            <Route path="/calendar" element={<CalendarPage />} />
+            <Route path="/stats" element={<StatsPage />} />
+            <Route path="/buy-check" element={<BuyCheckPage />} />
+            <Route path="/me" element={<MePage />} />
+            <Route path="/styling" element={<StylingPage />} />
+            <Route path="/assistant" element={<AdvisorRedirect />} />
+          </Route>
+        </Routes>
+      </Suspense>
+    </AppErrorBoundary>
   )
 }

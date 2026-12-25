@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.pagination import decode_cursor
+from app.domain.categories import CATEGORY_SEED
+from app.domain.styling import NON_THERMAL_IDS, STYLING_IDS, WEATHER_SENSITIVE_IDS
 from app.models.item import Category, ImageAsset, Item, ItemTag, Tag
 from app.repositories.base import UserScopedRepo
 
@@ -57,7 +59,8 @@ class ItemRepo(UserScopedRepo[Item]):
 
         category_ids = filters.get("category_ids")
         if category_ids:
-            stmt = stmt.where(Item.category_id.in_(list(category_ids)))  # type: ignore[arg-type]
+            expanded = _expand_category_ids([int(c) for c in category_ids])  # type: ignore[arg-type]
+            stmt = stmt.where(Item.category_id.in_(expanded))
         slots = filters.get("slots")
         if slots:
             stmt = stmt.join(Category, Item.category_id == Category.id).where(Category.slot.in_(list(slots)))  # type: ignore[arg-type]
@@ -81,15 +84,36 @@ class ItemRepo(UserScopedRepo[Item]):
             stmt = stmt.where(Item.warmth_level.in_(list(warmth)))  # type: ignore[arg-type]
         warmth_min = filters.get("warmth_min")
         warmth_max = filters.get("warmth_max")
-        if warmth_min is not None:
-            stmt = stmt.where(Item.warmth_level >= int(warmth_min))  # type: ignore[arg-type]
-        if warmth_max is not None:
-            stmt = stmt.where(Item.warmth_level <= int(warmth_max))  # type: ignore[arg-type]
+        if filters.get("weather_suitable"):
+            # Weather recommendations use category defaults. Manual filters stay literal.
+            if not slots:
+                stmt = stmt.join(Category, Item.category_id == Category.id)
+            effective = func.coalesce(Item.warmth_level, Category.default_warmth, 2)
+            stmt = stmt.where(
+                Item.status == "active",
+                Item.category_id.in_(STYLING_IDS),
+                or_(
+                    Item.category_id.in_(NON_THERMAL_IDS),
+                    effective.between(
+                        int(warmth_min) if warmth_min is not None else 1,
+                        int(warmth_max) if warmth_max is not None else 5,
+                    ),
+                ),
+            )
+            if filters.get("avoid_suede"):
+                stmt = stmt.where(
+                    or_(
+                        Item.category_id.not_in(WEATHER_SENSITIVE_IDS),
+                        Item.material.is_distinct_from("suede"),
+                    )
+                )
+        else:
+            if warmth_min is not None:
+                stmt = stmt.where(Item.warmth_level >= int(warmth_min))  # type: ignore[arg-type]
+            if warmth_max is not None:
+                stmt = stmt.where(Item.warmth_level <= int(warmth_max))  # type: ignore[arg-type]
         if filters.get("never_worn"):
             stmt = stmt.where(Item.wear_count == 0)
-        dormant_days = filters.get("dormant_days")
-        if dormant_days:
-            cutoff = date.today().toordinal()  # computed in service; keep filter simple
         price_min = filters.get("price_min")
         price_max = filters.get("price_max")
         if price_min is not None:
@@ -121,14 +145,17 @@ class ItemRepo(UserScopedRepo[Item]):
             total = (await self.session.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
         else:
             data = decode_cursor(cursor)
-            created = datetime.fromisoformat(data["t"])
-            last_id = UUID(data["id"])
-            stmt = stmt.where(
-                or_(
-                    Item.created_at < created,
-                    and_(Item.created_at == created, Item.id < last_id),
+            if "o" in data:
+                stmt = stmt.offset(max(0, int(data["o"])))
+            else:
+                created = datetime.fromisoformat(data["t"])
+                last_id = UUID(data["id"])
+                stmt = stmt.where(
+                    or_(
+                        Item.created_at < created,
+                        and_(Item.created_at == created, Item.id < last_id),
+                    )
                 )
-            )
         rows = (await self.session.execute(stmt.limit(limit + 1))).scalars().all()
         has_more = len(rows) > limit
         return list(rows[:limit]), has_more, total
@@ -158,3 +185,19 @@ class ImageAssetRepo(UserScopedRepo[ImageAsset]):
     async def get_including_deleted(self, image_id: UUID) -> ImageAsset | None:
         stmt = select(ImageAsset).where(ImageAsset.id == image_id, ImageAsset.user_id == self.user_id)
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+
+def _expand_category_ids(ids: list[int]) -> list[int]:
+    children: dict[int, list[int]] = {}
+    for c in CATEGORY_SEED:
+        if c.parent_id is not None:
+            children.setdefault(c.parent_id, []).append(c.id)
+    out: set[int] = set()
+    stack = list(ids)
+    while stack:
+        cid = stack.pop()
+        if cid in out:
+            continue
+        out.add(cid)
+        stack.extend(children.get(cid, []))
+    return list(out)

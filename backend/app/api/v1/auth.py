@@ -13,6 +13,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 class RegisterIn(BaseModel):
+    timezone: str | None = Field(default=None, max_length=64)
     email: EmailStr
     password: str = Field(min_length=8, max_length=64)
     nickname: str | None = Field(default=None, max_length=20)
@@ -46,7 +47,7 @@ async def register(
     await _limit(redis, request, "register")
     _validate_password(body.password)
     svc = AuthService(session, settings)
-    data = await svc.register(body.email, body.password, body.nickname, request.headers.get("user-agent"))
+    data = await svc.register(body.email, body.password, body.nickname, request.headers.get("user-agent"), body.timezone)
     _set_refresh_cookie(response, data["refresh_token"], settings)
     return data
 
