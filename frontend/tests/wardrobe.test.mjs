@@ -1,5 +1,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
 const storage = new Map()
@@ -353,4 +355,12 @@ test('upload cloud consent resolves every onboarding and settings combination ac
     buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: false, rememberChoice: true }),
     { upload_cloud_mode: 'never' },
   )
+})
+
+test('starter guide copy omits dress-photo and cloud-AI settings asides', () => {
+  const src = readFileSync(resolve(process.cwd(), 'src/components/wardrobe/StarterGuide.tsx'), 'utf-8')
+  assert.equal(src.includes('每件单独拍一张，选照片时可多选。'), true)
+  assert.equal(src.includes('穿连衣裙的话'), false)
+  assert.equal(src.includes('describeCloudAiSummary(caps)'), true)
+  assert.equal(src.includes('随时可在「我的」关闭或改为每次询问'), false)
 })

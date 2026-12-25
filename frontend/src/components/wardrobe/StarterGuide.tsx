@@ -112,7 +112,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
       title: pending ? '给照片选个部位' : total ? '再添' + missing : '拍下今天穿的这一身',
       hint: pending ? '选好部位就能试搭，其他信息以后再填。' : total
         ? '上装配下装，或一件连体装，就可以开始试搭。'
-        : '每件单独拍一张，选照片时可多选。穿连衣裙的话，一张就够了。',
+        : '每件单独拍一张，选照片时可多选。',
       action: pending ? '去归类' : total ? '添加单品' : '拍照或选照片',
       run: pending ? () => navigate('/wardrobe') : onUpload,
     },
@@ -222,7 +222,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
             </button>
           </div>
           <p className="text-caption text-fg-secondary leading-relaxed">
-            {describeCloudAiSummary(caps)}随时可在「我的」关闭或改为每次询问。
+            {describeCloudAiSummary(caps)}
           </p>
           <button
             type="button"
