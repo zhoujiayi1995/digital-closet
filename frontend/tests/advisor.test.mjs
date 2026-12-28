@@ -1,5 +1,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
 const vite = await createServer({
@@ -56,6 +58,14 @@ test('sheet settles by position, with flings taking priority', () => {
   assert.equal(settleSheet(520, -900, m), 'full')
   assert.equal(settleSheet(780, 900, m), 'half')
   assert.equal(settleSheet(490, 900, m), 'closed')
+})
+
+test('history session delete runs immediately without a second confirmation', () => {
+  const src = readFileSync(resolve(process.cwd(), 'src/components/assistant/AssistantSessionsSheet.tsx'), 'utf-8')
+  assert.equal(src.includes('确认删'), false)
+  assert.equal(src.includes('删除将同时清理本会话参考图'), false)
+  assert.equal(src.includes('confirmDeleteId'), false)
+  assert.match(src, /aria-label="删除对话"[\s\S]*void deleteSession\(s\.id\)/)
 })
 
 test('links to the former advisor page keep their item, prompt, photo and session', () => {
