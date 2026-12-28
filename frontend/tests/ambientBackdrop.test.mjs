@@ -80,6 +80,13 @@ test('grid parallax fills the extended backdrop outside ambient-backdrop-stage',
   assert.ok(gridIdx < stageIdx, 'ambient-grid-parallax must appear before ambient-backdrop-stage')
 })
 
+test('switching between long and short tabs keeps the shell and parallax layers horizontally stable', () => {
+  const css = read('src/styles/globals.css')
+  assert.match(extractBlock(css, /html\s*\{/), /scrollbar-gutter:\s*stable;/)
+  assert.match(css, /\.ambient-neon-wash-wrap\s*\{[^}]*translate3d\(0,\s*var\(--bg-scroll-far-y\),\s*0\)/)
+  assert.match(css, /\.ambient-graffiti-near\s*\{[^}]*translate3d\(0,\s*var\(--bg-scroll-near-y\),\s*0\)/)
+})
+
 test('mobile root and shell wrappers match --bg-base while desktop retains --bg-outer', () => {
   const css = read('src/styles/globals.css')
   const rootBase = extractBlock(css, /html,\s*body,\s*#root\s*\{/)

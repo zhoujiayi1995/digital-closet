@@ -3,7 +3,7 @@ import { dictApi } from '../../api'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Layers, Shirt, Sparkles, Sun, UserRound, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { useEffect, useRef } from 'react'
+import { Suspense, useEffect, useRef } from 'react'
 import { useAdvisorSheet } from '../../hooks/useAdvisorSheet'
 import { usePrewarmDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useMe } from '../../hooks/useMe'
@@ -114,7 +114,10 @@ export default function AppShell() {
               </button>
             </div>
           )}
-          <Outlet />
+          {/* 懒加载页面时保持底栏可见，避免顾问按钮再次播放入场动画。 */}
+          <Suspense fallback={null}>
+            <Outlet />
+          </Suspense>
         </motion.main>
 
         <AiJobDock isCanvas={isCanvas} />

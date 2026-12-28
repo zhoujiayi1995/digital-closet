@@ -19,6 +19,7 @@ import {
   Monitor,
   Moon,
   Pencil,
+  ShieldCheck,
   Sun,
   Trash2,
   UserRound,
@@ -1290,9 +1291,9 @@ export default function MePage() {
           if (!next) setClearDataError('')
           setClearDataConfirmOpen(next)
         }}
-        eyebrow="CLEAR DATA"
-        title="确认清空所有衣橱数据？"
-        description="将永久删除你的全部单品、搭配与 AI 效果图、穿着记录、标签、穿搭笔记及衣橱顾问对话记录，且无法恢复。"
+        icon={<Trash2 size={20} strokeWidth={2.3} />}
+        title="清空所有衣橱数据？"
+        description="操作不可撤销，以下数据将被永久移除："
         error={clearDataError}
         confirmLabel="确认清空"
         busyLabel="正在清空..."
@@ -1301,9 +1302,30 @@ export default function MePage() {
         tone="danger"
         onConfirm={handleConfirmClearData}
       >
-        <div className="rounded-xl bg-sunken border border-line px-3 py-2.5 text-caption text-fg-secondary leading-relaxed">
-          账号登录状态、个人资料（昵称、肖像、身形、城市）与偏好设置将被保留。
+        <div className="border-t border-line pt-3.5 grid grid-cols-2 gap-x-4 gap-y-2.5 text-caption">
+          {[
+            { label: '衣橱单品', value: `${summary?.total_items ?? 0} 件` },
+            { label: '搭配方案', value: `${summary?.total_outfits ?? 0} 套` },
+            { label: '穿搭笔记', value: `${notesQ.data?.total ?? 0} 条` },
+            { label: '顾问对话', value: `${sessionsQ.data?.items?.length ?? 0} 段` },
+            { label: '穿着记录', value: '全部' },
+            { label: 'AI 图与标签', value: '全部' },
+          ].map((entry) => (
+            <div key={entry.label} className="flex items-center justify-between gap-2 min-w-0">
+              <span className="flex items-center gap-1.5 text-fg-secondary truncate">
+                <span className="w-1.5 h-1.5 rounded-full bg-danger shrink-0" aria-hidden="true" />
+                <span className="truncate">{entry.label}</span>
+              </span>
+              <span className="font-mono font-bold text-fg tabular shrink-0">{entry.value}</span>
+            </div>
+          ))}
         </div>
+
+        <div className="border-t border-line pt-3 flex items-start gap-2 text-caption text-fg-secondary leading-relaxed">
+          <ShieldCheck size={15} strokeWidth={2.2} className="text-success shrink-0 mt-[2px]" aria-hidden="true" />
+          <span>保留账号登录态、个人资料（昵称、肖像、城市）与偏好设置。</span>
+        </div>
+
         {uploading && (
           <div
             role="alert"
@@ -1318,15 +1340,38 @@ export default function MePage() {
       <ConfirmDialog
         open={logoutConfirmOpen}
         onOpenChange={setLogoutConfirmOpen}
-        eyebrow="SIGN OUT"
-        title="确认退出登录？"
-        description="退出后当前设备将清除本地会话，再次使用需要重新登录。"
+        icon={<LogOut size={19} strokeWidth={2.3} />}
+        title="退出当前账号？"
+        description="退出后仅清除本机登录状态，再次使用需重新输入账号密码。"
         confirmLabel="确认退出"
         busyLabel="正在退出..."
         busy={logoutBusy}
-        tone="danger"
+        tone="neutral"
         onConfirm={handleConfirmLogout}
-      />
+      >
+        <div className="border-t border-line pt-3.5 flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl border-2 border-line-hard bg-sunken overflow-hidden flex items-center justify-center shrink-0">
+            {hasPortrait ? (
+              <img
+                src={portraitUrls?.thumb || portraitUrls?.medium}
+                alt=""
+                className="w-full h-full object-cover object-top"
+              />
+            ) : (
+              <UserRound size={18} strokeWidth={2} className="text-fg-secondary" aria-hidden="true" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-body-sm font-bold text-fg truncate">{profile?.nickname || '造型师'}</div>
+            <div className="font-mono text-caption text-fg-tertiary truncate">{me?.email}</div>
+          </div>
+        </div>
+
+        <div className="border-t border-line pt-3 flex items-start gap-2 text-caption text-fg-secondary leading-relaxed">
+          <ShieldCheck size={15} strokeWidth={2.2} className="text-success shrink-0 mt-[2px]" aria-hidden="true" />
+          <span>云端衣橱与搭配数据仍会安全保留，随时可重新登录。</span>
+        </div>
+      </ConfirmDialog>
     </div>
   )
 }

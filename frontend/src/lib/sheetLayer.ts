@@ -137,7 +137,8 @@ const browserHost: SheetLayerHost<HTMLElement> = {
   setBodyOverflow: (value) => {
     document.body.style.overflow = value
   },
-  getScrollbarWidth: () => Math.max(0, window.innerWidth - document.documentElement.clientWidth),
+  // A stable gutter still occupies layout space when the root scrollbar disappears.
+  getScrollbarWidth: () => Math.max(0, window.innerWidth - document.body.clientWidth),
   getBodyPaddingRight: () => document.body.style.paddingRight,
   getComputedBodyPaddingRight: () => parseFloat(window.getComputedStyle(document.body).paddingRight) || 0,
   setBodyPaddingRight: (value) => {

@@ -176,6 +176,7 @@
   --semantic-success: #4ade80;
   --semantic-warning: #fbbf24;
   --semantic-danger: #ff4d4d;
+  --danger-solid-ink: #0b0c0f;
   --semantic-info: #38bdf8;
 
   --band-frigid: #60a5fa;
@@ -297,6 +298,7 @@
   --semantic-success: #15803d;
   --semantic-warning: #b45309;
   --semantic-danger: #e11d48;
+  --danger-solid-ink: #ffffff;
   --semantic-info: #0284c7;
 
   --band-frigid: #2563eb;

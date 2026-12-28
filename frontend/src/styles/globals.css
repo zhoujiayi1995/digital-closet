@@ -22,6 +22,7 @@
 
 @layer base {
   html {
+    scrollbar-gutter: stable;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
   }
@@ -168,7 +169,6 @@
     background-color: var(--bg-base);
     pointer-events: none;
     user-select: none;
-    --bg-scroll-x: 0px;
     --bg-scroll-grid: 0px;
     --bg-scroll-far-y: 0px;
     --bg-scroll-near-y: 0px;
@@ -270,7 +270,7 @@
   .ambient-neon-wash-wrap {
     position: absolute;
     inset: 0;
-    transform: translate3d(calc(var(--bg-scroll-x) * 0.5), var(--bg-scroll-far-y), 0);
+    transform: translate3d(0, var(--bg-scroll-far-y), 0);
   }
 
   .ambient-neon-wash {
@@ -388,7 +388,7 @@
   }
 
   .ambient-graffiti-near {
-    transform: translate3d(var(--bg-scroll-x), var(--bg-scroll-near-y), 0);
+    transform: translate3d(0, var(--bg-scroll-near-y), 0);
   }
 
   .graffiti-slot {
@@ -1160,6 +1160,156 @@
     pointer-events: none;
   }
 
+  .btn-danger-solid {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: var(--semantic-danger);
+    color: var(--danger-solid-ink);
+    border: 2px solid #0b0c0f;
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-hard-sm);
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: var(--text-body-sm-size);
+    font-weight: 800;
+    cursor: pointer;
+    transition:
+      transform 110ms var(--ease-standard),
+      box-shadow 110ms var(--ease-standard),
+      filter 140ms var(--ease-standard);
+  }
+
+  .btn-danger-solid:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+
+  .btn-danger-solid:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+
+  .btn-danger-solid:disabled {
+    opacity: 0.42;
+    pointer-events: none;
+  }
+
+  .btn-danger-solid[aria-busy='true']:disabled {
+    opacity: 0.85;
+  }
+
+  .btn-ink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: var(--fg-primary);
+    color: var(--fg-inverse);
+    border: 2px solid #0b0c0f;
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-hard-sm);
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: var(--text-body-sm-size);
+    font-weight: 800;
+    cursor: pointer;
+    transition:
+      transform 110ms var(--ease-standard),
+      box-shadow 110ms var(--ease-standard),
+      filter 140ms var(--ease-standard);
+  }
+
+  .btn-ink:hover:not(:disabled) {
+    filter: brightness(0.94);
+  }
+
+  [data-theme='light'] .btn-ink {
+    border-color: #111216;
+    box-shadow: 2px 2px 0 var(--print-cyan);
+  }
+
+  [data-theme='light'] .btn-ink:hover:not(:disabled) {
+    filter: brightness(1.16);
+  }
+
+  .btn-ink:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+
+  .btn-ink:disabled {
+    opacity: 0.42;
+    pointer-events: none;
+  }
+
+  .btn-ink[aria-busy='true']:disabled {
+    opacity: 0.85;
+  }
+
+  /* 二次确认弹窗表面：对齐街头贴纸卡与角落喷漆底光 */
+  .confirm-dialog-surface {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-elevated);
+    border: 2px solid var(--border-hard);
+    border-radius: var(--radius-xl);
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.56), var(--shadow-hard);
+  }
+
+  .confirm-dialog-surface[data-tone='danger'] {
+    background-image: radial-gradient(
+      240px 150px at 0% 0%,
+      color-mix(in srgb, var(--semantic-danger) 19%, transparent) 0%,
+      transparent 76%
+    );
+    border-color: color-mix(in srgb, var(--semantic-danger) 56%, var(--border-hard));
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.58), 4px 4px 0 var(--semantic-danger);
+  }
+
+  .confirm-dialog-surface[data-tone='neutral'] {
+    background-image: radial-gradient(
+      240px 150px at 0% 0%,
+      var(--plate-spray-cyan) 0%,
+      transparent 76%
+    );
+    border-color: color-mix(in srgb, var(--neon-cyan) 44%, var(--border-hard));
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.58), 4px 4px 0 var(--neon-cyan);
+  }
+
+  [data-theme='light'] .confirm-dialog-surface[data-tone='danger'] {
+    border-color: var(--border-hard);
+    box-shadow: 0 18px 40px rgba(17, 18, 22, 0.16), 4px 4px 0 var(--semantic-danger);
+  }
+
+  [data-theme='light'] .confirm-dialog-surface[data-tone='neutral'] {
+    border-color: var(--border-hard);
+    box-shadow: 0 18px 40px rgba(17, 18, 22, 0.16), 4px 4px 0 var(--print-cyan);
+  }
+
+  .confirm-dialog-stamp {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: 2px solid #0b0c0f;
+    box-shadow: var(--shadow-hard-sm);
+    flex-shrink: 0;
+  }
+
+  .confirm-dialog-stamp[data-tone='danger'] {
+    background: var(--semantic-danger);
+    color: var(--danger-solid-ink);
+  }
+
+  .confirm-dialog-stamp[data-tone='neutral'] {
+    background: var(--bg-sunken);
+    color: var(--fg-primary);
+    border-color: var(--border-hard);
+  }
+
   .btn-text {
     display: inline-flex;
     align-items: center;
@@ -1209,6 +1359,11 @@
 
   .btn-icon:active:not(:disabled) {
     transform: scale(0.94);
+  }
+
+  .btn-icon:disabled {
+    opacity: 0.4;
+    pointer-events: none;
   }
 
   /* 个人肖像裁切缩放滑块 */

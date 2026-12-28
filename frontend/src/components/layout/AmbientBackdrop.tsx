@@ -125,7 +125,6 @@ export function AmbientBackdrop({ variant }: { variant: BackdropVariant }) {
     if (!el) return
 
     const resetParallax = () => {
-      el.style.setProperty('--bg-scroll-x', '0px')
       el.style.setProperty('--bg-scroll-grid', '0px')
       el.style.setProperty('--bg-scroll-far-y', '0px')
       el.style.setProperty('--bg-scroll-near-y', '0px')
@@ -146,11 +145,9 @@ export function AmbientBackdrop({ variant }: { variant: BackdropVariant }) {
       const gridY = -((y * 0.08) % 24)
       const farY = (Math.cos(y * 0.0022) - 1) * 14
       const nearY = (Math.cos(y * 0.0032) - 1) * 26
-      const swayX = Math.sin(y * 0.0026) * 10
       el.style.setProperty('--bg-scroll-grid', `${gridY.toFixed(1)}px`)
       el.style.setProperty('--bg-scroll-far-y', `${farY.toFixed(1)}px`)
       el.style.setProperty('--bg-scroll-near-y', `${nearY.toFixed(1)}px`)
-      el.style.setProperty('--bg-scroll-x', `${swayX.toFixed(1)}px`)
     }
 
     const onScroll = () => {
