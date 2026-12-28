@@ -6,8 +6,6 @@ from markdown_it import MarkdownIt
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
-ITEM_UUID_MARKER_RE = re.compile(r"\[\[item:[0-9a-fA-F-]{36}\]\]")
-ANY_BRACKET_ALIAS_RE = re.compile(r"\[\[\s*([a-zA-Z]\d{1,5})\s*\]\]")
 _HEADING_NO_SPACE_RE = re.compile(r"(?m)^(\s*#{2,6})([^#\s])")
 _HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -70,13 +68,6 @@ def _build_parser() -> MarkdownIt:
 _MD_PARSER = _build_parser()
 
 
-def strip_item_markers(text: str) -> str:
-    """Remove internal item link markers while keeping Markdown intact (e.g. for LLM history)."""
-    cleaned = ITEM_UUID_MARKER_RE.sub("", text or "")
-    cleaned = ANY_BRACKET_ALIAS_RE.sub("", cleaned)
-    return cleaned.strip()
-
-
 def _collect_plain_text(tokens: list[Token], out: list[str]) -> None:
     for tok in tokens:
         ttype = tok.type
@@ -91,14 +82,7 @@ def _collect_plain_text(tokens: list[Token], out: list[str]) -> None:
         elif ttype == "image":
             if tok.children:
                 _collect_plain_text(tok.children, out)
-        elif ttype == "fence":
-            info = (tok.info or "").strip().lower()
-            if info.startswith("closet-actions"):
-                continue
-            if tok.content:
-                out.append(tok.content)
-                out.append(" ")
-        elif ttype == "code_block":
+        elif ttype in ("fence", "code_block"):
             if tok.content:
                 out.append(tok.content)
                 out.append(" ")
@@ -115,7 +99,7 @@ def _collect_plain_text(tokens: list[Token], out: list[str]) -> None:
 
 def markdown_to_plain_text(text: str) -> str:
     """Parse Markdown via CommonMark/GFM tokens and return clean single-line plain text."""
-    cleaned = strip_item_markers(text)
+    cleaned = (text or "").strip()
     if not cleaned:
         return ""
     cleaned = _HEADING_NO_SPACE_RE.sub(r"\1 \2", cleaned)

@@ -19,7 +19,7 @@ const {
   sheetMetrics,
 } = await vite.ssrLoadModule('/src/lib/sheetSnap.ts')
 const { advisorIntentFromParams } = await vite.ssrLoadModule('/src/lib/advisorIntent.ts')
-const { parseAssistantMarkdown } = await vite.ssrLoadModule('/src/lib/assistantMarkdown.ts')
+const { bodyToBlocks } = await vite.ssrLoadModule('/src/lib/assistantBody.ts')
 
 after(async () => {
   await vite.close()
@@ -85,100 +85,59 @@ test('links to the former advisor page keep their item, prompt, photo and sessio
   assert.deepEqual(advisorIntentFromParams(new URLSearchParams()), {})
 })
 
-test('parseAssistantMarkdown renders GFM, CJK emphasis, safe links, and deduplicated item chips', () => {
-  const jacket = { id: '11111111-1111-1111-1111-111111111111', name: '黑色皮夹克' }
-  const scarf = { id: '22222222-2222-2222-2222-222222222222', name: '蓝色羊毛围巾' }
-  const lookup = {
-    byId: new Map([
-      [jacket.id, jacket],
-      [scarf.id, scarf],
-    ]),
-    byAlias: { i01: jacket, i02: scarf },
-  }
-
-  const md = [
-    '###一、今晚建议',
-    '',
-    '**先看今晚实际情况：**北京今天阴，推荐**「黑色皮夹克」**[[i01]]配`蓝色羊毛围巾`[[item:22222222-2222-2222-2222-222222222222]]，忽略不存在的[[i99]]。',
-    '',
-    '> 避免~~「旧款」~~与*太薄*内搭，查看[天气](https://weather.example)、[站内](/items/1)或[坏链接](javascript:alert(1))。',
-    '',
-    '| 部位 | 单品 |',
-    '| --- | ---: |',
-    '| 外套 | 黑色皮夹克[[i01]] |',
-  ].join('\n')
-
-  const blocks = parseAssistantMarkdown(md, lookup)
-  assert.deepEqual(
-    blocks.map((b) => b.type),
-    ['heading', 'paragraph', 'blockquote', 'table'],
-  )
-
-  // Heading normalized without space
-  assert.equal(blocks[0].level, 3)
-  assert.deepEqual(blocks[0].children, [{ type: 'text', text: '一、今晚建议' }])
-
-  // CJK bold with inner colon + deduplicated **「黑色皮夹克」**[[i01]] and `蓝色羊毛围巾`[[item:...]] + unknown [[i99]] stripped
-  assert.deepEqual(blocks[1].children, [
-    { type: 'strong', children: [{ type: 'text', text: '先看今晚实际情况：' }] },
-    { type: 'text', text: '北京今天阴，推荐' },
-    { type: 'item_chip', item: jacket },
-    { type: 'text', text: '配' },
-    { type: 'item_chip', item: scarf },
-    { type: 'text', text: '，忽略不存在的。' },
-  ])
-
-  // Blockquote with CJK strikethrough, italic, safe link, and sanitized unsafe link
-  const quotePara = blocks[2].children[0]
-  assert.equal(quotePara.type, 'paragraph')
-  assert.deepEqual(quotePara.children, [
-    { type: 'text', text: '避免' },
-    { type: 'del', children: [{ type: 'text', text: '「旧款」' }] },
-    { type: 'text', text: '与' },
-    { type: 'em', children: [{ type: 'text', text: '太薄' }] },
-    { type: 'text', text: '内搭，查看' },
-    { type: 'link', href: 'https://weather.example', children: [{ type: 'text', text: '天气' }] },
-    { type: 'text', text: '、站内或[坏链接](javascript:alert(1))。' },
-  ])
-
-  // Table with alignment and inline item chip
-  assert.equal(blocks[3].head[0][1].align, 'right')
-  assert.deepEqual(blocks[3].body[0][1].children, [{ type: 'item_chip', item: jacket }])
-})
-
-test('parseAssistantMarkdown turns backtick-wrapped item markers into chips', () => {
+test('bodyToBlocks renders structured spans as item chips without exposing ids', () => {
   const oldShirt = { id: '01a2ad5d-7e45-7967-901c-7dce9adc57d5', name: '浅灰雪纺衬衫' }
   const newShirt = { id: '01a2ad5d-7d91-7202-8d38-4ca17f496134', name: '浅灰雪纺衬衫' }
-  const lookup = {
-    byId: new Map([
-      [oldShirt.id, oldShirt],
-      [newShirt.id, newShirt],
-    ]),
-    byAlias: { i01: oldShirt, i04: newShirt },
-  }
+  const blocks = bodyToBlocks(
+    {
+      blocks: [
+        {
+          type: 'paragraph',
+          spans: [
+            { type: 'text', text: '你衣柜里有两件同名衬衫：' },
+            { type: 'item', item_id: oldShirt.id },
+            { type: 'text', text: '和' },
+            { type: 'item', item_id: newShirt.id },
+            { type: 'text', text: '。' },
+          ],
+        },
+        {
+          type: 'ordered_list',
+          items: [
+            {
+              spans: [
+                { type: 'text', text: '通勤用', marks: ['strong'] },
+                { type: 'item', item_id: newShirt.id },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    [oldShirt, newShirt],
+  )
 
-  const md =
-    '两件同名——`浅灰雪纺衬衫[[item:01a2ad5d-7e45-7967-901c-7dce9adc57d5]]`和新录入的 `浅灰雪纺衬衫[[i04]]`。默认用 `i04`，`i01` 可以轮换。普通代码 `雪纺` 保持原样。'
-  const blocks = parseAssistantMarkdown(md, lookup)
-
-  assert.equal(blocks.length, 1)
   assert.equal(blocks[0].type, 'paragraph')
   assert.deepEqual(blocks[0].children, [
-    { type: 'text', text: '两件同名——' },
+    { type: 'text', text: '你衣柜里有两件同名衬衫：' },
     { type: 'item_chip', item: oldShirt },
-    { type: 'text', text: '和新录入的 ' },
+    { type: 'text', text: '和' },
     { type: 'item_chip', item: newShirt },
-    { type: 'text', text: '。默认用 ' },
-    { type: 'item_chip', item: newShirt },
-    { type: 'text', text: '，' },
-    { type: 'item_chip', item: oldShirt },
-    { type: 'text', text: ' 可以轮换。普通代码 ' },
-    { type: 'code_inline', text: '雪纺' },
-    { type: 'text', text: ' 保持原样。' },
+    { type: 'text', text: '。' },
   ])
-  const visible = blocks[0].children
-    .flatMap((node) => (node.type === 'text' || node.type === 'code_inline' ? [node.text] : []))
-    .join('')
-  assert.equal(visible.includes('01a2ad5d-7e45-7967-901c-7dce9adc57d5'), false)
-  assert.equal(visible.includes('[[item:'), false)
+  assert.equal(blocks[1].type, 'ordered_list')
+  assert.deepEqual(blocks[1].items[0][0].children, [
+    { type: 'strong', children: [{ type: 'text', text: '通勤用' }] },
+    { type: 'item_chip', item: newShirt },
+  ])
+  const visible = JSON.stringify(blocks)
+  assert.equal(visible.includes(oldShirt.id), true)
+  assert.equal(
+    blocks[0].children
+      .flatMap((node) => (node.type === 'text' ? [node.text] : []))
+      .join('')
+      .includes(oldShirt.id),
+    false,
+  )
 })
+
