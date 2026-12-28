@@ -22,6 +22,7 @@ from app.services.assistant_service import (
     ClosetActionsStreamSplitter,
     _derive_session_title,
     _parse_tool_args,
+    sanitize_advisor_visible,
 )
 from app.services.styling_service import StylingService
 from app.services.wardrobe_note_service import WardrobeNoteService
@@ -340,8 +341,14 @@ class _ToolThenAnswerProvider(StylingProvider):
         use_vision: bool = False,
         temperature: float = 0.6,
         timeout_seconds: float | None = None,
+        thinking: bool = False,
     ) -> AsyncIterator[dict]:
-        self.calls.append({"messages": list(messages), "has_tools": bool(tools), "use_vision": use_vision})
+        self.calls.append({
+            "messages": list(messages),
+            "has_tools": bool(tools),
+            "use_vision": use_vision,
+            "thinking": thinking,
+        })
         if self.reject_tools and tools:
             raise ToolsUnsupportedError("tools not supported")
         if tools and len(self.calls) == 1:
@@ -742,4 +749,188 @@ async def test_prefetch_fallback_includes_idle_lists_for_unworn_queries(monkeypa
     assert "尚未记录穿着的单品" in text
     assert "长期未穿单品" in text
     assert any(t["name"] == "get_wardrobe_stats" for t in traces)
+
+
+LEAKED_ADVISOR_REPLY = """搭配二｜约会·短途外出、室内为主（不用厚重羽绒）
+米色厚毛衣 + 藏青直筒牛仔裤 → 换成 version:
+粉色束脚裤
+Wait — need consistent. Let me write outfit 2:
+米色厚毛衣 + 粉色束脚裤 + 黑色机车夹克
+Colors: 米 + 粉 + 黑. Good, 3 colors. 柔和.
+Note: 机车夹克 中等厚度 皮革, 防风, with thick sweater + scarf. Add caveat: 若在户外停留超 20 分钟建议换回羽绒服.
+Write it out.
+Also mention 不建议 today: 藏青粗跟高跟鞋
+Then closet-actions with both outfits.北京今天（12/28，周一）大部晴朗，气温零下。今天的关键是厚实内搭，进室内再脱掉外套。
+搭配一｜通勤保暖
+短款羽绒服配高腰直筒牛仔裤，比例更利落。
+"""
+
+
+def test_sanitize_advisor_visible_drops_mixed_scratchpad_and_keeps_chinese_answer():
+    cleaned = sanitize_advisor_visible(LEAKED_ADVISOR_REPLY)
+    assert cleaned.startswith("北京今天")
+    assert "搭配一｜通勤保暖" in cleaned
+    assert "Wait" not in cleaned
+    assert "Let me" not in cleaned
+    assert "Write it out" not in cleaned
+    assert "closet-actions" not in cleaned
+    assert "换成 version" not in cleaned
+
+
+def test_sanitize_advisor_visible_keeps_normal_chinese_with_brand_and_tshirt():
+    text = "今天适合穿白色T恤[[i01]]，外面加一件 Uniqlo 外套[[i02]]，风大时再戴围巾。"
+    assert sanitize_advisor_visible(text) == text
+
+
+def test_sanitize_advisor_visible_keeps_chinese_around_a_mid_reply_scratch_line():
+    text = "北京今天风大，建议穿羽绒服[[i01]]。\nWait — the scarf is optional.\n围巾可以备着，进室内再摘下来。"
+    cleaned = sanitize_advisor_visible(text)
+    assert "北京今天风大" in cleaned
+    assert "围巾可以备着" in cleaned
+    assert "Wait" not in cleaned
+
+
+class _ScratchThenAnswerProvider(StylingProvider):
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def chat_stream(
+        self,
+        messages: list[dict],
+        *,
+        tools: list[dict] | None = None,
+        use_vision: bool = False,
+        temperature: float = 0.6,
+        timeout_seconds: float | None = None,
+        thinking: bool = False,
+    ) -> AsyncIterator[dict]:
+        self.calls.append({
+            "messages": [dict(m) for m in messages],
+            "has_tools": bool(tools),
+            "thinking": thinking,
+        })
+        if tools and len(self.calls) == 1:
+            yield {"type": "reasoning", "text": "Need Beijing weather before answering."}
+            yield {"type": "delta", "text": "Let me check the weather first."}
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": "call_weather",
+                        "type": "function",
+                        "function": {"name": "get_weather", "arguments": '{"city":"北京","days":1}'},
+                    }
+                ],
+            }
+            yield {"type": "usage", "model_name": "fake-model", "prompt_tokens": 20, "completion_tokens": 8}
+            return
+        reply = LEAKED_ADVISOR_REPLY + (
+            '\n```closet-actions\n{"outfits":[{"title":"通勤保暖","item_ids":["i01","i02"],'
+            '"occasions":["commute"],"reason":"厚实保暖"}],"note_proposals":[]}\n```'
+        )
+        for i in range(0, len(reply), 11):
+            yield {"type": "delta", "text": reply[i : i + 11]}
+        yield {"type": "usage", "model_name": "fake-model", "prompt_tokens": 40, "completion_tokens": 30}
+
+
+@pytest.mark.asyncio
+async def test_stream_reply_hides_tool_round_scratch_and_persists_chinese_answer(monkeypatch):
+    top = _item("米色厚毛衣", "shirt_casual", color="beige")
+    bottom = _item("黑色直筒裤", "trousers_suit", color="black")
+    fake_db = _FakeSession()
+    provider = _ScratchThenAnswerProvider()
+    svc = AssistantService(
+        session=fake_db,  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=provider,
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=uuid4(),
+    )
+
+    async def _fake_catalog():
+        return [top, bottom]
+
+    async def _fake_history(sid, *, exclude_id):
+        return []
+
+    async def _fake_display(ids):
+        return {it.id: it for it in (top, bottom) if it.id in ids}
+
+    async def _fake_tool(name, args, profile, registry):
+        return {"城市": "北京", "日期": [{"天气": "晴", "最低温": -4}]}
+
+    async def _fake_notes(self, limit=None):
+        return []
+
+    monkeypatch.setattr(svc, "_load_catalog_items", _fake_catalog)
+    monkeypatch.setattr(svc, "_load_recent_history", _fake_history)
+    monkeypatch.setattr(svc, "_load_display_items", _fake_display)
+    monkeypatch.setattr(svc, "_execute_tool", _fake_tool)
+    monkeypatch.setattr(WardrobeNoteService, "notes_for_prompt", _fake_notes)
+
+    chat_session = SimpleNamespace(id=uuid4(), title="新对话", message_count=0, last_message_at=None)
+    raw_events = [
+        chunk
+        async for chunk in svc.stream_reply(
+            {"session": chat_session, "content": "结合北京今天的天气怎么穿", "focused_ids": [], "attachment_asset": None}
+        )
+    ]
+    parsed = _parse_sse(raw_events)
+    deltas = "".join(d.get("text") or "" for e, d in parsed if e == "delta")
+    cards_ev = next(d for e, d in parsed if e == "cards")
+
+    assert provider.calls[0]["thinking"] is True
+    assert "请用中文直接回答。" in provider.calls[0]["messages"][-1]["content"]
+    assert "Wait、Let me" not in ASSISTANT_SYSTEM_PROMPT
+    followup = provider.calls[1]["messages"]
+    assistant_tool_turn = next(m for m in followup if m.get("role") == "assistant" and m.get("tool_calls"))
+    assert assistant_tool_turn.get("reasoning_content") == "Need Beijing weather before answering."
+    assert "Let me check the weather" not in deltas
+    assert "Wait" not in deltas
+    assert "Write it out" not in deltas
+    assert deltas.startswith("北京今天")
+    assert cards_ev["clean_content"].startswith("北京今天")
+    assert "closet-actions" not in cards_ev["clean_content"]
+    saved = [m for m in fake_db.added if getattr(m, "role", None) == "assistant"]
+    assert saved and saved[-1].content.startswith("北京今天")
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_keeps_reasoning_out_of_visible_deltas(monkeypatch):
+    import httpx
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content.decode())
+        body = (
+            'data: {"choices":[{"delta":{"reasoning_content":"Think in English first."}}]}\n'
+            'data: {"choices":[{"delta":{"content":"北京今天适合穿厚毛衣。"}}]}\n'
+            "data: [DONE]\n"
+        )
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(handler), **kw),
+    )
+    provider = OpenAICompatibleProvider(_make_settings())
+    events = [
+        evt
+        async for evt in provider.chat_stream(
+            [{"role": "user", "content": "今天穿什么"}],
+            thinking=True,
+        )
+    ]
+    assert captured["payload"]["thinking"] == {"type": "enabled"}
+    assert captured["payload"]["reasoning_effort"] == "low"
+    assert [e["type"] for e in events if e["type"] in {"delta", "reasoning"}] == ["reasoning", "delta"]
+    assert events[0]["text"] == "Think in English first."
+    assert events[1]["text"] == "北京今天适合穿厚毛衣。"
 

@@ -317,6 +317,7 @@ class OpenAICompatibleProvider(StylingProvider):
         use_vision: bool = False,
         temperature: float = 0.6,
         timeout_seconds: float | None = None,
+        thinking: bool = False,
     ) -> AsyncIterator[dict]:
         base_url = self.settings.effective_vision_base_url if use_vision else self.settings.STYLING_BASE_URL
         api_key = self.settings.effective_vision_api_key if use_vision else self.settings.STYLING_API_KEY
@@ -342,9 +343,20 @@ class OpenAICompatibleProvider(StylingProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if thinking:
+            payload["thinking"] = {"type": "enabled"}
+            payload["reasoning_effort"] = "low"
 
         async with httpx.AsyncClient(timeout=timeout) as client:
-            async for evt in self._stream_once(client, url, headers, payload, model_name, allow_retry_stream_opts=True):
+            async for evt in self._stream_once(
+                client,
+                url,
+                headers,
+                payload,
+                model_name,
+                allow_retry_stream_opts=True,
+                allow_retry_thinking=thinking,
+            ):
                 yield evt
 
     async def _stream_once(
@@ -356,6 +368,7 @@ class OpenAICompatibleProvider(StylingProvider):
         model_name: str,
         *,
         allow_retry_stream_opts: bool,
+        allow_retry_thinking: bool = False,
     ) -> AsyncIterator[dict]:
         tool_acc: dict[int, dict] = {}
         usage: dict = {}
@@ -367,7 +380,30 @@ class OpenAICompatibleProvider(StylingProvider):
                 if allow_retry_stream_opts and "stream_options" in payload and "stream_options" in body_lower:
                     retry_payload = {k: v for k, v in payload.items() if k != "stream_options"}
                     async for evt in self._stream_once(
-                        client, url, headers, retry_payload, model_name, allow_retry_stream_opts=False
+                        client,
+                        url,
+                        headers,
+                        retry_payload,
+                        model_name,
+                        allow_retry_stream_opts=False,
+                        allow_retry_thinking=allow_retry_thinking,
+                    ):
+                        yield evt
+                    return
+                if allow_retry_thinking and payload.get("thinking") and any(
+                    tok in body_lower for tok in ("thinking", "reasoning_effort", "reasoning")
+                ):
+                    retry_payload = {
+                        k: v for k, v in payload.items() if k not in {"thinking", "reasoning_effort"}
+                    }
+                    async for evt in self._stream_once(
+                        client,
+                        url,
+                        headers,
+                        retry_payload,
+                        model_name,
+                        allow_retry_stream_opts=allow_retry_stream_opts,
+                        allow_retry_thinking=False,
                     ):
                         yield evt
                     return
@@ -398,6 +434,9 @@ class OpenAICompatibleProvider(StylingProvider):
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
+                reasoning = delta.get("reasoning_content")
+                if isinstance(reasoning, str) and reasoning:
+                    yield {"type": "reasoning", "text": reasoning}
                 content = delta.get("content")
                 if isinstance(content, str) and content:
                     yield {"type": "delta", "text": content}
