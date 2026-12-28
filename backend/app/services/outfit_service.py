@@ -4,13 +4,14 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import Settings
 from app.core.errors import NotFound, ValidationFailed
 from app.core.ids import uuid7
+from app.core.local_time import resolve_local_now
 from app.core.pagination import decode_cursor, encode_cursor
 from app.core.security import sign_image_url
 from app.domain.categories import CATEGORY_BY_ID
@@ -25,16 +26,20 @@ from app.domain.enums import (
 from app.domain.outfit_rules import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
+    DEFAULT_OUTFIT_NAME_PREFIX,
     MAX_LAYERS,
     compose_outfit_layout,
+    next_default_outfit_name,
     select_backdrop_for_outfit,
 )
 from app.domain.render_scenes import format_render_scene_label
 from app.models.item import Item
+from app.models.job import Job
 from app.models.outfit import Outfit, OutfitLayer, OutfitRender
+from app.models.user import UserProfile
 from app.services.job_service import JobService
 from app.services.outfit_render_service import OutfitRenderService
-from app.services.serializers import image_urls, iso, serialize_item, serialize_outfit_list
+from app.services.serializers import image_urls, iso, resolve_outfit_cover_urls, serialize_item, serialize_outfit_list
 
 logger = structlog.get_logger(__name__)
 
@@ -54,7 +59,26 @@ class OutfitService:
         self.user_id = user_id
         self.redis = redis
 
-    async def create(self, body: dict) -> dict:
+    async def next_default_name(self) -> str:
+        tz_name = (
+            await self.session.execute(
+                select(UserProfile.timezone).where(UserProfile.user_id == self.user_id)
+            )
+        ).scalar_one_or_none()
+        local_now = resolve_local_now(tz_name, self.settings.ASSISTANT_DAILY_DEFAULT_TIMEZONE)
+        mm_dd = local_now.strftime("%m-%d")
+        existing = (
+            await self.session.execute(
+                select(Outfit.name).where(
+                    Outfit.user_id == self.user_id,
+                    Outfit.deleted_at.is_(None),
+                    Outfit.name.like(f"{DEFAULT_OUTFIT_NAME_PREFIX}% {mm_dd}"),
+                )
+            )
+        ).scalars().all()
+        return next_default_outfit_name(existing, mm_dd)
+
+    async def stage_create(self, body: dict) -> tuple[Outfit, Job]:
         layers = body.get("layers") or []
         if not layers:
             raise ValidationFailed("画布为空，无法保存")
@@ -78,7 +102,8 @@ class OutfitService:
             if auto_layout:
                 layers = compose_outfit_layout(meta_items)
 
-        name = body.get("name") or f"未命名搭配 {datetime.now().strftime('%m-%d')}"
+        raw_name = (body.get("name") or "").strip()
+        name = raw_name or await self.next_default_name()
         outfit = Outfit(
             id=uuid7(),
             user_id=self.user_id,
@@ -93,13 +118,17 @@ class OutfitService:
         self.session.add(outfit)
         await self.session.flush()
         self._replace_layers(outfit, layers)
-        job = await self.jobs.enqueue(
+        job = await self.jobs.stage(
             user_id=self.user_id,
             job_type=JobType.OUTFIT_COVER_RENDER,
             target_type="outfit",
             target_id=outfit.id,
         )
-        await self.session.commit()
+        return outfit, job
+
+    async def create(self, body: dict) -> dict:
+        outfit, job = await self.stage_create(body)
+        await self.jobs.commit_and_publish([job])
 
         # Materialize the saved result before the optional render transaction.
         # A rollback in that transaction expires even committed ORM objects.
@@ -197,8 +226,28 @@ class OutfitService:
         rows = list((await self.session.execute(stmt.limit(limit + 1))).scalars().unique().all())
         has_more = len(rows) > limit
         items = rows[:limit]
+        active_counts: dict[UUID, int] = {}
+        if items:
+            page_ids = [o.id for o in items]
+            count_q = (
+                select(OutfitLayer.outfit_id, func.count())
+                .join(Item, Item.id == OutfitLayer.item_id)
+                .where(OutfitLayer.outfit_id.in_(page_ids), Item.deleted_at.is_(None))
+                .group_by(OutfitLayer.outfit_id)
+            )
+            active_counts = {
+                oid: int(cnt) for oid, cnt in (await self.session.execute(count_q)).all()
+            }
         return {
-            "items": [serialize_outfit_list(self.settings, o, self.user_id) for o in items],
+            "items": [
+                serialize_outfit_list(
+                    self.settings,
+                    o,
+                    self.user_id,
+                    item_count=active_counts.get(o.id, 0),
+                )
+                for o in items
+            ],
             "next_cursor": encode_cursor({"o": offset + len(items)}) if has_more and items else None,
             "has_more": has_more,
             "total": count,
@@ -269,6 +318,7 @@ class OutfitService:
             "source": outfit.source,
             "cover_status": outfit.cover_status,
             "cover_url": sign_image_url(self.settings, ai_asset.id, "600", self.user_id) if ai_asset else collage_url,
+            "cover_urls": resolve_outfit_cover_urls(self.settings, outfit, self.user_id, size="600"),
             "collage_cover_url": collage_url,
             "cover_is_ai": ai_asset is not None,
             "featured_render_id": str(outfit.featured_render_id) if outfit.featured_render_id else None,
@@ -303,7 +353,8 @@ class OutfitService:
         if not layers:
             raise ValidationFailed("画布为空，无法保存")
         await self._assert_items([UUID(l["item_id"]) for l in layers])
-        outfit.name = (body.get("name") or outfit.name)[:50]
+        raw_name = (body.get("name") or "").strip()
+        outfit.name = (raw_name or outfit.name)[:50]
         outfit.occasions = body.get("occasions") or []
         outfit.seasons = body.get("seasons") or []
         outfit.rating = body.get("rating")

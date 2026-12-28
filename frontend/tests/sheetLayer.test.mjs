@@ -208,3 +208,54 @@ test('out-of-order release (e.g. back navigation closing parent before child) st
   // Opener inside closed inert advisor should not regain focus
   assert.notEqual(env.getActiveElement(), innerBtn)
 })
+
+test('scroll lock compensates disappearing classic scrollbar width once across stacked sheets and restores on close', () => {
+  const root = { inert: false }
+  let bodyOverflow = ''
+  let bodyPaddingRight = ''
+  let compVar = 0
+  let activeElement = null
+
+  const host = {
+    getRoot: () => root,
+    getBodyOverflow: () => bodyOverflow,
+    setBodyOverflow: (value) => {
+      bodyOverflow = value
+    },
+    // Classic 15px scrollbar disappears when body overflow becomes hidden
+    getScrollbarWidth: () => (bodyOverflow === 'hidden' ? 0 : 15),
+    getBodyPaddingRight: () => bodyPaddingRight,
+    getComputedBodyPaddingRight: () => parseFloat(bodyPaddingRight) || 0,
+    setBodyPaddingRight: (value) => {
+      bodyPaddingRight = value
+    },
+    setScrollbarCompVar: (px) => {
+      compVar = px
+    },
+    getActiveElement: () => activeElement,
+    addEscapeListener: () => () => {},
+  }
+
+  const manager = createSheetLayerManager(host)
+  const sheet1 = { inert: true, focus() {}, contains: () => false }
+  const sheet2 = { inert: true, focus() {}, contains: () => false }
+
+  const release1 = manager.acquire(sheet1)
+  assert.equal(bodyOverflow, 'hidden')
+  assert.equal(bodyPaddingRight, '15px')
+  assert.equal(compVar, 15)
+
+  // Second stacked sheet must not double-compensate
+  const release2 = manager.acquire(sheet2)
+  assert.equal(bodyPaddingRight, '15px')
+  assert.equal(compVar, 15)
+
+  release2()
+  assert.equal(bodyPaddingRight, '15px')
+  assert.equal(compVar, 15)
+
+  release1()
+  assert.equal(bodyOverflow, '')
+  assert.equal(bodyPaddingRight, '')
+  assert.equal(compVar, 0)
+})

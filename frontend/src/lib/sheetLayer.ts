@@ -21,6 +21,11 @@ export interface SheetLayerHost<TActive extends SheetActiveElement = SheetActive
   getRoot: () => { inert: boolean } | null
   getBodyOverflow: () => string
   setBodyOverflow: (value: string) => void
+  getScrollbarWidth?: () => number
+  getBodyPaddingRight?: () => string
+  getComputedBodyPaddingRight?: () => number
+  setBodyPaddingRight?: (value: string) => void
+  setScrollbarCompVar?: (px: number) => void
   getActiveElement: () => TActive | null
   addEscapeListener: (listener: (event: EscapeKeyEvent) => void) => () => void
 }
@@ -40,6 +45,7 @@ export function createSheetLayerManager<TActive extends SheetActiveElement = She
 ) {
   const stack: LayerEntry<TActive>[] = []
   let savedOverflow: string | null = null
+  let savedPaddingRight: string | null = null
   let removeEscapeListener: (() => void) | null = null
 
   const handleKeyDown = (event: EscapeKeyEvent) => {
@@ -55,8 +61,20 @@ export function createSheetLayerManager<TActive extends SheetActiveElement = She
     const entry: LayerEntry<TActive> = { element, opener, onEscape: options?.onEscape }
 
     if (stack.length === 0) {
+      const beforeScrollbar = host.getScrollbarWidth?.() ?? 0
       savedOverflow = host.getBodyOverflow()
       host.setBodyOverflow('hidden')
+      const afterScrollbar = host.getScrollbarWidth?.() ?? 0
+      const comp = Math.max(0, beforeScrollbar - afterScrollbar)
+      if (comp > 0) {
+        savedPaddingRight = host.getBodyPaddingRight?.() ?? ''
+        const basePad = host.getComputedBodyPaddingRight?.() ?? 0
+        host.setBodyPaddingRight?.(`${basePad + comp}px`)
+        host.setScrollbarCompVar?.(comp)
+      } else {
+        savedPaddingRight = null
+        host.setScrollbarCompVar?.(0)
+      }
       const root = host.getRoot()
       if (root) root.inert = true
       removeEscapeListener = host.addEscapeListener(handleKeyDown)
@@ -83,6 +101,11 @@ export function createSheetLayerManager<TActive extends SheetActiveElement = She
       if (stack.length === 0) {
         host.setBodyOverflow(savedOverflow ?? '')
         savedOverflow = null
+        if (savedPaddingRight !== null) {
+          host.setBodyPaddingRight?.(savedPaddingRight)
+          savedPaddingRight = null
+        }
+        host.setScrollbarCompVar?.(0)
         const root = host.getRoot()
         if (root) root.inert = false
         removeEscapeListener?.()
@@ -113,6 +136,19 @@ const browserHost: SheetLayerHost<HTMLElement> = {
   getBodyOverflow: () => document.body.style.overflow,
   setBodyOverflow: (value) => {
     document.body.style.overflow = value
+  },
+  getScrollbarWidth: () => Math.max(0, window.innerWidth - document.documentElement.clientWidth),
+  getBodyPaddingRight: () => document.body.style.paddingRight,
+  getComputedBodyPaddingRight: () => parseFloat(window.getComputedStyle(document.body).paddingRight) || 0,
+  setBodyPaddingRight: (value) => {
+    document.body.style.paddingRight = value
+  },
+  setScrollbarCompVar: (px) => {
+    if (px > 0) {
+      document.documentElement.style.setProperty('--sheet-scrollbar-comp', `${px}px`)
+    } else {
+      document.documentElement.style.removeProperty('--sheet-scrollbar-comp')
+    }
   },
   getActiveElement: () => (document.activeElement instanceof HTMLElement ? document.activeElement : null),
   addEscapeListener: (listener) => {

@@ -22,7 +22,7 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     init_engine(settings)
     app.state.redis = Redis.from_url(settings.REDIS_URL, decode_responses=True)
-    app.state.arq = await create_pool(RedisSettings.from_dsn(settings.REDIS_URL))
+    app.state.arq = await create_pool(RedisSettings.from_dsn(settings.QUEUE_REDIS_URL or settings.REDIS_URL))
     yield
     await app.state.redis.aclose()
     await app.state.arq.close()
@@ -50,6 +50,8 @@ def create_app() -> FastAPI:
         rid = request.headers.get("x-request-id") or str(uuid4())
         request.state.request_id = rid
         response = await call_next(request)
+        if request.url.path.startswith("/api/v1/images/") and response.status_code >= 400:
+            response.headers["Cache-Control"] = "private, no-store"
         response.headers["x-request-id"] = rid
         return response
 

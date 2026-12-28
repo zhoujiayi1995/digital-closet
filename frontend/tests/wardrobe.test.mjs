@@ -234,6 +234,64 @@ test('onboarding previews only complete looks and swaps as soon as a second look
   assert.equal(starterProgress([...counts, { id: 400, count: 6 }], true).phase, 'explore')
 })
 
+test('randomStarterLook switches both top and bottom when multiple exist and handles edge cases', async () => {
+  const { randomStarterLook, resolveStarterLook } = await vite.ssrLoadModule('/src/lib/starterKit.ts')
+  const tops = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, status: 'active', category: { id: 100, slot: 'top' } }))
+  const bottoms = Array.from({ length: 10 }, (_, i) => ({ id: `b${i}`, status: 'active', category: { id: 200, slot: 'bottom' } }))
+  const dress = { id: 'd0', status: 'active', category: { id: 400, slot: 'onepiece' } }
+  const dress2 = { id: 'd1', status: 'active', category: { id: 400, slot: 'onepiece' } }
+
+  // 10 tops x 10 bottoms: every swap changes both top and bottom
+  const separates = [...tops, ...bottoms]
+  let current = resolveStarterLook(separates, null)
+  assert.deepEqual(current.map((i) => i.id), ['t0', 'b0'])
+  let seed = 1
+  const rng = () => {
+    seed = (seed * 1664525 + 1013904223) % 2 ** 32
+    return seed / 2 ** 32
+  }
+  const seenTops = new Set([current[0].id])
+  const seenBottoms = new Set([current[1].id])
+  for (let step = 0; step < 30; step++) {
+    const next = randomStarterLook(separates, current.map((i) => i.id), rng)
+    assert.equal(next.length, 2)
+    assert.notEqual(next[0].id, current[0].id)
+    assert.notEqual(next[1].id, current[1].id)
+    seenTops.add(next[0].id)
+    seenBottoms.add(next[1].id)
+    current = next
+  }
+  assert.ok(seenTops.size > 3)
+  assert.ok(seenBottoms.size > 3)
+
+  // Single bottom + multiple tops still swaps the top cleanly
+  const oneBottom = [...tops.slice(0, 3), bottoms[0]]
+  const swapTop = randomStarterLook(oneBottom, ['t0', 'b0'], () => 0)
+  assert.deepEqual(swapTop.map((i) => i.id), ['t1', 'b0'])
+
+  // Single top + multiple bottoms still swaps the bottom cleanly
+  const oneTop = [tops[0], ...bottoms.slice(0, 3)]
+  const swapBottom = randomStarterLook(oneTop, ['t0', 'b0'], () => 0)
+  assert.deepEqual(swapBottom.map((i) => i.id), ['t0', 'b1'])
+
+  // 1 dress + 1 top + 1 bottom alternates between them
+  const minimalMixed = [dress, tops[0], bottoms[0]]
+  assert.deepEqual(randomStarterLook(minimalMixed, ['d0'], () => 0.5).map((i) => i.id), ['t0', 'b0'])
+  assert.deepEqual(randomStarterLook(minimalMixed, ['t0', 'b0'], () => 0.5).map((i) => i.id), ['d0'])
+
+  // Multiple dresses only: never repeats the current dress
+  assert.deepEqual(randomStarterLook([dress, dress2], ['d0'], () => 0).map((i) => i.id), ['d1'])
+
+  // Single possible look or incomplete closet
+  assert.deepEqual(randomStarterLook([tops[0], bottoms[0]], ['t0', 'b0'], () => 0).map((i) => i.id), ['t0', 'b0'])
+  assert.deepEqual(randomStarterLook([tops[0]], [], () => 0), [])
+
+  // resolveStarterLook keeps valid picked items and falls back if an item disappears or changes slot
+  assert.deepEqual(resolveStarterLook(separates, ['t4', 'b7']).map((i) => i.id), ['t4', 'b7'])
+  assert.deepEqual(resolveStarterLook(separates, ['t4', 'missing']).map((i) => i.id), ['t0', 'b0'])
+  assert.deepEqual(resolveStarterLook([dress, ...separates], ['d0']).map((i) => i.id), ['d0'])
+})
+
 test('cloud AI capability detection and summary adapt to configured server features', async () => {
   const {
     hasCloudCutout,

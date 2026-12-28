@@ -1,3 +1,4 @@
+import { pollInterval } from '../../lib/jobPolling'
 import { matchesItem } from '../../lib/pickerPages'
 import { usePickerItems } from '../../hooks/usePickerItems'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -5,46 +6,59 @@ import type Konva from 'konva'
 import { Stage, Layer, Image as KImage, Line, Rect, Transformer } from 'react-konva'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AnimatePresence, motion } from 'framer-motion'
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  Pencil,
   Plus,
   Redo2,
+  RotateCcw,
   Search,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
-  UserRound,
   Wand2,
   X,
 } from 'lucide-react'
-import { dictApi, itemsApi, outfitsApi } from '../../api'
+import { dictApi, itemsApi, meApi, outfitsApi } from '../../api'
+import { currentSession } from '../../api/client'
+import { useClosetDay } from '../../hooks/useClosetDay'
 import { useMe } from '../../hooks/useMe'
+import { fallbackDefaultOutfitName, isDefaultOutfitName } from '../../lib/outfitName'
 import { isJobActive, useAiJobStore, type JobRecord } from '../../stores/aiJobStore'
 import { AiImageScanOverlay, AiRenderPreviewStage, AiSpinner } from '../../components/ui/AiLoading'
 import { canRenderOutfit, useCanvasStore, type CanvasLayer } from '../../stores/canvasStore'
-import { resolveEffectiveTheme, useThemeStore } from '../../stores/themeStore'
+import { useThemeStore } from '../../stores/themeStore'
 import { SLOT_PLACEMENT } from '../../lib/image'
 import {
   BACKDROP_GROUPS,
   backdropUrl,
   composeOutfitLayout,
+  createBackdropSyncQueue,
   fitAspectBox,
   getBackdropForGroupAndTone,
   getBackdropInfo,
+  readCanvasBackdropPref,
+  readSessionUserId,
+  resolveInitialCanvasBackdrop,
   syncBackdropToTheme,
+  writeCanvasBackdropPref,
   type BackdropTone,
 } from '../../lib/outfitLayout'
 import { ItemThumb } from '../../components/ui/primitives'
+import { BottomSheet, type SheetDragProps } from '../../components/ui/BottomSheet'
 import {
   filterVisibleRenders,
   readRenderModePref,
   readUsePortraitPref,
   resolveInitialRenderMode,
   resolveInitialUsePortrait,
+  resolveNextPreviewIdAfterDelete,
+  resolvePreviewRender,
   resolveRenderScenePresets,
   writeRenderModePref,
   writeUsePortraitPref,
@@ -57,6 +71,7 @@ const SNAP_THRESHOLD = 10
 const ROTATION_SNAPS = [
   0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180, -15, -30, -45, -60, -75, -90, -105, -120, -135, -150, -165,
 ]
+const backdropSyncQueue = createBackdropSyncQueue((key) => meApi.patchSettings({ canvas_background: key }))
 
 export default function CanvasPage() {
   const [params, setParams] = useSearchParams()
@@ -66,18 +81,22 @@ export default function CanvasPage() {
   const store = useCanvasStore()
 
   const stageWrapRef = useRef<HTMLDivElement>(null)
+  const titleInputRef = useRef<HTMLInputElement>(null)
   const imageNodeRefs = useRef<Record<string, Konva.Image | null>>({})
   const trRef = useRef<Konva.Transformer | null>(null)
 
   const aiRenderParam = params.get('ai_render') === '1'
   const [stageWidth, setStageWidth] = useState(340)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [metaOpen, setMetaOpen] = useState(false)
+  const [backdropOpen, setBackdropOpen] = useState(false)
+  const [titleFocused, setTitleFocused] = useState(false)
+  const [savedDefaultName, setSavedDefaultName] = useState('')
   const [renderOpen, setRenderOpen] = useState(aiRenderParam)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const [missingCount, setMissingCount] = useState(0)
   const [images, setImages] = useState<Record<string, HTMLImageElement>>({})
   const [bgImages, setBgImages] = useState<Record<string, HTMLImageElement>>({})
   const [guides, setGuides] = useState<{ v: boolean; h: boolean }>({ v: false, h: false })
@@ -85,13 +104,22 @@ export default function CanvasPage() {
   const [bgToast, setBgToast] = useState<string | null>(null)
   const bgToastTimerRef = useRef<number | null>(null)
 
-  const themeMode = useThemeStore((s) => s.mode)
-  const effectiveTheme: BackdropTone = resolveEffectiveTheme(themeMode)
+  const me = useMe()
+  const activeUserId = me.data?.id ?? readSessionUserId()
+  const serverBackdropPref = me.data?.settings?.canvas_background as string | undefined
+  const effectiveTheme: BackdropTone = useThemeStore((s) => s.effectiveTheme)
   const activeBgKey = syncBackdropToTheme(store.background, effectiveTheme)
   const activeBgInfo = getBackdropInfo(activeBgKey, effectiveTheme)
   const isDarkBg = activeBgInfo.tone === 'dark'
 
+  const today = useClosetDay()
   const dicts = useQuery({ queryKey: ['dictionaries'], queryFn: dictApi.dictionaries })
+  const nextDefaultNameQuery = useQuery({
+    queryKey: ['outfit-next-default-name', today],
+    queryFn: outfitsApi.nextDefaultName,
+    enabled: !store.outfitId,
+    staleTime: 0,
+  })
   const occasionsDict = (dicts.data?.occasions || []) as { key: string; name_zh: string }[]
   const jobsById = useAiJobStore((s) => s.jobsById)
   const hasActiveRenderForOutfit = useMemo(() => {
@@ -126,11 +154,33 @@ export default function CanvasPage() {
 
   // 画布底板深浅始终跟随全局界面主题，保留用户当前所选风格套系
   useEffect(() => {
-    const synced = syncBackdropToTheme(store.background, effectiveTheme)
-    if (store.background !== synced) {
-      store.setMeta({ background: synced }, false)
+    store.syncBackgroundTone(effectiveTheme)
+  }, [effectiveTheme])
+
+  // 打开已有搭配前的空白新画布自动沿用用户上次选中的背景偏好（本地缓存 + 服务端设置）
+  const outfitId = params.get('outfit')
+  useEffect(() => {
+    if (outfitId) return
+    const localPref = readCanvasBackdropPref(activeUserId)
+    if (me.data?.id && serverBackdropPref && !backdropSyncQueue.isBusy()) {
+      writeCanvasBackdropPref(me.data.id, serverBackdropPref)
     }
-  }, [effectiveTheme, store.background])
+    const preferred = resolveInitialCanvasBackdrop(
+      backdropSyncQueue.isBusy() ? localPref : serverBackdropPref || localPref,
+      serverBackdropPref,
+      effectiveTheme,
+    )
+    useCanvasStore.getState().applyPreferredBackground(preferred, effectiveTheme)
+  }, [outfitId, activeUserId, me.data?.id, serverBackdropPref, effectiveTheme])
+
+  function getPreferredBackdropForReset() {
+    const localPref = readCanvasBackdropPref(activeUserId)
+    return resolveInitialCanvasBackdrop(
+      localPref ?? useCanvasStore.getState().preferredBackground,
+      serverBackdropPref,
+      effectiveTheme,
+    )
+  }
 
   function showCanvasToast(message: string, durationMs = 1400) {
     setBgToast(message)
@@ -142,6 +192,18 @@ export default function CanvasPage() {
     const syncedKey = syncBackdropToTheme(nextKey, effectiveTheme)
     const info = getBackdropInfo(syncedKey, effectiveTheme)
     store.setMeta({ background: info.key })
+    store.rememberPreferredBackground(info.key)
+    writeCanvasBackdropPref(activeUserId, info.key)
+    qc.setQueryData(['me'], (prev: Record<string, unknown> | undefined) => {
+      if (!prev || typeof prev !== 'object') return prev
+      const prevSettings = (prev.settings as Record<string, unknown> | undefined) ?? {}
+      return {
+        ...prev,
+        settings: { ...prevSettings, canvas_background: info.key },
+      }
+    })
+    const isValid = currentSession()
+    void backdropSyncQueue.enqueue(info.key, isValid)
     showCanvasToast(info.label)
   }
 
@@ -151,7 +213,7 @@ export default function CanvasPage() {
       const el = stageWrapRef.current
       if (!el) return
       const availW = el.clientWidth || 340
-      const maxH = Math.max(360, window.innerHeight - 230)
+      const maxH = Math.max(320, window.innerHeight - 245)
       const maxWByH = Math.floor(maxH * (CW / CH))
       setStageWidth(Math.max(250, Math.min(availW, maxWByH)))
     }
@@ -196,21 +258,25 @@ export default function CanvasPage() {
   }, [addId])
 
   // 打开已有搭配编辑
-  const outfitId = params.get('outfit')
   const loadedOutfitRef = useRef<string | null>(null)
   useEffect(() => {
     if (!outfitId) {
       loadedOutfitRef.current = null
+      setMissingCount(0)
+      setSavedDefaultName('')
       return
     }
     if (loadedOutfitRef.current === outfitId) return
     loadedOutfitRef.current = outfitId
     outfitsApi.get(outfitId).then((o) => {
       const s = useCanvasStore.getState()
+      const loadedName = (o.name || '').trim()
+      const usesDefault = isDefaultOutfitName(loadedName)
+      setSavedDefaultName(usesDefault ? loadedName : '')
       s.setMeta(
         {
           outfitId: o.id,
-          name: o.name || '',
+          name: usesDefault ? '' : loadedName,
           background: syncBackdropToTheme(o.canvas_background, effectiveTheme),
           occasions: o.occasions || [],
           seasons: o.seasons || [],
@@ -220,8 +286,11 @@ export default function CanvasPage() {
       const ordered = [...(o.layers || [])].sort(
         (a: { z_index: number }, b: { z_index: number }) => a.z_index - b.z_index,
       )
+      // 已从衣橱删除的单品不上画布，只提示数量；保存时后端会按剩余图层重写
+      const valid = ordered.filter((l: { missing?: boolean }) => !l.missing)
+      setMissingCount(ordered.length - valid.length)
       s.setLayers(
-        ordered.map(
+        valid.map(
           (
             l: CanvasLayer & {
               item?: {
@@ -310,7 +379,10 @@ export default function CanvasPage() {
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       const s = useCanvasStore.getState()
-      if (e.key === 'Escape') s.select(null)
+      if (e.key === 'Escape') {
+        if (backdropOpen) setBackdropOpen(false)
+        s.select(null)
+      }
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         if (e.shiftKey) s.redo()
@@ -328,7 +400,7 @@ export default function CanvasPage() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [leaveOpen, deleteOpen, drawerOpen])
+  }, [leaveOpen, deleteOpen, drawerOpen, backdropOpen])
 
   async function save() {
     if (!store.layers.length || saving) return
@@ -360,8 +432,9 @@ export default function CanvasPage() {
       if (store.outfitId) await outfitsApi.put(store.outfitId, body)
       else await outfitsApi.create(body)
       await qc.invalidateQueries({ queryKey: ['outfits'] })
+      await qc.invalidateQueries({ queryKey: ['outfit-next-default-name'] })
       await qc.invalidateQueries({ queryKey: ['wear-suggestions'] })
-      store.reset()
+      store.reset(getPreferredBackdropForReset())
       navigate('/outfits')
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
@@ -374,11 +447,15 @@ export default function CanvasPage() {
   async function duplicateCurrent() {
     if (!store.outfitId || saving) return
     setSaving(true)
+    setSaveError('')
     try {
       const copy = await outfitsApi.duplicate(store.outfitId)
       await qc.invalidateQueries({ queryKey: ['outfits'] })
-      store.reset()
+      store.reset(getPreferredBackdropForReset())
       navigate(`/canvas?outfit=${copy.id}`, { replace: true })
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
+      setSaveError(msg || '复制搭配失败，请重试')
     } finally {
       setSaving(false)
     }
@@ -387,19 +464,24 @@ export default function CanvasPage() {
   async function deleteCurrent() {
     if (!store.outfitId || saving) return
     setSaving(true)
+    setSaveError('')
     try {
       await outfitsApi.remove(store.outfitId)
       await qc.invalidateQueries({ queryKey: ['outfits'] })
-      store.reset()
+      store.reset(getPreferredBackdropForReset())
       setDeleteOpen(false)
       navigate('/outfits')
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
+      setDeleteOpen(false)
+      setSaveError(msg || '删除搭配失败，请重试')
     } finally {
       setSaving(false)
     }
   }
 
   function exitCanvas() {
-    store.reset()
+    store.reset(getPreferredBackdropForReset())
     setLeaveOpen(false)
     if (location.key === 'default') navigate('/outfits')
     else navigate(-1)
@@ -461,25 +543,28 @@ export default function CanvasPage() {
   const isAtBottom = selectedIndex <= 0
   const isAtTop = selectedIndex >= store.layers.length - 1
   const hair = 1 / scale
+  const namePlaceholder = store.outfitId
+    ? savedDefaultName || fallbackDefaultOutfitName(today)
+    : nextDefaultNameQuery.data?.name || fallbackDefaultOutfitName(today)
 
   return (
-    <div className="px-3.5 pt-3 pb-6 min-h-[calc(100dvh-env(safe-area-inset-top))] flex flex-col">
-      {/* 顶部栏 */}
-      <div className="flex items-center justify-between gap-1.5 pb-3 mb-3 hairline shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <button type="button" className="btn-icon min-w-[36px] min-h-[36px] shrink-0" aria-label="关闭画布" onClick={requestLeave}>
-            <X size={18} strokeWidth={2.2} />
-          </button>
-          <span className="sticker-badge sticker-badge-dark whitespace-nowrap shrink-0">
-            {store.outfitId ? 'EDIT' : 'CANVAS'} · {store.layers.length}
-          </span>
-        </div>
+    <div className="px-4 pt-5 pb-6 min-h-[calc(100dvh-env(safe-area-inset-top))] flex flex-col space-y-3.5">
+      {/* 顶部栏（对齐主界面简洁返回 + 操作按钮风格） */}
+      <header className="flex items-center justify-between gap-2 shrink-0">
+        <button
+          type="button"
+          className="btn-icon min-w-[38px] min-h-[38px] shrink-0"
+          aria-label="关闭画布"
+          onClick={requestLeave}
+        >
+          <ArrowLeft size={18} strokeWidth={2.2} />
+        </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {store.outfitId && (
             <button
               type="button"
-              className="btn-violet min-h-[36px] px-2.5 text-caption whitespace-nowrap shrink-0"
+              className="btn-violet min-h-[38px] px-3 text-caption whitespace-nowrap shrink-0"
               onClick={() => setRenderOpen(true)}
             >
               {hasActiveRenderForOutfit ? (
@@ -492,46 +577,82 @@ export default function CanvasPage() {
           )}
           <button
             type="button"
-            className="btn-icon min-w-[34px] min-h-[36px] disabled:opacity-30 shrink-0"
-            aria-label="撤销"
-            disabled={!store.history.length}
-            onClick={store.undo}
-          >
-            <Undo2 size={15} strokeWidth={2} />
-          </button>
-          <button
-            type="button"
-            className="btn-icon min-w-[34px] min-h-[36px] disabled:opacity-30 shrink-0"
-            aria-label="重做"
-            disabled={!store.future.length}
-            onClick={store.redo}
-          >
-            <Redo2 size={15} strokeWidth={2} />
-          </button>
-          <button
-            type="button"
-            className="btn-primary min-h-[36px] px-3.5 text-body-sm whitespace-nowrap shrink-0"
+            className="btn-primary min-h-[38px] px-4 text-body-sm whitespace-nowrap shrink-0"
             disabled={!store.layers.length || saving}
             onClick={() => void save()}
           >
             {saving ? '保存中' : '保存'}
           </button>
         </div>
+      </header>
+
+      {/* 搭配名称展示型直编标题行（默认名作为 placeholder 呈现） */}
+      <div className="shrink-0">
+        <div
+          className="canvas-title-bar"
+          onClick={() => titleInputRef.current?.focus()}
+        >
+          <input
+            ref={titleInputRef}
+            type="text"
+            className="canvas-title-input"
+            placeholder={namePlaceholder}
+            aria-label="搭配名称"
+            maxLength={50}
+            value={store.name}
+            onFocus={() => setTitleFocused(true)}
+            onBlur={() => setTitleFocused(false)}
+            onChange={(e) => store.setMeta({ name: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur()
+            }}
+          />
+          {titleFocused && store.name ? (
+            <button
+              type="button"
+              aria-label="清空搭配名称"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation()
+                store.setMeta({ name: '' })
+                titleInputRef.current?.focus()
+              }}
+              className="w-7 h-7 rounded-md inline-flex items-center justify-center text-fg-tertiary hover:text-fg hover:bg-sunken shrink-0 transition-colors"
+            >
+              <X size={15} strokeWidth={2.2} />
+            </button>
+          ) : (
+            <Pencil
+              size={15}
+              strokeWidth={2.2}
+              className={`shrink-0 pointer-events-none transition-colors ${
+                titleFocused ? 'text-accent-fg' : 'text-fg-tertiary'
+              }`}
+              aria-hidden
+            />
+          )}
+        </div>
       </div>
 
       {saveError && (
-        <p role="alert" className="mb-3 px-3 py-2 rounded-lg border border-danger text-danger text-caption font-bold">
+        <p role="alert" className="px-3.5 py-2.5 rounded-xl border-2 border-danger bg-elevated text-danger text-caption font-bold">
           {saveError}
         </p>
       )}
 
-      {/* 画布舞台 */}
+      {missingCount > 0 && (
+        <p role="status" className="px-3.5 py-2.5 rounded-xl border-2 border-line-hard bg-elevated text-fg-secondary text-caption font-semibold">
+          有 {missingCount} 件单品已从衣橱删除，保存后将移出此穿搭
+        </p>
+      )}
+
+      {/* 画布舞台（全站统一 .sticker-card 硬描边与硬阴影，内置撤销/重做胶囊） */}
       <div ref={stageWrapRef} className="w-full flex justify-center">
         <div
-          className="relative rounded-xl overflow-hidden shadow-hard transition-colors"
+          className="sticker-card relative overflow-hidden transition-colors"
           style={{
             width: stageWidth,
-            border: `2px solid ${dragOutside ? '#FF4D4D' : 'var(--border-hard)'}`,
+            borderColor: dragOutside ? 'var(--semantic-danger)' : undefined,
           }}
         >
           <Stage
@@ -553,22 +674,7 @@ export default function CanvasPage() {
               )}
 
               {store.layers.map((l) => {
-                if (l.missing) {
-                  return (
-                    <Rect
-                      key={l.clientId}
-                      x={l.pos_x - l.width / 2}
-                      y={l.pos_y - l.height / 2}
-                      width={l.width}
-                      height={l.height}
-                      fill={isDarkBg ? '#232838' : '#E2E5EC'}
-                      stroke={isDarkBg ? '#41485C' : '#9AA3B2'}
-                      strokeWidth={hair}
-                      onClick={() => store.select(l.clientId)}
-                      onTap={() => store.select(l.clientId)}
-                    />
-                  )
-                }
+                if (l.missing) return null
                 const isDraggingSelected = dragOutside && l.clientId === store.selectedId
                 return (
                   <KImage
@@ -698,7 +804,7 @@ export default function CanvasPage() {
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
-              className={`absolute inset-0 flex flex-col items-center justify-center gap-2.5 transition-colors ${
+              className={`absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 transition-colors ${
                 isDarkBg ? 'text-[#F6F7F2]/90' : 'text-[#0b0c0f]/80'
               }`}
             >
@@ -718,59 +824,85 @@ export default function CanvasPage() {
               </span>
             </button>
           )}
+
+          {/* 画布内置撤销/重做胶囊（悬浮右下角，拖出删除时自动渐隐） */}
+          <div
+            role="group"
+            aria-label="画布撤销与重做"
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className={`canvas-history-pill absolute bottom-2.5 right-2.5 z-20 transition-opacity duration-150 ${
+              dragOutside ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
+          >
+            <button
+              type="button"
+              className="canvas-history-btn"
+              aria-label="撤销"
+              disabled={!store.history.length}
+              onClick={store.undo}
+            >
+              <Undo2 size={15} strokeWidth={2.2} />
+            </button>
+            <span className="w-px h-4 bg-line shrink-0" aria-hidden />
+            <button
+              type="button"
+              className="canvas-history-btn"
+              aria-label="重做"
+              disabled={!store.future.length}
+              onClick={store.redo}
+            >
+              <Redo2 size={15} strokeWidth={2.2} />
+            </button>
+          </div>
         </div>
       </div>
 
       {/* 选中单品图层操作条 */}
-      <div className="mt-3 min-h-[46px] flex items-center">
-        {selected ? (
-          <div className="w-full grid grid-cols-3 gap-1.5 p-1.5 rounded-xl bg-elevated border-2 border-line-hard shadow-hard-sm">
-            <button
-              type="button"
-              className="btn-ghost border-0 shadow-none bg-transparent hover:bg-sunken min-h-[36px] px-2 text-caption disabled:opacity-35"
-              aria-label="下移一层"
-              disabled={isAtBottom}
-              onClick={() => store.moveLayer(selected.clientId, 'down')}
-            >
-              <ChevronDown size={16} strokeWidth={2.2} aria-hidden />
-              下移
-            </button>
-            <button
-              type="button"
-              className="btn-ghost border-0 shadow-none bg-transparent hover:bg-sunken min-h-[36px] px-2 text-caption disabled:opacity-35"
-              aria-label="上移一层"
-              disabled={isAtTop}
-              onClick={() => store.moveLayer(selected.clientId, 'up')}
-            >
-              <ChevronUp size={16} strokeWidth={2.2} aria-hidden />
-              上移
-            </button>
-            <button
-              type="button"
-              className="btn-ghost border-0 shadow-none bg-transparent hover:bg-danger/10 min-h-[36px] px-2 text-caption text-danger"
-              aria-label="删除元素"
-              onClick={() => store.removeLayer(selected.clientId)}
-            >
-              <Trash2 size={15} strokeWidth={2.2} aria-hidden />
-              删除
-            </button>
-          </div>
-        ) : (
-          <p className="w-full text-center text-caption text-fg-tertiary">
-            {store.layers.length > 0 ? '点选单品可缩放、旋转或调整前后层级' : '支持多件叠搭、自由缩放与旋转'}
-          </p>
-        )}
-      </div>
+      {selected && (
+        <div className="w-full grid grid-cols-3 gap-1.5 p-1.5 rounded-xl bg-elevated border-2 border-line-hard shadow-hard-sm">
+          <button
+            type="button"
+            className="btn-ghost border-0 shadow-none bg-transparent hover:bg-sunken min-h-[36px] px-2 text-caption disabled:opacity-35"
+            aria-label="下移一层"
+            disabled={isAtBottom}
+            onClick={() => store.moveLayer(selected.clientId, 'down')}
+          >
+            <ChevronDown size={16} strokeWidth={2.2} aria-hidden />
+            下移
+          </button>
+          <button
+            type="button"
+            className="btn-ghost border-0 shadow-none bg-transparent hover:bg-sunken min-h-[36px] px-2 text-caption disabled:opacity-35"
+            aria-label="上移一层"
+            disabled={isAtTop}
+            onClick={() => store.moveLayer(selected.clientId, 'up')}
+          >
+            <ChevronUp size={16} strokeWidth={2.2} aria-hidden />
+            上移
+          </button>
+          <button
+            type="button"
+            className="btn-ghost border-0 shadow-none bg-transparent hover:bg-danger/10 min-h-[36px] px-2 text-caption text-danger"
+            aria-label="删除元素"
+            onClick={() => store.removeLayer(selected.clientId)}
+          >
+            <Trash2 size={15} strokeWidth={2.2} aria-hidden />
+            删除
+          </button>
+        </div>
+      )}
 
-      {/* 底部主控区 */}
-      <div className="mt-3 space-y-3">
+      {/* 底部主控区（画布创作工具 + 适用场合 + 搭配管理） */}
+      <div className="space-y-3.5">
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
-            className="btn-ghost min-h-[42px] px-2 text-caption min-[380px]:text-body-sm whitespace-nowrap"
+            data-tone="lime"
+            className="btn-ghost min-h-[44px] px-2 text-caption min-[380px]:text-body-sm whitespace-nowrap"
             onClick={() => setDrawerOpen(true)}
           >
-            <Plus size={15} strokeWidth={2.5} className="text-accent-fg shrink-0" aria-hidden />
+            <Plus size={15} strokeWidth={2.6} className="text-accent-fg shrink-0" aria-hidden />
             选衣服
           </button>
 
@@ -779,34 +911,49 @@ export default function CanvasPage() {
             title="一键智能整理构图"
             aria-label="自动排版"
             disabled={!store.layers.length}
-            className="btn-ghost min-h-[42px] px-2 text-caption min-[380px]:text-body-sm whitespace-nowrap disabled:opacity-35"
+            className="btn-ghost min-h-[44px] px-2 text-caption min-[380px]:text-body-sm whitespace-nowrap disabled:opacity-35"
             onClick={autoArrange}
           >
-            <Wand2 size={14} strokeWidth={2.1} className="shrink-0" aria-hidden />
+            <Wand2 size={14} strokeWidth={2.2} className="shrink-0" aria-hidden />
             自动排版
           </button>
 
           <button
             type="button"
-            aria-label="背景与设置"
-            aria-expanded={metaOpen}
-            className={`btn-ghost min-h-[42px] px-2 text-caption min-[380px]:text-body-sm whitespace-nowrap ${
-              metaOpen ? 'border-accent text-accent-fg' : ''
+            aria-label={`画布背景，当前：${activeBgInfo.label}`}
+            aria-expanded={backdropOpen}
+            className={`btn-ghost min-h-[44px] px-1.5 min-[380px]:px-2 text-caption whitespace-nowrap min-w-0 ${
+              backdropOpen ? 'border-[var(--line-focus)] bg-accent-weak text-fg' : ''
             }`}
-            onClick={() => setMetaOpen((v) => !v)}
+            onClick={() => setBackdropOpen((v) => !v)}
           >
-            <SlidersHorizontal size={14} strokeWidth={2.1} className="shrink-0" aria-hidden />
-            背景设置
+            <span
+              className="w-3.5 h-3.5 rounded-[4px] border border-line-strong shrink-0"
+              style={{
+                backgroundColor: activeBgInfo.fallbackHex,
+                backgroundImage: activeBgInfo.swatchBackground,
+                backgroundSize: activeBgInfo.swatchBackgroundSize || '100% 100%',
+                backgroundPosition: 'center',
+              }}
+              aria-hidden
+            />
+            <span className="truncate">背景·{activeBgInfo.shortLabel}</span>
           </button>
         </div>
 
-        {/* 折叠式搭配信息（背景风格 / 命名 / 场合 / 复制 / 删除） */}
-        {metaOpen && (
-          <div className="sticker-card p-3.5 space-y-3">
-            {/* 5 套影棚背景风格（深浅自动跟随界面主题） */}
-            <div className="space-y-2">
+        {/* 原地展开：仅含 5 套画布影棚底板 */}
+        <AnimatePresence initial={false}>
+          {backdropOpen && (
+            <motion.div
+              key="canvas-backdrop-picker"
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              className="sticker-card p-3.5 space-y-2.5"
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-caption font-bold text-fg-secondary">画布背景风格</span>
+                <span className="display-title text-[14px]">画布背景风格</span>
                 <span className="font-mono text-[11px] font-bold text-fg-tertiary">{activeBgInfo.label}</span>
               </div>
               <div className="grid grid-cols-5 gap-1.5">
@@ -822,12 +969,12 @@ export default function CanvasPage() {
                       onClick={() => selectBackdrop(key)}
                       className={`flex flex-col items-center gap-1 p-1 rounded-lg border-2 transition-colors ${
                         on
-                          ? 'border-accent bg-accent-weak/40'
-                          : 'border-line bg-sunken/70 hover:border-line-strong'
+                          ? 'border-[var(--line-focus)] bg-accent-weak'
+                          : 'border-line bg-sunken hover:border-line-strong'
                       }`}
                     >
                       <span
-                        className="w-full aspect-[4/3] rounded-[5px] border border-line-strong/80 block"
+                        className="w-full aspect-[4/3] rounded-[5px] border border-line-strong block"
                         style={{
                           backgroundColor: info.fallbackHex,
                           backgroundImage: info.swatchBackground,
@@ -846,55 +993,61 @@ export default function CanvasPage() {
                   )
                 })}
               </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* 常驻：适用场合贴纸卡（与单品详情属性卡视觉统一） */}
+        {occasionsDict.length > 0 && (
+          <section aria-label="适用场合" className="sticker-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="display-title text-[15px]">适用场合</h2>
+              {store.occasions.length > 0 ? (
+                <span className="sticker-badge sticker-badge-acid tabular">已选 {store.occasions.length}</span>
+              ) : (
+                <span className="text-caption font-semibold text-fg-tertiary">选填</span>
+              )}
             </div>
+            <div className="flex flex-wrap gap-1.5">
+              {occasionsDict.map((o) => {
+                const on = store.occasions.includes(o.key)
+                return (
+                  <button
+                    key={o.key}
+                    type="button"
+                    aria-pressed={on}
+                    className={`chip min-h-[34px] px-3 text-caption ${on ? 'chip-on' : ''}`}
+                    onClick={() => toggleOccasion(o.key)}
+                  >
+                    {o.name_zh}
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        )}
 
-            <input
-              className="input py-2 text-body-sm"
-              placeholder="搭配名称（选填，默认按日期命名）"
-              aria-label="搭配名称"
-              maxLength={50}
-              value={store.name}
-              onChange={(e) => store.setMeta({ name: e.target.value })}
-            />
-
-            {occasionsDict.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {occasionsDict.map((o) => {
-                  const on = store.occasions.includes(o.key)
-                  return (
-                    <button
-                      key={o.key}
-                      type="button"
-                      aria-pressed={on}
-                      className={`chip min-h-[30px] px-2.5 text-caption ${on ? 'chip-on' : ''}`}
-                      onClick={() => toggleOccasion(o.key)}
-                    >
-                      {o.name_zh}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {store.outfitId && (
-              <div className="flex items-center justify-between pt-2 border-t border-line">
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1.5 text-caption font-bold text-fg-secondary hover:text-fg"
-                  onClick={() => void duplicateCurrent()}
-                >
-                  <Copy size={14} strokeWidth={2} />
-                  复制这套搭配
-                </button>
-                <button
-                  type="button"
-                  className="text-caption font-bold text-danger"
-                  onClick={() => setDeleteOpen(true)}
-                >
-                  删除搭配
-                </button>
-              </div>
-            )}
+        {/* 底部独立搭配管理区（仅编辑已有搭配时展示） */}
+        {store.outfitId && (
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={saving}
+              className="btn-ghost min-h-[42px] px-3 text-caption"
+              onClick={() => void duplicateCurrent()}
+            >
+              <Copy size={14} strokeWidth={2.2} aria-hidden />
+              复制这套搭配
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              className="btn-danger pressable min-h-[42px] px-3 text-caption bg-elevated shadow-hard-sm"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 size={14} strokeWidth={2.2} aria-hidden />
+              删除搭配
+            </button>
           </div>
         )}
       </div>
@@ -983,8 +1136,9 @@ export default function CanvasPage() {
         </div>
       )}
 
-      {renderOpen && store.outfitId && (
+      {store.outfitId && (
         <OutfitAiRenderSheet
+          open={renderOpen}
           outfitId={store.outfitId}
           onSubmitted={() => showCanvasToast('已开始后台生图', 2200)}
           onClose={() => setRenderOpen(false)}
@@ -1007,13 +1161,49 @@ interface OutfitRenderEntry {
 }
 
 function OutfitAiRenderSheet({
+  open,
   outfitId,
   onSubmitted,
   onClose,
 }: {
+  open: boolean
   outfitId: string
   onSubmitted?: () => void
   onClose: () => void
+}) {
+  return (
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy="ai-render-sheet-title"
+      sizing="auto"
+      zClassName="z-50"
+    >
+      {({ drag }) => (
+        <OutfitAiRenderContent
+          open={open}
+          outfitId={outfitId}
+          onSubmitted={onSubmitted}
+          onClose={onClose}
+          drag={drag}
+        />
+      )}
+    </BottomSheet>
+  )
+}
+
+function OutfitAiRenderContent({
+  open,
+  outfitId,
+  onSubmitted,
+  onClose,
+  drag,
+}: {
+  open: boolean
+  outfitId: string
+  onSubmitted?: () => void
+  onClose: () => void
+  drag: SheetDragProps
 }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -1030,6 +1220,9 @@ function OutfitAiRenderSheet({
   const touchedPortraitRef = useRef(false)
   const mountedRef = useRef(true)
   const [submitting, setSubmitting] = useState(false)
+  const [coverBusy, setCoverBusy] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [previewId, setPreviewId] = useState<string | null>(null)
   const prevJobsRef = useRef<Record<string, JobRecord>>({})
@@ -1045,11 +1238,7 @@ function OutfitAiRenderSheet({
   )
 
   const profile = me?.profile
-  const portraitThumb = profile?.portrait_urls?.thumb as string | undefined
-  const hasPortrait = Boolean(profile?.portrait_image_id && portraitThumb)
-  const heightCm = profile?.height_cm as number | null | undefined
-  const weightKg = profile?.weight_kg as number | null | undefined
-  const hasPersonalInfo = Boolean(hasPortrait || heightCm || weightKg)
+  const hasPortrait = Boolean(profile?.portrait_image_id && profile?.portrait_urls?.thumb)
 
   const jobsById = useAiJobStore((s) => s.jobsById)
   const trackJob = useAiJobStore((s) => s.trackJob)
@@ -1058,14 +1247,24 @@ function OutfitAiRenderSheet({
 
   useEffect(() => {
     mountedRef.current = true
-    setActiveRenderSheetOutfitId(outfitId)
+    if (open) {
+      setActiveRenderSheetOutfitId(outfitId)
+    } else if (useAiJobStore.getState().activeRenderSheetOutfitId === outfitId) {
+      setActiveRenderSheetOutfitId(null)
+    }
     return () => {
       mountedRef.current = false
       if (useAiJobStore.getState().activeRenderSheetOutfitId === outfitId) {
         setActiveRenderSheetOutfitId(null)
       }
     }
-  }, [outfitId, setActiveRenderSheetOutfitId])
+  }, [open, outfitId, setActiveRenderSheetOutfitId])
+
+  useEffect(() => {
+    setPreviewId(null)
+    setConfirmDeleteId(null)
+    setError('')
+  }, [outfitId])
 
   const outfitRenderJobs = useMemo(
     () =>
@@ -1085,11 +1284,11 @@ function OutfitAiRenderSheet({
     queryFn: () => outfitsApi.listAiRenders(outfitId),
     refetchInterval: (query) => {
       const list = (query.state.data?.renders || []) as OutfitRenderEntry[]
-      const hasPending = list.some((r) => r.status === 'queued' || r.status === 'processing')
+      const pending = list.filter((r) => r.status === 'queued' || r.status === 'processing')
       const hasActiveJob = Object.values(useAiJobStore.getState().jobsById).some(
         (j) => j.job_type === 'outfit_ai_render' && j.target_id === outfitId && isJobActive(j.status),
       )
-      return hasPending || hasActiveJob ? 2000 : false
+      return pollInterval(query, pending.map((r) => r.id).join(',') || (hasActiveJob ? outfitId : ''), 2000)
     },
   })
   const renders = useMemo(
@@ -1129,18 +1328,30 @@ function OutfitAiRenderSheet({
     writeUsePortraitPref(me?.id, next)
   }
 
+  async function invalidateCoverQueries() {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['outfit-renders', outfitId] }),
+      qc.invalidateQueries({ queryKey: ['outfits'] }),
+      qc.invalidateQueries({ queryKey: ['calendar'] }),
+      qc.invalidateQueries({ queryKey: ['wear-suggestions'] }),
+      qc.invalidateQueries({ queryKey: ['item'] }),
+    ])
+  }
+
   useEffect(() => {
     const prev = prevJobsRef.current
     for (const j of outfitRenderJobs) {
       if (prev[j.id] && !isJobActive(j.status)) {
         dismissToast(j.id)
-        void qc.invalidateQueries({ queryKey: ['outfit-renders', outfitId] })
-        void qc.invalidateQueries({ queryKey: ['outfits'] })
+        void invalidateCoverQueries()
         if (j.status === 'failed' || j.status === 'timeout') {
           setError(j.error_message || 'AI 效果图生成失败，请检查生图配置或稍后重试')
         } else if (j.status === 'succeeded') {
           const rid = j.result && typeof j.result.render_id === 'string' ? j.result.render_id : null
-          if (rid) setPreviewId(rid)
+          if (rid) {
+            setPreviewId(rid)
+            setConfirmDeleteId(null)
+          }
         }
       }
     }
@@ -1154,6 +1365,7 @@ function OutfitAiRenderSheet({
     setSubmitting(true)
     setError('')
     setPreviewId(null)
+    setConfirmDeleteId(null)
     let closed = false
     try {
       writeRenderModePref(me?.id, mode)
@@ -1195,9 +1407,46 @@ function OutfitAiRenderSheet({
   }
 
   async function applyCover(renderId: string | null) {
-    await outfitsApi.setCoverMode(outfitId, renderId)
-    await qc.invalidateQueries({ queryKey: ['outfit-renders', outfitId] })
-    await qc.invalidateQueries({ queryKey: ['outfits'] })
+    if (coverBusy || deletingId) return
+    setCoverBusy(true)
+    setError('')
+    try {
+      await outfitsApi.setCoverMode(outfitId, renderId)
+      await invalidateCoverQueries()
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
+      if (mountedRef.current) {
+        setError(msg || '切换封面失败，请稍后重试')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setCoverBusy(false)
+      }
+    }
+  }
+
+  async function confirmDeleteRender(renderId: string) {
+    if (deletingId || coverBusy) return
+    setDeletingId(renderId)
+    setError('')
+    const nextPreviewId = resolveNextPreviewIdAfterDelete(renders, renderId)
+    try {
+      await outfitsApi.deleteAiRender(outfitId, renderId)
+      if (mountedRef.current) {
+        setConfirmDeleteId(null)
+        setPreviewId(nextPreviewId)
+      }
+      await invalidateCoverQueries()
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
+      if (mountedRef.current) {
+        setError(msg || '删除 AI 效果图失败，请稍后重试')
+      }
+    } finally {
+      if (mountedRef.current) {
+        setDeletingId(null)
+      }
+    }
   }
 
   const explicitlySelected = previewId ? renders.find((r) => r.id === previewId) : undefined
@@ -1206,302 +1455,291 @@ function OutfitAiRenderSheet({
     (!explicitlySelected ||
       explicitlySelected.status === 'queued' ||
       explicitlySelected.status === 'processing')
-  const previewRender =
-    explicitlySelected?.status === 'succeeded'
-      ? explicitlySelected
-      : !showLiveStage
-        ? renders.find((r) => r.status === 'succeeded')
-        : undefined
+  const previewRender = resolvePreviewRender(renders, previewId, showLiveStage)
   const activeMode: 'flatlay' | 'model' =
     (pendingRender?.mode === 'model' || pendingRender?.mode === 'flatlay' ? pendingRender.mode : mode)
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex justify-center items-end" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="搭配 AI 效果图"
-        className="w-full max-w-[430px] overlay-surface rounded-t-2xl max-h-[84dvh] flex flex-col p-5"
-        onClick={(e) => e.stopPropagation()}
+    <div className="flex-auto min-h-0 flex flex-col">
+      <motion.header
+        {...drag}
+        className="px-4 pb-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
       >
-        <div className="flex items-center justify-between pb-3 hairline shrink-0">
-          <div>
-            <h2 className="display-title text-h2">AI 搭配效果图</h2>
-            <p className="text-caption text-fg-tertiary">基于画布中的真实单品生成高保真杂志大片</p>
-          </div>
-          <button type="button" className="btn-icon min-w-[36px] min-h-[36px]" aria-label="关闭" onClick={onClose}>
-            <X size={18} strokeWidth={2} />
+        <div className="min-w-0">
+          <div className="label">AI LOOKBOOK</div>
+          <h2 id="ai-render-sheet-title" className="display-title text-h2 leading-tight mt-0.5">
+            AI 搭配效果图
+          </h2>
+        </div>
+        <button
+          type="button"
+          className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
+          aria-label="关闭"
+          onClick={onClose}
+        >
+          <X size={17} strokeWidth={2.2} />
+        </button>
+      </motion.header>
+
+      <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-4 py-4 pb-[max(24px,env(safe-area-inset-bottom))] space-y-4">
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label="效果图模式">
+          <button
+            type="button"
+            aria-pressed={mode === 'flatlay'}
+            className={`chip min-h-[60px] py-2.5 px-3 flex-col gap-0.5 ${mode === 'flatlay' ? 'chip-on' : ''}`}
+            onClick={() => handleSelectMode('flatlay')}
+          >
+            <span className="text-body-sm font-extrabold">AI 平铺大片</span>
+            <span className="text-[11px] opacity-75">纯衣物构图 · 质感台面</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'model'}
+            className={`chip min-h-[60px] py-2.5 px-3 flex-col gap-0.5 ${mode === 'model' ? 'chip-on' : ''}`}
+            onClick={() => handleSelectMode('model')}
+          >
+            <span className="text-body-sm font-extrabold">AI 上身效果</span>
+            <span className="text-[11px] opacity-75">
+              {hasPortrait && usePortrait ? '带入个人肖像与身形' : '参考个人身形比例'}
+            </span>
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto overscroll-contain no-scrollbar py-4 space-y-4">
-          <div className="grid grid-cols-2 gap-2" role="group" aria-label="效果图模式">
-            <button
-              type="button"
-              aria-pressed={mode === 'flatlay'}
-              className={`chip min-h-[60px] py-2.5 px-3 flex-col gap-0.5 ${mode === 'flatlay' ? 'chip-on' : ''}`}
-              onClick={() => handleSelectMode('flatlay')}
-            >
-              <span className="text-body-sm font-extrabold">AI 平铺大片</span>
-              <span className="text-[11px] opacity-75">纯衣物构图 · 质感台面</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === 'model'}
-              className={`chip min-h-[60px] py-2.5 px-3 flex-col gap-0.5 ${mode === 'model' ? 'chip-on' : ''}`}
-              onClick={() => handleSelectMode('model')}
-            >
-              <span className="text-body-sm font-extrabold">AI 上身效果</span>
-              <span className="text-[11px] opacity-75">
-                {hasPortrait && usePortrait ? '带入个人肖像与身形' : '参考个人身形比例'}
-              </span>
-            </button>
-          </div>
-
-          {mode === 'model' && (
-            <div className="rounded-xl bg-sunken border border-line-strong p-3 space-y-2.5">
-              {hasPersonalInfo ? (
-                <>
-                  <div className="flex items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-10 h-12 rounded-lg border border-line-hard bg-elevated overflow-hidden flex items-center justify-center shrink-0">
-                        {hasPortrait && usePortrait ? (
-                          <img
-                            src={portraitThumb}
-                            alt="个人肖像"
-                            className="w-full h-full object-cover object-top"
-                          />
-                        ) : (
-                          <UserRound size={18} strokeWidth={2} className="text-fg-tertiary" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-caption font-bold text-fg">AI 上身将参考个人档案</div>
-                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                          {hasPortrait ? (
-                            <span
-                              className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
-                                usePortrait
-                                  ? 'bg-accent-violet text-accent-violet-ink'
-                                  : 'bg-elevated text-fg-tertiary border border-line'
-                              }`}
-                            >
-                              {usePortrait ? '含个人肖像' : '已停用肖像'}
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.5 rounded bg-elevated border border-line text-[10px] text-fg-tertiary">
-                              未传肖像
-                            </span>
-                          )}
-                          {heightCm && (
-                            <span className="px-1.5 py-0.5 rounded bg-elevated border border-line font-mono text-[10px] font-bold tabular text-fg-secondary">
-                              {heightCm}cm
-                            </span>
-                          )}
-                          {weightKg && (
-                            <span className="px-1.5 py-0.5 rounded bg-elevated border border-line font-mono text-[10px] font-bold tabular text-fg-secondary">
-                              {weightKg}kg
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-text text-caption shrink-0"
-                      onClick={() => {
-                        onClose()
-                        navigate('/me?edit=profile')
-                      }}
-                    >
-                      修改
-                    </button>
-                  </div>
-
-                  {hasPortrait && (
-                    <label className="flex items-center gap-2 pt-2 border-t border-line text-[11px] font-semibold text-fg-secondary cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={usePortrait}
-                        onChange={(e) => handleTogglePortrait(e.target.checked)}
-                        className="accent-accent-violet w-3.5 h-3.5"
-                      />
-                      使用我的个人肖像（取消勾选则使用通用模特）
-                    </label>
-                  )}
-                </>
-              ) : (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-caption font-bold text-fg">尚未完善个人形象</div>
-                    <p className="text-[11px] text-fg-tertiary mt-0.5">
-                      在「我的」设置身高、体重与个人肖像，生成更贴近本人的上身效果
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-ghost min-h-[32px] px-2.5 text-[11px] shrink-0"
-                    onClick={() => {
-                      onClose()
-                      navigate('/me?edit=profile')
-                    }}
-                  >
-                    去设置 →
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <div className="label">场景氛围</div>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="快捷场景预设">
+        {mode === 'model' &&
+          (hasPortrait ? (
+            <label className="flex items-center gap-2 text-caption font-semibold text-fg-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={usePortrait}
+                onChange={(e) => handleTogglePortrait(e.target.checked)}
+                className="accent-accent w-4 h-4"
+              />
+              使用我的个人肖像
+            </label>
+          ) : (
+            <div className="flex items-center justify-between gap-2 text-caption text-fg-tertiary">
+              <span>想用本人照片上身？</span>
               <button
                 type="button"
-                aria-pressed={!activePreset}
-                className={`chip min-h-[30px] px-2.5 text-caption ${!activePreset ? 'chip-on' : ''}`}
+                className="btn-text text-caption shrink-0"
                 onClick={() => {
-                  setPresetByMode((prev) => ({ ...prev, [mode]: 'auto' }))
+                  onClose()
+                  navigate('/me?edit=profile')
                 }}
               >
-                智能匹配
+                去「我的」上传 →
               </button>
-              {modePresets.map((preset) => {
-                const selected = activePreset?.key === preset.key
-                return (
-                  <button
-                    key={preset.key}
-                    type="button"
-                    aria-pressed={selected}
-                    className={`chip min-h-[30px] px-2.5 text-caption ${selected ? 'chip-on' : ''}`}
-                    onClick={() =>
-                      setPresetByMode((prev) => ({
-                        ...prev,
-                        [mode]: selected ? 'auto' : preset.key,
-                      }))
-                    }
-                  >
-                    {preset.label_zh}
-                  </button>
-                )
-              })}
             </div>
+          ))}
+
+        <div className="space-y-2">
+          <div className="label">场景氛围</div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="快捷场景预设">
+            <button
+              type="button"
+              aria-pressed={!activePreset}
+              className={`chip min-h-[30px] px-2.5 text-caption ${!activePreset ? 'chip-on' : ''}`}
+              onClick={() => {
+                setPresetByMode((prev) => ({ ...prev, [mode]: 'auto' }))
+              }}
+            >
+              智能匹配
+            </button>
+            {modePresets.map((preset) => {
+              const selected = activePreset?.key === preset.key
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  aria-pressed={selected}
+                  className={`chip min-h-[30px] px-2.5 text-caption ${selected ? 'chip-on' : ''}`}
+                  onClick={() =>
+                    setPresetByMode((prev) => ({
+                      ...prev,
+                      [mode]: selected ? 'auto' : preset.key,
+                    }))
+                  }
+                >
+                  {preset.label_zh}
+                </button>
+              )
+            })}
           </div>
+        </div>
 
-          <label className="flex items-center gap-2 text-caption font-semibold text-fg-secondary cursor-pointer">
-            <input
-              type="checkbox"
-              checked={setAsCover}
-              onChange={(e) => setSetAsCover(e.target.checked)}
-              className="accent-accent w-4 h-4"
-            />
-            生成完成后自动设为画册展示封面
-          </label>
+        <label className="flex items-center gap-2 text-caption font-semibold text-fg-secondary cursor-pointer">
+          <input
+            type="checkbox"
+            checked={setAsCover}
+            onChange={(e) => setSetAsCover(e.target.checked)}
+            className="accent-accent w-4 h-4"
+          />
+          生成完成后自动设为画册展示封面
+        </label>
 
-          {me?.settings?.ai_enabled === false && (
-            <p className="text-caption text-fg-secondary">
-              云端 AI 已关闭，可在「我的」中开启。
-            </p>
-          )}
-          <button
-            type="button"
-            className="btn-violet w-full"
-            disabled={!canRender || running || me?.settings?.ai_enabled === false}
-            onClick={() => void triggerRender()}
-          >
-            {running ? <AiSpinner size={15} /> : <Sparkles size={15} strokeWidth={2.2} />}
-            {!canRender ? '请先保存画布修改再生成' : submitting
-              ? '提交渲染任务...'
-              : running
-                ? 'AI渲染中'
-                : '生成 AI 效果图'}
-          </button>
+        {me?.settings?.ai_enabled === false && (
+          <p className="text-caption text-fg-secondary">
+            云端 AI 已关闭，可在「我的」中开启。
+          </p>
+        )}
+        <button
+          type="button"
+          className="btn-violet w-full"
+          disabled={!canRender || running || me?.settings?.ai_enabled === false}
+          onClick={() => void triggerRender()}
+        >
+          {running ? <AiSpinner size={15} /> : <Sparkles size={15} strokeWidth={2.2} />}
+          {!canRender ? '请先保存画布修改再生成' : submitting
+            ? '提交渲染任务...'
+            : running
+              ? 'AI渲染中'
+              : '生成 AI 效果图'}
+        </button>
 
-          {error && (
-            <p role="alert" className="text-danger text-caption font-bold">
-              {error}
-            </p>
-          )}
+        {error && (
+          <p role="alert" className="text-danger text-caption font-bold">
+            {error}
+          </p>
+        )}
 
-          {showLiveStage && (
-            <AiRenderPreviewStage
-              mode={activeMode}
-              usedPortrait={
-                pendingRender ? Boolean(pendingRender.used_portrait) : activeMode === 'model' && hasPortrait && usePortrait
-              }
-              progress={primaryActiveJob?.progress}
-              status={primaryActiveJob?.status || pendingRender?.status}
-              queuePosition={primaryActiveJob?.queue_position}
-              startedAt={primaryActiveJob?.started_at || primaryActiveJob?.created_at}
-            />
-          )}
+        {showLiveStage && (
+          <AiRenderPreviewStage
+            mode={activeMode}
+            usedPortrait={
+              pendingRender ? Boolean(pendingRender.used_portrait) : activeMode === 'model' && hasPortrait && usePortrait
+            }
+            progress={primaryActiveJob?.progress}
+            status={primaryActiveJob?.status || pendingRender?.status}
+            queuePosition={primaryActiveJob?.queue_position}
+            startedAt={primaryActiveJob?.started_at || primaryActiveJob?.created_at}
+          />
+        )}
 
-          {!showLiveStage && previewRender?.image_urls?.large && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="label shrink-0">
-                    {previewRender.mode === 'model'
-                      ? previewRender.used_portrait
-                        ? 'PERSONAL TRY-ON'
-                        : 'MODEL LOOKBOOK'
-                      : 'FLATLAY EDITORIAL'}
-                  </span>
-                  {previewRender.scene_label && (
-                    <span className="text-[11px] font-semibold text-fg-tertiary truncate">
-                      · {previewRender.scene_label}
-                    </span>
-                  )}
-                </div>
-                <div className="flex gap-2 shrink-0">
-                  {featuredId ? (
-                    <button
-                      type="button"
-                      className="btn-text text-caption"
-                      onClick={() => void applyCover(null)}
-                    >
-                      恢复拼贴封面
-                    </button>
-                  ) : null}
-                  {!previewRender.is_featured && (
-                    <button
-                      type="button"
-                      className="btn-text text-caption text-accent-fg"
-                      onClick={() => void applyCover(previewRender.id)}
-                    >
-                      设为画册封面
-                    </button>
-                  )}
-                </div>
-              </div>
+        {!showLiveStage && previewRender?.image_urls?.large && (
+          <div className="rounded-xl border-2 border-line-hard bg-elevated overflow-hidden shadow-hard-sm">
+            <div className="relative">
               <ItemThumb
                 src={previewRender.image_urls.large || previewRender.image_urls.medium}
                 alt="AI 搭配效果图"
                 className="aspect-[3/4] w-full"
+                borderless
                 fit="cover"
               />
+              {previewRender.is_featured && (
+                <span className="absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent text-[#0b0c0f] border border-[#0b0c0f] shadow-hard-sm text-[11px] font-extrabold">
+                  <Check size={12} strokeWidth={3} aria-hidden="true" />
+                  当前封面
+                </span>
+              )}
             </div>
-          )}
 
-          {renders.length > 0 && (
-            <div className="space-y-2">
+            {confirmDeleteId === previewRender.id ? (
+              <div
+                role="alert"
+                className="px-3 py-2.5 border-t-2 border-line-hard bg-[color-mix(in_srgb,var(--semantic-danger)_10%,var(--bg-elevated))] flex items-center justify-between gap-2 min-h-[62px]"
+              >
+                <span className="text-caption font-bold text-danger leading-snug">
+                  {previewRender.is_featured
+                    ? '删除后将恢复拼贴封面，确认？'
+                    : '确认删除这张效果图？无法恢复'}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[36px] px-3 text-caption"
+                    disabled={Boolean(deletingId)}
+                    onClick={() => setConfirmDeleteId(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger pressable min-h-[36px] px-3 text-caption"
+                    disabled={Boolean(deletingId)}
+                    onClick={() => void confirmDeleteRender(previewRender.id)}
+                  >
+                    {deletingId === previewRender.id ? '删除中...' : '确认删除'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="p-2.5 border-t-2 border-line-hard bg-elevated flex items-center gap-2 min-h-[62px]">
+                {previewRender.is_featured ? (
+                  <button
+                    type="button"
+                    className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
+                    disabled={coverBusy || Boolean(deletingId)}
+                    onClick={() => void applyCover(null)}
+                  >
+                    <RotateCcw size={15} strokeWidth={2.2} className="text-fg-secondary shrink-0" aria-hidden="true" />
+                    {coverBusy ? '切换中...' : '恢复拼贴封面'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-tone="lime"
+                    className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
+                    disabled={coverBusy || Boolean(deletingId)}
+                    onClick={() => void applyCover(previewRender.id)}
+                  >
+                    <Check size={15} strokeWidth={2.5} className="text-accent-fg shrink-0" aria-hidden="true" />
+                    {coverBusy ? '切换中...' : '设为画册封面'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-fg-secondary hover:text-danger hover:border-danger"
+                  aria-label="删除当前效果图"
+                  disabled={coverBusy || Boolean(deletingId)}
+                  onClick={() => setConfirmDeleteId(previewRender.id)}
+                >
+                  <Trash2 size={15} strokeWidth={2.2} aria-hidden="true" />
+                  删除
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {renders.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
               <div className="label">已生成记录 ({renders.length})</div>
-              <div className="grid grid-cols-3 gap-2">
-                {renders.map((r) => (
+              <span className="text-[11px] font-semibold text-fg-tertiary">
+                {featuredId
+                  ? renders.length > 1
+                    ? '点缩略图预览并切换封面'
+                    : '已设为画册封面'
+                  : '当前列表展示拼贴封面'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {renders.map((r) => {
+                const isSelected = previewRender?.id === r.id
+                return (
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() => setPreviewId(r.id)}
-                    className={`relative rounded-lg overflow-hidden border-2 text-left ${
-                      previewRender?.id === r.id ? 'border-accent' : 'border-line-strong'
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setPreviewId(r.id)
+                      setConfirmDeleteId(null)
+                    }}
+                    className={`relative rounded-lg overflow-hidden border-2 text-left transition-colors ${
+                      isSelected
+                        ? 'border-accent'
+                        : r.is_featured
+                          ? 'border-[color-mix(in_srgb,var(--accent)_55%,var(--line-strong))]'
+                          : 'border-line-strong'
                     }`}
                   >
                     <ItemThumb src={r.image_urls?.thumb} alt={r.mode} className="aspect-[3/4]" borderless fit="cover" />
-                    <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#0b0c0f]/80 text-[#f6f7f2] text-[9px] font-bold">
+                    <span className="absolute top-1 left-1 z-10 px-1.5 py-0.5 rounded bg-[#0b0c0f]/80 text-[#f6f7f2] text-[9px] font-bold">
                       {r.mode === 'model' ? (r.used_portrait ? '本人上身' : '上身') : '平铺'}
                     </span>
                     {r.is_featured && (
-                      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-accent text-[#0b0c0f] text-[9px] font-extrabold">
+                      <span className="absolute bottom-1 right-1 z-10 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-accent text-[#0b0c0f] border border-[#0b0c0f] text-[9px] font-extrabold">
+                        <Check size={9} strokeWidth={3} />
                         封面
                       </span>
                     )}
@@ -1514,11 +1752,11 @@ function OutfitAiRenderSheet({
                       />
                     )}
                   </button>
-                ))}
-              </div>
+                )
+              })}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   )

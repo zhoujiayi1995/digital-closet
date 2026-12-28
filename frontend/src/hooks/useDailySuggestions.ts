@@ -47,13 +47,13 @@ function resolveStaleTime(data?: DailySuggestionsResponse): number {
  */
 export function usePrewarmDailySuggestions(userId?: string | null, aiEnabled?: boolean) {
   const qc = useQueryClient()
-  const prevAiRef = useRef<boolean | undefined>(undefined)
+  const prevAiRef = useRef<{ userId: string; enabled: boolean | undefined } | null>(null)
 
   useEffect(() => {
+    const prev = prevAiRef.current
+    prevAiRef.current = userId ? { userId, enabled: aiEnabled } : null
     if (!userId || !aiEnabled) return
-    const prevAi = prevAiRef.current
-    prevAiRef.current = aiEnabled
-    const aiJustEnabled = prevAi === false && aiEnabled === true
+    const aiJustEnabled = prev?.userId === userId && prev.enabled === false
 
     let cancelled = false
     const run = async () => {

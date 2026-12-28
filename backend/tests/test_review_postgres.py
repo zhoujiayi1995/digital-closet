@@ -151,8 +151,8 @@ async def test_quota_failure_preserves_saved_outfit_and_put_returns_new_layers(d
     sessions, cfg, uid, iid = db
 
     class OverQuota:
-        async def incr(self, key):
-            return cfg.IMAGE_GEN_DAILY_LIMIT_PER_USER + 1
+        async def eval(self, *args):
+            return 0
 
     async with sessions() as session:
         svc = OutfitService(session, cfg, JobService(session, cfg), uid, redis=OverQuota())
@@ -405,7 +405,18 @@ async def test_disabled_ai_uses_rules_and_adoption_is_local(db):
         # Even with AI re-enabled, plain save must not submit a paid render.
         (await session.get(UserSettings, uid)).ai_enabled = True
         await session.commit()
-        saved = await svc.adopt(sid, UUID(suggestion["outfits"][0]["id"]), {"action": "save"})
+        oid = UUID(suggestion["outfits"][0]["id"])
+
+    async def adopt():
+        async with sessions() as session:
+            svc = StylingService(session, cfg, NoCloud(), None, JobService(session, cfg), uid)
+            return await svc.adopt(sid, oid, {"action": "save"})
+
+    saved, duplicate = await asyncio.gather(adopt(), adopt())
+    assert saved["id"] == duplicate["id"]
+    async with sessions() as session:
+        assert await session.scalar(select(func.count(Outfit.id)).where(Outfit.user_id == uid)) == 1
+        assert await session.scalar(select(func.count(Job.id)).where(Job.target_id == UUID(saved["id"]))) == 1
         assert "ai_render_job_id" not in saved
         assert await session.scalar(select(OutfitRender).where(OutfitRender.user_id == uid)) is None
 
@@ -1115,3 +1126,862 @@ async def test_facets_pending_count_tracks_active_uncategorized_items(db):
         res = await ItemService(session, cfg, None, None, uid).facets()
         assert res["pending_count"] == 2
         assert all(c["id"] < 900 for c in res["categories"])
+
+
+async def test_deleted_item_hidden_from_outfit_and_cover_refreshed(db, tmp_path):
+    from app.domain.enums import CoverStatus, JobStatus, JobType
+    from app.models.outfit import OutfitLayer
+    from app.workers.handlers.segmentation import run_cover
+
+    class RecordingStorage(LocalFsProvider):
+        def __init__(self, root: str):
+            super().__init__(root)
+            self.read_keys: list[str] = []
+
+        async def get(self, key: str) -> bytes:
+            self.read_keys.append(key)
+            return await super().get(key)
+
+    sessions, cfg, uid, iid = db
+    storage = RecordingStorage(str(tmp_path))
+    await storage.put("test.jpg", sample_photo(), "image/jpeg")
+    await storage.put("second.jpg", sample_photo(), "image/jpeg")
+
+    aid2, iid2 = uuid4(), uuid4()
+    async with sessions() as session:
+        session.add(
+            ImageAsset(
+                id=aid2,
+                user_id=uid,
+                kind="original",
+                storage_key="second.jpg",
+                mime_type="image/jpeg",
+                width=64,
+                height=64,
+                file_size=128,
+            )
+        )
+        await session.flush()
+        session.add(
+            Item(
+                id=iid2,
+                user_id=uid,
+                category_id=211,
+                status="active",
+                original_image_id=aid2,
+                name="黑色下装",
+            )
+        )
+        deleted_outfit = Outfit(
+            user_id=uid,
+            name="已删穿搭",
+            deleted_at=datetime.now(UTC),
+            layers=[
+                OutfitLayer(item_id=iid2, z_index=1, pos_x=200, pos_y=200, width=100, height=100),
+            ],
+        )
+        session.add(deleted_outfit)
+        await session.commit()
+
+        jobs = JobService(session, cfg)
+        outfit_svc = OutfitService(session, cfg, jobs, uid)
+        created = await outfit_svc.create(
+            {
+                "name": "日常搭配",
+                "layers": [
+                    {"item_id": str(iid), "pos_x": 300, "pos_y": 300, "width": 200, "height": 200},
+                    {"item_id": str(iid2), "pos_x": 300, "pos_y": 700, "width": 200, "height": 200},
+                ],
+            }
+        )
+        oid = UUID(created["id"])
+
+        # Mark initial cover job succeeded so subsequent refresh jobs are distinct.
+        init_job = await session.get(Job, UUID(created["cover_job_id"]))
+        init_job.status = JobStatus.SUCCEEDED
+        outfit = await session.get(Outfit, oid)
+        outfit.cover_status = CoverStatus.SUCCEEDED
+        await session.commit()
+
+        item_svc = ItemService(session, cfg, ImageService(cfg, storage), jobs, uid)
+        deleted = await item_svc.soft_delete(iid2)
+        assert deleted["affected_outfits"] == 1
+
+        queued_jobs = (
+            await session.execute(
+                select(Job).where(
+                    Job.user_id == uid,
+                    Job.job_type == JobType.OUTFIT_COVER_RENDER,
+                    Job.status == JobStatus.QUEUED,
+                )
+            )
+        ).scalars().all()
+        assert [j.target_id for j in queued_jobs] == [oid]
+
+        await session.refresh(outfit)
+        assert outfit.cover_status == CoverStatus.PENDING
+
+        listed = await outfit_svc.list_outfits({})
+        assert len(listed["items"]) == 1
+        assert listed["items"][0]["item_count"] == 1
+
+        detail = await outfit_svc.detail(oid)
+        by_item = {layer["item_id"]: layer for layer in detail["layers"]}
+        assert by_item[str(iid)]["missing"] is False
+        assert by_item[str(iid2)]["missing"] is True
+        assert by_item[str(iid2)]["item"] is None
+
+        delete_job = queued_jobs[0]
+        await run_cover(session, cfg, delete_job, {"storage_provider": storage})
+        delete_job.status = JobStatus.SUCCEEDED
+        await session.commit()
+        assert storage.read_keys == ["test.jpg"]
+        await session.refresh(outfit)
+        assert outfit.cover_status == CoverStatus.SUCCEEDED
+
+        await item_svc.restore(iid2, UUID(deleted["undo_token"]))
+        restore_jobs = (
+            await session.execute(
+                select(Job).where(
+                    Job.user_id == uid,
+                    Job.job_type == JobType.OUTFIT_COVER_RENDER,
+                    Job.status == JobStatus.QUEUED,
+                )
+            )
+        ).scalars().all()
+        assert [j.target_id for j in restore_jobs] == [oid]
+
+        listed_after_restore = await outfit_svc.list_outfits({})
+        assert listed_after_restore["items"][0]["item_count"] == 2
+
+        storage.read_keys.clear()
+        await run_cover(session, cfg, restore_jobs[0], {"storage_provider": storage})
+        restore_jobs[0].status = JobStatus.SUCCEEDED
+        await session.commit()
+        assert set(storage.read_keys) == {"test.jpg", "second.jpg"}
+
+        # Consecutive deletes coalesce into a single queued cover refresh job.
+        await item_svc.soft_delete(iid)
+        await item_svc.soft_delete(iid2)
+        coalesced_jobs = (
+            await session.execute(
+                select(Job).where(
+                    Job.user_id == uid,
+                    Job.job_type == JobType.OUTFIT_COVER_RENDER,
+                    Job.status == JobStatus.QUEUED,
+                )
+            )
+        ).scalars().all()
+        assert [j.target_id for j in coalesced_jobs] == [oid]
+        assert (await outfit_svc.list_outfits({}))["items"][0]["item_count"] == 0
+
+
+async def test_refresh_rotation_is_atomic_and_replay_only_revokes_one_login(db):
+    from sqlalchemy import update
+
+    from app.core.security import hash_token
+    from app.models.user import RefreshToken
+    from app.services.auth_service import AuthService
+
+    sessions, cfg, uid, _ = db
+    cfg.APP_SECRET_KEY = secrets.token_hex(32)
+    async with sessions() as session:
+        svc = AuthService(session, cfg)
+        user = await session.get(User, uid)
+        first = (await svc._issue(user, "browser"))["refresh_token"]
+        other = (await svc._issue(user, "phone"))["refresh_token"]
+        await session.commit()
+
+    async def rotate(token):
+        async with sessions() as session:
+            try:
+                return (await AuthService(session, cfg).refresh(token, "browser"))["refresh_token"]
+            except AppError as exc:
+                return exc.code
+
+    results = await asyncio.gather(rotate(first), rotate(first))
+    assert results.count("REFRESH_IN_PROGRESS") == 1
+    current = next(r for r in results if r != "REFRESH_IN_PROGRESS")
+    assert current.count(".") == 2
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(RefreshToken).where(
+            RefreshToken.user_id == uid, RefreshToken.revoked_at.is_(None)
+        )) == 2
+        await session.execute(update(RefreshToken).where(
+            RefreshToken.token_hash == hash_token(first)
+        ).values(revoked_at=datetime.now(UTC) - timedelta(minutes=1)))
+        await session.commit()
+    assert await rotate(first) == "REFRESH_TOKEN_INVALID"
+    assert await rotate(current) == "REFRESH_TOKEN_INVALID"
+    assert (await rotate(other)).count(".") == 2
+
+
+@pytest.mark.parametrize("inactive", ["deleted", "disabled"])
+async def test_disabled_users_cannot_rotate_refresh_token(db, inactive):
+    from app.services.auth_service import AuthService
+
+    sessions, cfg, uid, _ = db
+    cfg.APP_SECRET_KEY = secrets.token_hex(32)
+    async with sessions() as session:
+        svc = AuthService(session, cfg)
+        user = await session.get(User, uid)
+        token = (await svc._issue(user, "browser"))["refresh_token"]
+        if inactive == "disabled":
+            user.is_active = False
+        else:
+            user.deleted_at = datetime.now(UTC)
+        await session.commit()
+        with pytest.raises(AppError) as err:
+            await svc.refresh(token, "browser")
+        assert err.value.http_status == 401
+
+
+async def test_auth_http_cookie_only_and_logout(db):
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI
+
+    from app.api.v1 import auth
+    from app.core.errors import app_error_handler
+    from app.db import get_session
+    from app.deps import redis_dep, settings_dep
+
+    sessions, cfg, _, _ = db
+    cfg.APP_SECRET_KEY = secrets.token_hex(32)
+    app = FastAPI()
+    app.include_router(auth.router, prefix="/api/v1")
+    app.add_exception_handler(AppError, app_error_handler)
+
+    async def session_dep():
+        async with sessions() as session:
+            yield session
+
+    redis = AsyncMock()
+    redis.incr.return_value = 1
+    app.dependency_overrides[get_session] = session_dep
+    app.dependency_overrides[settings_dep] = lambda: cfg
+    app.dependency_overrides[redis_dep] = lambda: redis
+    credentials = {"email": f"{uuid4()}@example.com", "password": secrets.token_hex(12) + "a1"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://test") as client:
+        for action in ["register", "login", "refresh"]:
+            result = await client.post(
+                f"/api/v1/auth/{action}", json=credentials if action != "refresh" else None
+            )
+            assert result.is_success, result.text
+            assert "refresh_token" not in result.json() and result.json()["access_token"]
+            assert "HttpOnly" in result.headers["set-cookie"]
+            assert "Path=/api" in result.headers["set-cookie"]
+            assert result.headers["cache-control"] == "no-store"
+        token = client.cookies["refresh_token"]
+        redis.incr.return_value = 61
+        assert (await client.post("/api/v1/auth/refresh")).status_code == 429
+        redis.incr.return_value = 1
+        logout = await client.post("/api/v1/auth/logout")
+        assert logout.status_code == 204 and "Max-Age=0" in logout.headers["set-cookie"]
+        assert "refresh_token" not in client.cookies
+        replay = await client.post("/api/v1/auth/refresh", json={"refresh_token": token})
+        assert replay.status_code == 401
+
+
+async def test_feedback_ownership_membership_and_legacy_rows(db):
+    from app.models.ai import AIFeedback, AISuggestion, AISuggestionItem, AISuggestionOutfit
+    from app.services.styling_service import StylingService
+
+    sessions, cfg, uid, iid = db
+    other, foreign_item, unrelated = uuid4(), uuid4(), uuid4()
+    async with sessions() as session:
+        session.add(User(id=other, email=f"{other}@example.com", password_hash="test"))
+        await session.flush()
+        session.add_all([
+            Item(id=foreign_item, user_id=other, category_id=111),
+            Item(id=unrelated, user_id=uid, category_id=111),
+        ])
+        await session.flush()
+
+        def outfit(owner, item):
+            row = AISuggestionOutfit(
+                id=uuid4(), title="test", reason="test", display_order=1,
+                items=[AISuggestionItem(item_id=item, slot="top")],
+            )
+            session.add(AISuggestion(
+                user_id=owner, target_date=date.today(), request_context={}, provider="test",
+                model_name="test", generation_mode="rule", outfits=[row],
+            ))
+            return row.id
+
+        mine, theirs = outfit(uid, iid), outfit(other, foreign_item)
+        await session.commit()
+        svc = StylingService(session, cfg, None, None, None, uid)
+        for oid, item in [(theirs, None), (mine, unrelated), (mine, foreign_item)]:
+            with pytest.raises(AppError) as err:
+                await svc.feedback({"suggestion_outfit_id": oid, "sentiment": "dislike",
+                                    "reason_code": "item_disliked", "disliked_item_id": item})
+            assert err.value.http_status == 422
+        session.add_all([
+            AIFeedback(user_id=uid, suggestion_outfit_id=theirs, sentiment="like"),
+            AIFeedback(user_id=uid, suggestion_outfit_id=mine, sentiment="dislike", disliked_item_id=unrelated),
+        ])
+        await session.commit()
+        await svc.feedback({"sentiment": "dislike", "suggestion_outfit_id": mine,
+                            "reason_code": "item_disliked", "disliked_item_id": iid})
+        signals = await svc._load_feedback_signals()
+        assert set(signals["item_mult"]) == {iid}
+        assert signals["item_mult"][iid] < 1
+
+
+async def test_image_link_respects_item_delete_and_restore(db, tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+
+    from app.api.v1.images import _serve
+    from app.core.security import sign_image_url
+
+    sessions, cfg, uid, iid = db
+    cfg.STORAGE_LOCAL_ROOT = str(tmp_path)
+    (tmp_path / "test.jpg").write_bytes(b"original")
+    async with sessions() as session:
+        item = await session.get(Item, iid)
+        aid = item.original_image_id
+        params = parse_qs(urlsplit(sign_image_url(cfg, aid, "original", uid, expires_in=120)).query)
+
+        async def read():
+            return await _serve(aid, "original", params["sig"][0], int(params["exp"][0]), session, cfg)
+
+        result = await read()
+        assert result.body == b"original"
+        assert "private" in result.headers["cache-control"]
+        assert int(result.headers["cache-control"].split("max-age=")[1].split(",")[0]) <= 120
+        svc = ItemService(session, cfg, None, None, uid)
+        deleted = await svc.soft_delete(iid)
+        with pytest.raises(AppError) as exc:
+            await read()
+        assert exc.value.http_status == 404
+        await svc.restore(iid, UUID(deleted["undo_token"]))
+        assert (await read()).body == b"original"
+
+
+async def test_tag_counts_batch_atomicity_and_restore(db):
+    from app.models.item import Tag
+
+    sessions, cfg, uid, iid = db
+    second = uuid4()
+    long = "长" * 20
+    async with sessions() as session:
+        svc = ItemService(session, cfg, None, JobService(session, cfg), uid)
+        session.add(Item(id=second, user_id=uid, category_id=200, status="active", name="pants"))
+        await session.commit()
+
+        async def counts():
+            return dict((await session.execute(
+                select(Tag.name, Tag.usage_count).where(Tag.user_id == uid)
+            )).all())
+
+        for _ in range(2):
+            row = await svc.patch(iid, {"tags": ["  通勤", "通勤", " ", long + "1", long + "2"]})
+            assert {t["name"] for t in row["tags"]} == {"通勤", long}
+            assert await counts() == {"通勤": 1, long: 1}
+
+        for action in ("add_tags", "remove_tags", "delete", "update_status"):
+            with pytest.raises(AppError) as err:
+                await svc.batch([iid, uuid4()], action, {"tags": ["通勤", "日常"], "status": "stored"})
+            assert err.value.http_status == 404
+            await session.rollback()
+        assert await counts() == {"通勤": 1, long: 1}
+        assert (await session.get(Item, iid)).status == "active"
+        await svc.batch([iid, second, iid], "add_tags", {"tags": ["通勤", "通勤"]})
+        assert await counts() == {"通勤": 2, long: 1}
+        await svc.batch([iid, second], "remove_tags", {"tags": [long]})
+        assert await counts() == {"通勤": 2, long: 0}
+        deleted = await svc.soft_delete(iid)
+        assert await counts() == {"通勤": 1, long: 0}
+        await svc.restore(iid, UUID(deleted["undo_token"]))
+        assert await counts() == {"通勤": 2, long: 0}
+        await svc.patch(second, {"tags": []})
+        assert await counts() == {"通勤": 1, long: 0}
+
+
+async def test_deferred_publish_and_single_claim(db, monkeypatch):
+    from app.workers.handlers import segmentation
+
+    sessions, cfg, uid, iid = db
+    deliveries = []
+    executions = []
+
+    class Queue:
+        async def enqueue_job(self, fn, jid, *, _job_id):
+            deliveries.append((fn, jid, _job_id))
+            if len(deliveries) == 1:
+                raise ConnectionError("offline")
+
+    async def recognize(session, settings, job, ctx):
+        executions.append(job.id)
+        await asyncio.sleep(0.03)
+
+    queue = Queue()
+    monkeypatch.setattr(segmentation, "get_settings", lambda: cfg)
+    monkeypatch.setattr(segmentation, "run_attributes", recognize)
+    ctx = {"session_factory": sessions, "arq": queue}
+    async with sessions() as session:
+        job = await JobService(session, cfg, queue).enqueue(
+            user_id=uid, job_type="attribute_recognition", target_type="item", target_id=iid
+        )
+        job.next_dispatch_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+    await asyncio.gather(segmentation.recover_jobs(ctx), segmentation.recover_jobs(ctx))
+    jid = str(job.id)
+    assert [d for d in deliveries if d[1] == jid] == [("dispatch_job", jid, f"job:{jid}:0")] * 2
+    claims = await asyncio.gather(*(segmentation.process_job(ctx, jid) for _ in range(2)))
+    assert sorted(claims) == [False, True]
+    assert not await segmentation.process_job(ctx, jid)
+    assert executions == [job.id]
+    async with sessions() as session:
+        saved = await session.get(Job, job.id)
+        assert saved.status == "succeeded" and saved.attempt == 1
+
+
+@pytest.mark.parametrize("state", ["processing", "queued", "retry"])
+async def test_expired_jobs_and_local_cover_retry(db, monkeypatch, state):
+    from app.workers.handlers import segmentation
+
+    sessions, cfg, uid, iid = db
+    cfg.JOB_MAX_ATTEMPTS = 2
+    monkeypatch.setattr(segmentation, "get_settings", lambda: cfg)
+
+    async def fail(*args):
+        raise OSError("temporary storage error")
+
+    monkeypatch.setattr(segmentation, "run_cover", fail)
+    ctx = {"session_factory": sessions, "arq": None}
+    async with sessions() as session:
+        created = await OutfitService(session, cfg, JobService(session, cfg), uid).create(outfit_body(iid))
+        jid = created["cover_job_id"]
+        job = await session.get(Job, UUID(jid))
+        if state != "retry":
+            job.status = state
+            job.created_at = job.started_at = datetime.now(UTC) - timedelta(minutes=25)
+            job.next_dispatch_at = None
+            await session.commit()
+    if state == "retry":
+        assert await segmentation.process_job({**ctx, "job_id": f"job:{jid}:0"}, jid)
+        assert not await segmentation.process_job({**ctx, "job_id": f"job:{jid}:0"}, jid)
+        assert await segmentation.process_job({**ctx, "job_id": f"job:{jid}:1"}, jid)
+    else:
+        await segmentation.recover_jobs(ctx)
+    async with sessions() as session:
+        job = await session.get(Job, UUID(jid))
+        assert job.status == ("failed" if state == "retry" else "timeout")
+        assert job.finished_at and job.error_code
+        assert (await session.get(Outfit, UUID(created["id"]))).cover_status == "failed"
+
+
+async def test_upload_rolls_back_all_photos_and_jobs_before_publication(db, tmp_path, monkeypatch):
+    sessions, cfg, uid, _ = db
+    images = ImageService(cfg, LocalFsProvider(str(tmp_path)))
+    delivered = []
+
+    class Queue:
+        async def enqueue_job(self, *args, **kwargs):
+            delivered.append(args)
+
+    async with sessions() as session:
+        jobs = JobService(session, cfg, Queue())
+        stage = jobs.stage
+        calls = 0
+
+        async def stage_one(**kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("staging failed")
+            return await stage(**kwargs)
+
+        monkeypatch.setattr(jobs, "stage", stage_one)
+        service = ItemService(session, cfg, images, jobs, uid)
+        with pytest.raises(RuntimeError, match="staging failed"):
+            await service.upload([(sample_photo(), "a.jpg"), (sample_photo(), "b.jpg")])
+
+    async with sessions() as session:
+        assert await session.scalar(select(func.count(Item.id)).where(Item.user_id == uid)) == 1
+        assert await session.scalar(select(func.count(Job.id)).where(Job.user_id == uid)) == 0
+    assert not delivered
+    assert not any(p.is_file() for p in tmp_path.rglob("*"))
+
+
+async def test_partial_thumbnail_write_is_cleaned_up(db, tmp_path):
+    sessions, cfg, uid, _ = db
+
+    class Storage(LocalFsProvider):
+        async def put(self, key, data, content_type):
+            stored = await super().put(key, data, content_type)
+            if content_type == "image/webp":
+                raise OSError("interrupted")
+            return stored
+
+    async with sessions() as session:
+        images = ImageService(cfg, Storage(str(tmp_path)))
+        svc = ItemService(session, cfg, images, JobService(session, cfg), uid)
+        with pytest.raises(OSError, match="interrupted"):
+            await svc.upload([(sample_photo(), "a.jpg")])
+        assert not any(p.is_file() for p in tmp_path.rglob("*"))
+
+
+async def test_concurrent_resegment_reserves_quota_once(db):
+    sessions, cfg, uid, iid = db
+    cfg.SEGMENTATION_PROVIDER = "image_gen"
+    cfg.IMAGE_GEN_ENABLED = True
+    reservations = []
+
+    class Quota:
+        async def eval(self, script, numkeys, key, amount, limit, ttl):
+            reservations.append((key, amount))
+            return 1
+
+    async def request():
+        async with sessions() as session:
+            svc = ItemService(session, cfg, None, JobService(session, cfg), uid, redis=Quota())
+            return await svc.resegment(iid, allow_cloud=True)
+
+    first, duplicate = await asyncio.gather(request(), request())
+    assert first["job_id"] == duplicate["job_id"]
+    assert len(reservations) == 1 and reservations[0][1] == 1
+
+
+async def test_provider_timeout_finishes_segmentation_without_resubmission(db, monkeypatch):
+    from app.providers.segmentation.base import SegmentationTimeout
+    from app.workers.handlers import segmentation
+
+    sessions, cfg, uid, iid = db
+
+    async def timeout(*args):
+        raise SegmentationTimeout()
+
+    monkeypatch.setattr(segmentation, "get_settings", lambda: cfg)
+    monkeypatch.setattr(segmentation, "run_segmentation", timeout)
+    async with sessions() as session:
+        item = await session.get(Item, iid)
+        item.status = "processing"
+        item.segmentation_status = "pending"
+        job = await JobService(session, cfg).enqueue(
+            user_id=uid, job_type="segmentation", target_type="item", target_id=iid
+        )
+
+    ctx = {"session_factory": sessions}
+    assert await segmentation.process_job(ctx, str(job.id))
+    assert not await segmentation.process_job(ctx, str(job.id))
+    async with sessions() as session:
+        saved = await session.get(Job, job.id)
+        assert saved.status == "timeout" and saved.error_code == "SEGMENTATION_TIMEOUT"
+        assert saved.attempt == 1
+        item = await session.get(Item, iid)
+        assert item.segmentation_status == "failed" and item.status == "review_failed"
+
+
+async def test_clear_user_data_wipes_all_records_preserves_account_portrait_and_isolates_other_users(
+    db, tmp_path
+):
+    from app.models.ai import AIFeedback, AISuggestion, AISuggestionItem, AISuggestionOutfit
+    from app.models.assistant import (
+        AssistantDailySuggestion,
+        AssistantMessage,
+        AssistantSession,
+        WardrobeNote,
+    )
+    from app.models.item import ItemTag, Tag
+    from app.models.outfit import OutfitLayer
+    from app.models.user import RefreshToken
+    from app.models.wear_log import WearLog, WearLogItem
+    from app.services.user_data_service import UserDataService
+
+    sessions, cfg, uid, iid = db
+    other_uid = uuid4()
+    storage = LocalFsProvider(str(tmp_path))
+    images = ImageService(cfg, storage)
+
+    async def put_asset(session, owner_id: UUID, kind: str, name: str) -> ImageAsset:
+        asset_id = uuid4()
+        orig_key = f"{owner_id}/{name}_orig.jpg"
+        thumb_key = f"{owner_id}/{name}_200.webp"
+        await storage.put(orig_key, b"orig-bytes", "image/jpeg")
+        await storage.put(thumb_key, b"thumb-bytes", "image/webp")
+        asset = ImageAsset(
+            id=asset_id,
+            user_id=owner_id,
+            kind=kind,
+            storage_key=orig_key,
+            mime_type="image/jpeg",
+            width=100,
+            height=100,
+            file_size=10,
+            variants={"200": {"key": thumb_key, "w": 100, "h": 100, "size": 11}},
+        )
+        session.add(asset)
+        await session.flush()
+        return asset
+
+    async with sessions() as session:
+        # Update fixture User A profile + settings + active portrait + refresh token + every data table populated
+        portrait = await put_asset(session, uid, "portrait", "portrait")
+        old_portrait = await put_asset(session, uid, "portrait", "old_portrait")
+        old_portrait.deleted_at = datetime.now(UTC)
+
+        profile = await session.get(UserProfile, uid)
+        profile.nickname = "阿明"
+        profile.portrait_image_id = portrait.id
+        profile.city_name = "上海"
+        profile.onboarding_completed = True
+
+        user_settings = await session.get(UserSettings, uid)
+        user_settings.theme_mode = "light"
+        user_settings.ai_enabled = True
+
+        refresh_token = RefreshToken(
+            id=uuid4(),
+            user_id=uid,
+            token_hash=f"hash-{uuid4()}",
+            expires_at=datetime.now(UTC) + timedelta(days=7),
+        )
+        session.add(refresh_token)
+
+        cutout = await put_asset(session, uid, "cutout", "item_cutout")
+        cover = await put_asset(session, uid, "outfit_cover", "outfit_cover")
+        render_img = await put_asset(session, uid, "outfit_ai_render", "render")
+        attach_img = await put_asset(session, uid, "assistant_attachment", "attach")
+
+        item = await session.get(Item, iid)
+        item.cutout_image_id = cutout.id
+
+        tag = Tag(id=uuid4(), user_id=uid, name="通勤", usage_count=1)
+        session.add(tag)
+        await session.flush()
+        session.add(ItemTag(item_id=iid, tag_id=tag.id))
+
+        outfit = Outfit(
+            id=uuid4(),
+            user_id=uid,
+            name="周一穿搭",
+            cover_image_id=cover.id,
+            cover_status="succeeded",
+        )
+        session.add(outfit)
+        await session.flush()
+        session.add(
+            OutfitLayer(
+                id=uuid4(),
+                outfit_id=outfit.id,
+                item_id=iid,
+                z_index=1,
+                pos_x=100,
+                pos_y=100,
+                width=200,
+                height=200,
+            )
+        )
+        render = OutfitRender(
+            id=uuid4(),
+            user_id=uid,
+            outfit_id=outfit.id,
+            mode="flatlay",
+            status="succeeded",
+            image_asset_id=render_img.id,
+        )
+        session.add(render)
+        await session.flush()
+        outfit.featured_render_id = render.id
+
+        wear_log = WearLog(
+            id=uuid4(),
+            user_id=uid,
+            worn_date=date(2026, 12, 28),
+            log_type="actual",
+            outfit_id=outfit.id,
+        )
+        session.add(wear_log)
+        await session.flush()
+        session.add(WearLogItem(wear_log_id=wear_log.id, item_id=iid, slot="top"))
+
+        suggestion = AISuggestion(
+            id=uuid4(),
+            user_id=uid,
+            target_date=date(2026, 12, 28),
+            request_context={"occasion": "commute"},
+            candidate_item_ids=[iid],
+            provider="rule",
+            model_name="rule",
+            generation_mode="rule",
+            status="succeeded",
+        )
+        session.add(suggestion)
+        await session.flush()
+        sug_outfit = AISuggestionOutfit(
+            id=uuid4(),
+            suggestion_id=suggestion.id,
+            title="推荐一",
+            reason="清爽",
+            display_order=1,
+            adopted_outfit_id=outfit.id,
+        )
+        session.add(sug_outfit)
+        await session.flush()
+        session.add(AISuggestionItem(suggestion_outfit_id=sug_outfit.id, item_id=iid, slot="top"))
+        session.add(
+            AIFeedback(
+                id=uuid4(),
+                user_id=uid,
+                suggestion_outfit_id=sug_outfit.id,
+                sentiment="dislike",
+                disliked_item_id=iid,
+            )
+        )
+
+        note = WardrobeNote(id=uuid4(), user_id=uid, content="偏爱宽松剪裁", source="manual")
+        chat = AssistantSession(id=uuid4(), user_id=uid, title="测试对话", message_count=1)
+        session.add_all([note, chat])
+        await session.flush()
+        session.add(
+            AssistantMessage(
+                id=uuid4(),
+                session_id=chat.id,
+                user_id=uid,
+                role="user",
+                content="今天穿什么？",
+                focused_item_ids=[iid],
+                attachment_image_id=attach_img.id,
+            )
+        )
+        session.add(
+            AssistantDailySuggestion(
+                id=uuid4(),
+                user_id=uid,
+                target_date=date(2026, 12, 28),
+                generation_mode="ai",
+                quick_prompts=[{"tag": "TODAY", "title": "今天穿什么", "text": "帮我推荐"}],
+            )
+        )
+        session.add(
+            Job(
+                id=uuid4(),
+                user_id=uid,
+                job_type="segmentation",
+                status="queued",
+                target_type="item",
+                target_id=iid,
+            )
+        )
+
+        # Populate User B to verify strict cross-user isolation
+        session.add(User(id=other_uid, email=f"{other_uid}@example.com", password_hash="test"))
+        await session.flush()
+        other_asset = await put_asset(session, other_uid, "original", "other_item")
+        other_item = Item(
+            id=uuid4(),
+            user_id=other_uid,
+            name="B 的外套",
+            category_id=111,
+            status="active",
+            original_image_id=other_asset.id,
+            segmentation_status="succeeded",
+        )
+        other_note = WardrobeNote(id=uuid4(), user_id=other_uid, content="B 的笔记", source="manual")
+        session.add_all([other_item, other_note])
+        await session.commit()
+
+        portrait_key = portrait.storage_key
+        portrait_thumb = portrait.variants["200"]["key"]
+        wiped_keys = [
+            old_portrait.storage_key,
+            cutout.storage_key,
+            cover.storage_key,
+            render_img.storage_key,
+            attach_img.storage_key,
+            attach_img.variants["200"]["key"],
+        ]
+        other_key = other_asset.storage_key
+
+    async with sessions() as session:
+        result = await UserDataService(session, images, uid).clear_user_data()
+
+    assert result["ok"] is True
+    assert result["deleted"]["items"] == 1
+    assert result["deleted"]["outfits"] == 1
+    assert result["deleted"]["wear_logs"] == 1
+    assert result["deleted"]["notes"] == 1
+    assert result["deleted"]["assistant_sessions"] == 1
+    # 1 fixture original + 1 old_portrait + cutout + cover + render + attach = 6 (active portrait kept!)
+    assert result["deleted"]["images"] == 6
+
+    # Verify storage cleanup & portrait/other-user preservation on disk
+    assert await storage.exists(portrait_key)
+    assert await storage.exists(portrait_thumb)
+    assert await storage.exists(other_key)
+    for key in wiped_keys:
+        assert not await storage.exists(key)
+
+    async with sessions() as session:
+        # Every user data table for User A is empty
+        for model in (
+            Item,
+            Tag,
+            Outfit,
+            OutfitRender,
+            WearLog,
+            AISuggestion,
+            AIFeedback,
+            WardrobeNote,
+            AssistantSession,
+            AssistantMessage,
+            AssistantDailySuggestion,
+            Job,
+        ):
+            cnt = await session.scalar(select(func.count()).select_from(model).where(model.user_id == uid))
+            assert cnt == 0, f"{model.__name__} not empty"
+
+        assert await session.scalar(select(func.count()).select_from(ItemTag)) == 0
+        assert await session.scalar(select(func.count()).select_from(OutfitLayer)) == 0
+        assert await session.scalar(select(func.count()).select_from(WearLogItem)) == 0
+        assert await session.scalar(select(func.count()).select_from(AISuggestionOutfit)) == 0
+        assert await session.scalar(select(func.count()).select_from(AISuggestionItem)) == 0
+
+        # Active portrait ImageAsset, User, UserProfile, UserSettings, RefreshToken preserved for User A
+        remaining_assets = list(
+            (await session.execute(select(ImageAsset).where(ImageAsset.user_id == uid))).scalars().all()
+        )
+        assert [a.id for a in remaining_assets] == [portrait.id]
+        saved_profile = await session.get(UserProfile, uid)
+        assert saved_profile is not None
+        assert saved_profile.nickname == "阿明"
+        assert saved_profile.portrait_image_id == portrait.id
+        assert saved_profile.city_name == "上海"
+        saved_settings = await session.get(UserSettings, uid)
+        assert saved_settings is not None and saved_settings.theme_mode == "light"
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(RefreshToken).where(RefreshToken.user_id == uid)
+            )
+            == 1
+        )
+
+        # User B is untouched
+        assert (
+            await session.scalar(select(func.count()).select_from(Item).where(Item.user_id == other_uid))
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(WardrobeNote).where(WardrobeNote.user_id == other_uid)
+            )
+            == 1
+        )
+
+        # Idempotent second call succeeds with zero deletions
+        second = await UserDataService(session, images, uid).clear_user_data()
+        assert second == {
+            "ok": True,
+            "deleted": {
+                "items": 0,
+                "outfits": 0,
+                "wear_logs": 0,
+                "notes": 0,
+                "assistant_sessions": 0,
+                "images": 0,
+            },
+        }

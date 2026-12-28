@@ -20,7 +20,7 @@ import {
 import { useUploadStore } from '../../stores/uploadStore'
 import { AiSpinner } from '../ui/AiLoading'
 import { ItemThumb } from '../ui/primitives'
-import { starterLook, type StarterProgress } from '../../lib/starterKit'
+import { randomStarterLook, resolveStarterLook, type StarterProgress } from '../../lib/starterKit'
 
 export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = true, pending = 0 }: {
   progress: StarterProgress
@@ -42,7 +42,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
   const [saving, setSaving] = useState(false)
   const [enablingAi, setEnablingAi] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
-  const [index, setIndex] = useState(0)
+  const [pickedIds, setPickedIds] = useState<string[] | null>(null)
   const { phase, total, missing, target, combinations, hasDress } = progress
   const showAiOptIn = Boolean(
     me &&
@@ -55,7 +55,12 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
   const swap = !pending && combinations > 1
   const preview = !pending && (phase === 'wear' || (phase === 'grow' && (swap || showRecordedLook)))
   const pool = usePickerItems(preview)
-  const look = starterLook(pool.data?.items ?? [], index)
+  const poolItems = pool.data?.items ?? []
+  const look = resolveStarterLook(poolItems, pickedIds)
+  const shuffleLook = () => {
+    const next = randomStarterLook(poolItems, look.map((item) => item.id))
+    setPickedIds(next.length ? next.map((item) => item.id) : null)
+  }
   const recommend = () => navigate('/styling?mode=ai', { state: { guideFrom: from } })
   const mix = () => navigate('/styling', { state: { guideFrom: from } })
   const adjust = onWear ?? (() => navigate('/?pick=items'))
@@ -66,7 +71,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
     setError('')
     try {
       await wearApi.create({ worn_date: today, log_type: 'actual', item_ids: look.map((item) => item.id) })
-      setIndex(0)
+      setPickedIds(null)
     } catch (err) {
       setError(extractApiError(err, '记录失败，请重试'))
     } finally {
@@ -129,7 +134,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
         ? '已有 ' + combinations + ' 种基础组合，再加 ' + (target - total) + ' 件可按场合推荐。'
         : (hasDress ? '再添一件连体装，或一套上装和下装' : '再添一件上装或下装') + '，就能换着搭。',
       action: swap ? '换一套看看' : '继续添加',
-      run: swap ? () => setIndex((i) => i + 1) : onUpload,
+      run: swap ? shuffleLook : onUpload,
     },
     {
       id: 'explore', label: '推荐', icon: Layers,
@@ -193,7 +198,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
       {!pending && phase === 'wear' && (
         <div className="flex justify-around text-caption">
           <button className="btn-text" onClick={adjust}>调整单品</button>
-          {swap && <button className="btn-text" onClick={() => setIndex((i) => i + 1)}>换一套</button>}
+          {swap && <button type="button" className="btn-text" onClick={shuffleLook}>换一套</button>}
           {total >= target && <button className="btn-text" onClick={recommend}>按场合推荐</button>}
         </div>
       )}
@@ -218,7 +223,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
               disabled={enablingAi}
               onClick={() => patchUploadStore({ aiPromptDismissed: true })}
             >
-              暂不开
+              暂时不用
             </button>
           </div>
           <p className="text-caption text-fg-secondary leading-relaxed">

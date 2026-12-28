@@ -14,11 +14,33 @@ docker compose up --build
 
 默认示例无需 AI 密钥即可上传。未配置 `IMAGE_GEN_API_KEY` 或关闭 `IMAGE_GEN_ENABLED` 时，云端抠图自动回退到 `passthrough`，保留原图背景。若要在本机抠图，可安装 `segmentation` 可选依赖并设置 `SEGMENTATION_PROVIDER=rembg_local`。Docker 部署还需将 worker 的 `INSTALL_REMBG` 构建参数设为 `true` 并为模型预留内存。
 
+## 部署与隐私
+
+开发配置默认将 Web、API、PostgreSQL、Redis 绑定至本机回环地址。生产部署使用以下命令，合并后只发布 Web 端口。生产配置使用 Compose 的 `!reset`，先用 `docker compose config --quiet` 对对应文件组合做检查。
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.production.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
+```
+
+- 先备份数据库和图片。生产环境的 `APP_SECRET_KEY` 应独立随机生成，至少 32 个字符。`DB_PASSWORD` 至少 12 个字符，与 `DATABASE_URL` 内的密码保持一致。已有 PostgreSQL 数据卷需要同步修改库内用户密码，改环境变量不会变更已有角色。
+- 在可信的 HTTPS 入口提供服务，配置实际站点的 `CORS_ORIGINS` 与 `APP_BASE_URL`。默认 Web 监听 `127.0.0.1:8080`，可用 `WEB_BIND_ADDRESS` 调整。生产 Cookie 仅通过 HTTPS 发送。
+- 默认链路为 Web 容器中的 Nginx 转发至 API。API 只信任独立网络中的 Web 地址。若网段冲突可调整 `PROXY_NET_PREFIX`。前方还有负载均衡器时，需在 Nginx 配置仅信任该入口的真实 IP 解析，否则限流将使用上游代理地址。仓库的 Caddyfile 是可选示例，若由 Caddy 直接访问 API，同步调整可信来源。
+- API 启动时执行迁移 `0012_refresh_family`。已存在的刷新令牌分别作为独立登录保留。注册、登录和刷新只通过 HttpOnly Cookie 下发刷新令牌，依赖原 JSON 字段的外部客户端需要同步适配。
+- 部署后清理已有 CDN 或反代中的历史图片缓存，保留签名参数。新缓存头无法撤回已被客户端下载的副本。
+- 上游若返回图片 URL，默认仅接受生图服务同域的公网 HTTPS 地址。额外的 CDN 域名逐个写入 `IMAGE_GEN_DOWNLOAD_HOSTS`，用逗号分隔。默认单图上限为 20 MiB、1600 万像素，支持单帧 PNG、JPEG 和 WebP。
+
 ## 首次使用与升级
 
 首页和衣橱共享录入、试搭、换搭、推荐四步引导。上传一套上装和下装或一件连体装，选好部位就能预览并一键记入今天。多出一套组合即可换搭。按场合推荐默认需要 8 件在用单品，可用 `AI_STYLING_MIN_ITEMS` 调整。首次生成并展示方案后自动完成引导，也可手动跳过。设置城市不影响进度。本地搭配支持风格和必穿单品，文字需求仅在云端 AI 已启用且服务可用时出现。
 
-升级前先备份数据库。API 启动时执行 `alembic upgrade head`，本次迁移 `0008_daily_ai_consent` 会按已有穿着记录修正最后穿着日期，保留老账号的云端开关，并为所有账号关闭后台生成。升级时请同步更新 API、Worker 和前端。
+升级前先备份数据库。API 启动时执行 `alembic upgrade head`，历史迁移 `0008_daily_ai_consent` 会按已有穿着记录修正最后穿着日期，保留老账号的云端开关，并为所有账号关闭后台生成。升级时请同步更新 API、Worker 和前端。
+
+### 后台任务与队列
+
+迁移 `0013_jobs_and_tags` 会按未删除单品重算标签使用次数。Compose 将 ARQ 队列放在独立的 `queue` 服务，API 与 Worker 共用 `QUEUE_REDIS_URL`。本机开发未设置该变量时，两者回退到 `REDIS_URL`。升级时先让旧 Worker 处理完在途任务并停止，再切换队列，避免新旧版本同时消费。
+
+Worker 启动时和每 30 秒检查一次数据库。未投递的排队任务每分钟补投，排队满 15 分钟或执行超过 5 分钟的遗留任务会标记超时。只有本地封面渲染遇到临时 I/O 故障才会按 `JOB_MAX_ATTEMPTS` 限制重试。已受理的云端请求可能已计费，结果不明时不会自动重跑或返还额度。Worker 达到 `WORKER_MAX_JOBS` 后停止领取任务，等待在途任务结束，由 Compose 自动重启。
 
 ## 云端 AI 与照片
 

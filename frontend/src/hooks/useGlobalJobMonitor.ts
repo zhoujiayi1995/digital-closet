@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { pollInterval, POLL_LIMIT_MS } from '../lib/jobPolling'
 import { jobsApi } from '../api'
 import { isJobActive, useAiJobStore, type JobRecord } from '../stores/aiJobStore'
 
@@ -30,6 +31,7 @@ export function useGlobalJobMonitor(enabled: boolean) {
   const hasActive =
     trackedIds.length > 0 || Object.values(jobsById).some((j) => isJobActive(j.status))
 
+  const trackedKey = trackedIds.join(',')
   const query = useQuery({
     queryKey: ['global-ai-jobs'],
     enabled,
@@ -38,29 +40,20 @@ export function useGlobalJobMonitor(enabled: boolean) {
       return fetchTrackedJobs(idsSnapshot)
     },
     refetchOnWindowFocus: true,
-    refetchInterval: () => {
-      const state = useAiJobStore.getState()
-      const active =
-        state.trackedIds.length > 0 ||
-        Object.values(state.jobsById).some((j) => isJobActive(j.status))
-      return active ? 1500 : false
-    },
+    refetchInterval: (q) => pollInterval(q, trackedKey, 1500),
   })
 
-  // When new job IDs are tracked, schedule an immediate poll so progress updates right away
-  const prevTrackedKeyRef = useRef<string>('')
+  const { refetch } = query
+  const [expired, setExpired] = useState('')
   useEffect(() => {
-    if (!enabled) return
-    const key = trackedIds.join(',')
-    if (key && key !== prevTrackedKeyRef.current) {
-      prevTrackedKeyRef.current = key
-      const timer = window.setTimeout(() => {
-        void query.refetch()
-      }, 350)
-      return () => window.clearTimeout(timer)
+    if (!enabled || !trackedKey) return
+    const timer = window.setTimeout(() => void refetch(), 350)
+    const deadline = window.setTimeout(() => setExpired(trackedKey), POLL_LIMIT_MS)
+    return () => {
+      window.clearTimeout(timer)
+      window.clearTimeout(deadline)
     }
-    prevTrackedKeyRef.current = key
-  }, [enabled, trackedIds, query])
+  }, [enabled, trackedKey, refetch])
 
   // Sync fetched jobs into the global store and invalidate affected queries on completion
   useEffect(() => {
@@ -121,5 +114,10 @@ export function useGlobalJobMonitor(enabled: boolean) {
     }
   }, [toasts, dismissToast])
 
-  return { hasActive, isFetching: query.isFetching }
+  return {
+    hasActive,
+    isFetching: query.isFetching,
+    needsRefresh: enabled && (query.isError || (hasActive && expired === trackedKey)),
+    refetch,
+  }
 }

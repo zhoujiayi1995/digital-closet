@@ -65,7 +65,10 @@ async def test_openai_images_single_b64_and_multi_url(monkeypatch):
             if 'name="image[]"' in body:
                 return httpx.Response(200, json={"data": [{"url": "https://cdn.packy.test/out.png"}]})
             return httpx.Response(200, json={"data": [{"b64_json": b64}]})
-        if str(request.url) == "https://cdn.packy.test/out.png":
+        if request.url.path == "/out.png":
+            assert request.url.host == "93.184.216.34"
+            assert request.headers["host"] == request.extensions["sni_hostname"] == "cdn.packy.test"
+            assert "authorization" not in request.headers
             return httpx.Response(200, content=sample_png)
         return httpx.Response(404)
 
@@ -77,7 +80,12 @@ async def test_openai_images_single_b64_and_multi_url(monkeypatch):
         return real_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", patched_client)
-    provider = OpenAIImageGenProvider(_make_settings())
+    async def resolved(host):
+        assert host == "cdn.packy.test"
+        return "93.184.216.34"
+
+    monkeypatch.setattr("app.providers.image_gen.openai_images._public_address", resolved)
+    provider = OpenAIImageGenProvider(_make_settings(IMAGE_GEN_DOWNLOAD_HOSTS="cdn.packy.test"))
 
     res1 = await provider.edit_images(
         [("garment.jpg", b"fakejpg", "image/jpeg")],
@@ -212,3 +220,23 @@ async def test_unconfigured_cloud_cutout_falls_back_to_local(key, enabled):
     result = await provider.remove_background(_transparent_garment_png())
     assert result.model_name == "passthrough"
     assert result.width == result.height == 120
+
+
+@pytest.mark.parametrize("failure", ["read", "gateway"])
+async def test_generation_not_resubmitted_after_uncertain_response(monkeypatch, failure):
+    from app.providers.image_gen import openai_images
+    from app.providers.image_gen.base import ImageGenTimeout
+
+    calls = []
+
+    async def ambiguous(*args, **kwargs):
+        calls.append(True)
+        if failure == "read":
+            raise httpx.ReadTimeout("lost response")
+        return httpx.Response(502)
+
+    monkeypatch.setattr(openai_images, "_post_edit", ambiguous)
+    provider = OpenAIImageGenProvider(_make_settings(IMAGE_GEN_TIMEOUT=60))
+    with pytest.raises(ImageGenTimeout if failure == "read" else ImageGenUnavailable):
+        await provider.edit_images([("garment.jpg", b"jpg", "image/jpeg")], "cutout")
+    assert len(calls) == 1

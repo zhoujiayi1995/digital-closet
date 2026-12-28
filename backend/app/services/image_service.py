@@ -17,6 +17,7 @@ from app.domain.enums import (
     CANVAS_BACKGROUNDS,
     is_dark_canvas_background,
     resolve_canvas_background,
+    sync_canvas_background_tone,
 )
 from app.models.item import ImageAsset, Item
 from app.models.outfit import Outfit
@@ -90,12 +91,17 @@ class ImageService:
         png_bytes: bytes,
         *,
         sizes: list[int] | tuple[int, ...] | None = None,
+        variants: dict | None = None,
+        key_suffix: str = "",
     ) -> dict:
         img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
-        variants: dict = {}
+        # Callers staging a batch need the keys even if a later write fails.
+        if variants is None:
+            variants = {}
         year = date.today().strftime("%Y")
         month = date.today().strftime("%m")
         target_sizes = list(sizes) if sizes is not None else self.settings.image_size_list
+        suffix = f"_{key_suffix}" if key_suffix else ""
         for size in target_sizes:
             cloned = img.copy()
             cloned.thumbnail((size, size), Image.Resampling.LANCZOS)
@@ -103,9 +109,9 @@ class ImageService:
             quality = self.settings.IMAGE_WEBP_QUALITY_LARGE if size >= 1200 else self.settings.IMAGE_WEBP_QUALITY
             cloned.save(buf, format="WEBP", quality=quality, method=4)
             payload = buf.getvalue()
-            key = f"{user_id}/{year}/{month}/{image_id}_{size}.webp"
+            key = f"{user_id}/{year}/{month}/{image_id}_{size}{suffix}.webp"
+            variants[f"{size}{suffix}"] = {"key": key, "w": cloned.width, "h": cloned.height, "size": len(payload)}
             await self.storage.put(key, payload, "image/webp")
-            variants[str(size)] = {"key": key, "w": cloned.width, "h": cloned.height, "size": len(payload)}
         return variants
 
     def crop_and_pad(self, png_bytes: bytes, pad_ratio: float = 0.04) -> bytes:
@@ -243,8 +249,15 @@ class ImageService:
             return None
         return sign_image_url(self.settings, asset.id, "original", user_id)
 
-    async def render_outfit_cover(self, outfit: Outfit, items_by_id: dict[UUID, Item], images: dict[UUID, bytes]) -> bytes:
-        resolved_bg = resolve_canvas_background(outfit.canvas_background)
+    async def render_outfit_cover(
+        self,
+        outfit: Outfit,
+        items_by_id: dict[UUID, Item],
+        images: dict[UUID, bytes],
+        *,
+        background_key: str | None = None,
+    ) -> bytes:
+        resolved_bg = resolve_canvas_background(background_key or outfit.canvas_background)
         dark_bg = is_dark_canvas_background(resolved_bg)
         canvas = _load_studio_backdrop(resolved_bg)
         layers = sorted(outfit.layers, key=lambda l: l.z_index)
@@ -270,6 +283,35 @@ class ImageService:
         buf = io.BytesIO()
         canvas.convert("RGB").save(buf, format="WEBP", quality=88, method=4)
         return buf.getvalue()
+
+    async def store_outfit_cover_variants(
+        self,
+        user_id: UUID,
+        cover_id: UUID,
+        outfit: Outfit,
+        items_by_id: dict[UUID, Item],
+        images: dict[UUID, bytes],
+    ) -> tuple[str, int, dict]:
+        """Render and store both dark and light theme backdrop variants for an outfit collage cover."""
+        primary_tone = "dark" if is_dark_canvas_background(outfit.canvas_background) else "light"
+        other_tone = "light" if primary_tone == "dark" else "dark"
+        primary_bg = sync_canvas_background_tone(outfit.canvas_background, primary_tone)
+        other_bg = sync_canvas_background_tone(outfit.canvas_background, other_tone)
+
+        primary_bytes = await self.render_outfit_cover(outfit, items_by_id, images, background_key=primary_bg)
+        other_bytes = await self.render_outfit_cover(outfit, items_by_id, images, background_key=other_bg)
+
+        storage_key = f"{user_id}/covers/{cover_id}.webp"
+        await self.storage.put(storage_key, primary_bytes, "image/webp")
+
+        variants: dict = {}
+        await self.generate_variants(user_id, cover_id, primary_bytes, variants=variants)
+        for size in self.settings.image_size_list:
+            size_key = str(size)
+            if size_key in variants:
+                variants[f"{size_key}_{primary_tone}"] = dict(variants[size_key])
+        await self.generate_variants(user_id, cover_id, other_bytes, variants=variants, key_suffix=other_tone)
+        return storage_key, len(primary_bytes), variants
 
     def composite_white_jpeg(self, png_bytes: bytes, size: int = 600) -> bytes:
         img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")

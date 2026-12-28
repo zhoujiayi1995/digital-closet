@@ -8,12 +8,12 @@ class LocalFsProvider:
     name = "local_fs"
 
     def __init__(self, root: str) -> None:
-        self.root = Path(root)
+        self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _path(self, key: str) -> Path:
         path = (self.root / key).resolve()
-        if not str(path).startswith(str(self.root.resolve())):
+        if path == self.root or not path.is_relative_to(self.root) or Path(key).is_absolute():
             raise ValueError("invalid storage key")
         return path
 

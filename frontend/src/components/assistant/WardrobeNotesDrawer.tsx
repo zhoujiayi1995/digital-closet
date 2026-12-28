@@ -1,3 +1,4 @@
+import { LoadError } from '../../components/ui/LoadError'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -224,7 +225,9 @@ function WardrobeNotesContent({
         )}
 
         {/* Notes list */}
-        {notesQ.isLoading ? (
+        {notesQ.isError && !notesQ.data ? (
+          <LoadError label="衣橱笔记" retry={() => void notesQ.refetch()} />
+        ) : notesQ.isLoading ? (
           <div className="space-y-2.5">
             <Skeleton className="h-20 w-full rounded-xl" />
             <Skeleton className="h-20 w-full rounded-xl" />

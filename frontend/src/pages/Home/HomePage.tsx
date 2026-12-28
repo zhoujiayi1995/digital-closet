@@ -14,6 +14,7 @@ import { motion } from 'framer-motion'
 import { itemsApi, statsApi, wearApi, weatherApi } from '../../api'
 import { useMe } from '../../hooks/useMe'
 import { isJobActive, useAiJobStore } from '../../stores/aiJobStore'
+import { useThemeStore } from '../../stores/themeStore'
 import { AiSpinner } from '../../components/ui/AiLoading'
 import { ItemThumb, MarqueeTicker, SegmentedTabs, Skeleton } from '../../components/ui/primitives'
 import { CityPickerModal } from '../../components/settings/CityPickerModal'
@@ -21,6 +22,7 @@ import { WeatherCard } from '../../components/weather/WeatherCard'
 import { TodayPickCard } from '../../components/wear/TodayPickCard'
 import { WearItemPicker } from '../../components/wear/WearItemPicker'
 import { SPRING_SNAPPY } from '../../lib/motion'
+import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
 import { formatTempRange } from '../../lib/temperature'
 
 interface LogItemBrief {
@@ -34,6 +36,7 @@ interface WearLogBrief {
   log_type: string
   outfit_name?: string
   cover_url?: string
+  cover_urls?: ThemedCoverUrls | null
   item_count?: number
   items?: LogItemBrief[]
 }
@@ -42,6 +45,7 @@ interface QuickOutfit {
   id: string
   name: string
   cover_url?: string
+  cover_urls?: ThemedCoverUrls | null
   cover_is_ai?: boolean
   cover_ai_mode?: string | null
   wear_count?: number
@@ -52,6 +56,7 @@ export default function HomePage() {
   const { data: me } = useMe()
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const hasCity = me?.profile?.latitude != null && me?.profile?.longitude != null
   const weather = useQuery({
     queryKey: ['weather'],
@@ -378,7 +383,13 @@ export default function HomePage() {
                       className="w-[152px] shrink-0 sticker-card card-flat overflow-hidden cursor-pointer flex flex-col"
                     >
                       <div className="relative p-2 pb-0">
-                        <ItemThumb src={o.cover_url} alt={o.name} className="aspect-[3/4]" flat fit="cover" />
+                        <ItemThumb
+                          src={resolveThemedCoverUrl(o, effectiveTheme)}
+                          alt={o.name}
+                          className="aspect-[3/4]"
+                          flat
+                          fit="cover"
+                        />
                         {renderingOutfitIds.has(o.id) ? (
                           <span className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold border border-[#0b0c0f]">
                             <AiSpinner size={9} />
@@ -458,6 +469,7 @@ export default function HomePage() {
 }
 
 function LogThumbs({ log }: { log: WearLogBrief }) {
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const thumbs = (log.items || []).filter((i) => i.thumb_url).slice(0, 3)
   if (thumbs.length > 0) {
     return (
@@ -468,8 +480,9 @@ function LogThumbs({ log }: { log: WearLogBrief }) {
       </div>
     )
   }
-  if (log.cover_url) {
-    return <ItemThumb src={log.cover_url} alt={log.outfit_name || ''} className="w-10 h-13 aspect-[3/4] shrink-0" flat fit="cover" />
+  const coverSrc = resolveThemedCoverUrl(log, effectiveTheme)
+  if (coverSrc) {
+    return <ItemThumb src={coverSrc} alt={log.outfit_name || ''} className="w-10 h-13 aspect-[3/4] shrink-0" flat fit="cover" />
   }
   return null
 }

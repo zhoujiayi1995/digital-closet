@@ -1,3 +1,4 @@
+import { LoadError } from '../../components/ui/LoadError'
 import { useClosetDay } from '../../hooks/useClosetDay'
 import { extractApiError } from '../../lib/apiError'
 import { pickerPages } from '../../lib/pickerPages'
@@ -20,6 +21,8 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Shuffle, Trash2, X } from 'lucide
 import { calendarApi, outfitsApi, wearApi } from '../../api'
 import { ItemThumb, Panel, SegmentedTabs } from '../../components/ui/primitives'
 import { WearItemPicker } from '../../components/wear/WearItemPicker'
+import { resolveThemedCoverUrl, type BackdropTone, type ThemedCoverUrls } from '../../lib/outfitLayout'
+import { useThemeStore } from '../../stores/themeStore'
 
 interface LogItemBrief {
   id: string
@@ -32,6 +35,7 @@ interface DayLog {
   outfit_name?: string
   log_type: string
   cover_url?: string
+  cover_urls?: ThemedCoverUrls | null
   item_count?: number
   items?: LogItemBrief[]
 }
@@ -43,6 +47,7 @@ interface DayInfo {
 
 export default function CalendarPage() {
   const navigate = useNavigate()
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const today = useClosetDay()
   const todayDate = new Date(`${today}T12:00:00`)
   const [cursor, setCursor] = useState(todayDate)
@@ -68,6 +73,8 @@ export default function CalendarPage() {
     const t = window.setTimeout(() => setNotice(''), 3000)
     return () => window.clearTimeout(t)
   }, [notice])
+
+  if (q.isError && !q.data) return <LoadError label="日历" retry={() => void q.refetch()} />
 
   const days = eachDayOfInterval({ start, end })
   const map: Record<string, DayInfo> = Object.fromEntries(
@@ -189,7 +196,7 @@ export default function CalendarPage() {
             const inMonth = isSameMonth(d, cursor)
             const isPicked = key === picked
             const dayLogs = info?.logs || []
-            const cellThumbs = collectCellThumbs(dayLogs)
+            const cellThumbs = collectCellThumbs(dayLogs, effectiveTheme)
             const totalItems = dayLogs.reduce((acc, l) => acc + (l.item_count || (l.cover_url ? 1 : 0)), 0)
             const extraCount = Math.max(0, dayLogs.length > 2 ? dayLogs.length - 2 : totalItems - cellThumbs.length)
 
@@ -267,8 +274,17 @@ export default function CalendarPage() {
                         ? log.items.slice(0, 3).map((it) => (
                             <ItemThumb key={it.id} src={it.thumb_url} alt={it.name} className="w-9 h-12" flat />
                           ))
-                        : log.cover_url
-                          ? [<ItemThumb key="cover" src={log.cover_url} alt="" className="w-9 h-12" flat fit="cover" />]
+                        : resolveThemedCoverUrl(log, effectiveTheme)
+                          ? [
+                              <ItemThumb
+                                key="cover"
+                                src={resolveThemedCoverUrl(log, effectiveTheme)}
+                                alt=""
+                                className="w-9 h-12"
+                                flat
+                                fit="cover"
+                              />,
+                            ]
                           : []}
                     </div>
                     <div className="min-w-0">
@@ -336,13 +352,19 @@ export default function CalendarPage() {
                 <button className="btn-text" onClick={() => void outfits.refetch()}>加载失败，重试</button>
               ) : outfits.isLoading ? <p>正在加载搭配…</p> : outfits.data?.items?.length ? (
                 <div className="max-h-60 overflow-y-auto space-y-2">
-                  {(outfits.data.items as { id: string; name: string; cover_url?: string; item_count?: number }[]).map((o) => (
+                  {(outfits.data.items as { id: string; name: string; cover_url?: string; cover_urls?: ThemedCoverUrls | null; item_count?: number }[]).map((o) => (
                     <div
                       key={o.id}
                       className="p-2 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <ItemThumb src={o.cover_url} alt={o.name} className="w-9 h-12 shrink-0" flat fit="cover" />
+                        <ItemThumb
+                          src={resolveThemedCoverUrl(o, effectiveTheme)}
+                          alt={o.name}
+                          className="w-9 h-12 shrink-0"
+                          flat
+                          fit="cover"
+                        />
                         <div className="min-w-0">
                           <div className="text-body-sm font-bold truncate">{o.name}</div>
                           {o.item_count != null && (
@@ -401,10 +423,11 @@ export default function CalendarPage() {
   )
 }
 
-function collectCellThumbs(logs: DayLog[]): string[] {
+function collectCellThumbs(logs: DayLog[], theme: BackdropTone): string[] {
   const out: string[] = []
   for (const log of logs) {
-    if (log.cover_url && !out.includes(log.cover_url)) out.push(log.cover_url)
+    const coverSrc = resolveThemedCoverUrl(log, theme)
+    if (coverSrc && !out.includes(coverSrc)) out.push(coverSrc)
     for (const it of log.items || []) {
       if (it.thumb_url && !out.includes(it.thumb_url)) out.push(it.thumb_url)
       if (out.length >= 2) return out

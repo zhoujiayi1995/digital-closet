@@ -31,9 +31,9 @@ Authorization: Bearer <access_token>
 | 令牌 | 有效期 | 存储位置 |
 | --- | --- | --- |
 | access_token | 30 分钟 | 客户端内存 / sessionStorage |
-| refresh_token | 30 天 | Web 端 httpOnly Cookie；App 端安全存储 |
+| refresh_token | 30 天 | HttpOnly Cookie，路径为 `/api` |
 
-**刷新令牌轮换**：每次刷新都签发新的 refresh_token 并作废旧的。若检测到已作废的 refresh_token 被使用（重放），立即撤销该用户全部会话。
+每次刷新成功后轮换令牌。其他页面在 10 秒内重复提交同一旧令牌，且该登录仍有有效令牌时，返回 409 `REFRESH_IN_PROGRESS`，可等待浏览器更新 Cookie 后重试一次。超过该窗口重放旧令牌只撤销同一次登录的刷新令牌，其他设备保持登录。已发出的访问令牌仍按自身过期时间失效。
 
 ### 1.3 统一响应结构
 
@@ -149,7 +149,6 @@ Authorization: Bearer <access_token>
 // 201 Response
 {
   "access_token": "eyJhbGciOi...",
-  "refresh_token": "eyJhbGciOi...",
   "token_type": "bearer",
   "expires_in": 1800,
   "user": {
@@ -167,11 +166,11 @@ Authorization: Bearer <access_token>
 
 ### `POST /api/v1/auth/refresh`
 
-Web 端从 Cookie 读取，App 端在 body 传 `{ "refresh_token": "..." }`。响应返回新的令牌对。
+优先使用 Cookie，缺少时兼容请求体中的 `refresh_token`。注册、登录、刷新均通过 Set-Cookie 下发刷新令牌，JSON 只含访问令牌及用户信息。刷新每个来源 IP 每分钟最多 60 次。
 
 ### `POST /api/v1/auth/logout`
 
-作废当前 refresh_token，清除 Cookie。响应 204。
+撤销当前登录的刷新令牌并清除 Cookie。响应 204。
 
 ### `GET /api/v1/auth/sessions` / `DELETE /api/v1/auth/sessions/{id}`
 
@@ -426,7 +425,7 @@ files: [File, File, ...]   // 最多 9 个
 
 **幂等性**：若该单品已有进行中的抠图任务，直接返回既有 `job_id` 而非创建新任务。低配环境下重复提交会让串行队列迅速积压。
 
-**产物是新记录**：重新抠图生成新的 `image_asset` 与新的 `storage_key`，旧记录软删除。这让图片 URL 随之改变，天然完成 CDN 与浏览器缓存的失效。
+**产物是新记录**：重新抠图生成新的 `image_asset` 与新的 `storage_key`，原链接不再指向单品的当前图片。
 
 ### `POST /api/v1/items/{id}/skip-segmentation`
 
@@ -548,16 +547,7 @@ GET /api/v1/items/similar?category_id=111&color_hex=%23FDFDFD
 
 签名有效期 6 小时，过期后客户端重新拉取列表即可获得新签名。
 
-**响应头**
-
-```http
-Content-Type: image/webp
-Cache-Control: public, max-age=31536000, immutable
-```
-
-**为什么私密资源可以用一年期公共缓存**：派生图内容一旦生成永不修改，重新抠图产生的是新 `image_id` 与新 URL。`public` 在这里指「可被浏览器与 CDN 缓存」，而 URL 本身包含不可猜测的 UUID 与 HMAC 签名，未持有链接者无法构造出有效请求。
-
-**缓存键必须忽略 query string**：签名每 6 小时轮换，若把 query 计入缓存键，长效缓存会完全失效。反向代理与 CDN 需配置为仅以路径作为缓存键，具体配置见文档 05 的 7.1。
+单品原图和抠图采用 `private, max-age=<剩余秒数>, must-revalidate`，上限为 `IMAGE_CACHE_MAX_AGE`。单品删除后服务端拒绝旧链接，撤销删除可恢复未过期链接。肖像、参考图等其他图片及错误响应采用 `private, no-store`。代理必须保留完整签名参数和响应缓存头。
 
 ### `DELETE /api/v1/images/{image_id}`
 
@@ -697,7 +687,7 @@ Cache-Control: public, max-age=31536000, immutable
 
 ### `GET /api/v1/weather/geocode`
 
-城市搜索，服务端代理地理编码。
+城市搜索要求登录，每个账号每分钟最多 30 次，关键词最多 100 个字符，返回条数范围 1–10。
 
 ```http
 GET /api/v1/weather/geocode?q=上海&limit=5
@@ -803,7 +793,7 @@ GET /api/v1/weather/forecast?latitude=31.23&longitude=121.47&days=7
 
 ### `GET /api/v1/weather/archive`
 
-历史天气，用于回填穿着记录。
+历史天气用于回填穿着记录，含首尾日期最多 366 天。
 
 ```http
 GET /api/v1/weather/archive?latitude=31.23&longitude=121.47&start_date=2026-08-01&end_date=2026-08-31
@@ -839,7 +829,7 @@ GET /api/v1/weather/archive?latitude=31.23&longitude=121.47&start_date=2026-08-0
 
 ### `GET /api/v1/calendar`
 
-日历视图专用聚合接口，一次返回某月的全部数据。
+日历聚合接口含首尾日期最多 93 天。
 
 ```http
 GET /api/v1/calendar?start_date=2026-09-01&end_date=2026-09-30
@@ -1164,6 +1154,8 @@ GET /api/v1/styling/today?date=2026-12-24&occasion=commute
 **自动落位由服务端计算**，保证 Web 与 App 打开同一套推荐时布局一致。
 
 ### `POST /api/v1/styling/feedback`
+
+仅可反馈自己的方案。如指定单品，该单品必须属于本人、未删除且在方案内。原因支持 `temperature_mismatch`、`occasion_mismatch`、`color_clash`、`item_disliked`。
 
 ```json
 {

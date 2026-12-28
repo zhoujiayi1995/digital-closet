@@ -9,6 +9,7 @@ import { usePrewarmDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useMe } from '../../hooks/useMe'
 import { useGlobalJobMonitor } from '../../hooks/useGlobalJobMonitor'
 import { PAGE_TRANSITION, SPRING_SNAPPY } from '../../lib/motion'
+import { useAiJobStore } from '../../stores/aiJobStore'
 import { isThemeMode, useThemeStore } from '../../stores/themeStore'
 import { AmbientBackdrop, resolveBackdropVariant } from './AmbientBackdrop'
 import { AdvisorSheet } from '../assistant/AdvisorSheet'
@@ -44,7 +45,7 @@ function resolveActiveTab(pathname: string): TabKey {
 }
 
 export default function AppShell() {
-  const { data, isError } = useMe()
+  const { data, isError, refetch, isFetching } = useMe()
   const navigate = useNavigate()
   const location = useLocation()
   const isCanvas = location.pathname === '/canvas'
@@ -52,7 +53,8 @@ export default function AppShell() {
   const activeTab = resolveActiveTab(location.pathname)
   const backdropVariant = resolveBackdropVariant(location.pathname)
   const syncedThemeUserRef = useRef<string | null>(null)
-  useGlobalJobMonitor(Boolean(data))
+  const advisorResetEpoch = useAiJobStore((s) => s.resetEpoch)
+  const monitor = useGlobalJobMonitor(Boolean(data))
   const caps = useQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities, enabled: Boolean(data) })
   const canAsk = data?.settings?.ai_enabled && caps.data?.assistant_enabled
   usePrewarmDailySuggestions(data?.id, canAsk && data?.settings?.daily_ai_enabled)
@@ -66,27 +68,31 @@ export default function AppShell() {
     }
   }, [data?.id, data?.settings?.theme_mode])
 
-  useEffect(() => {
-    if (isError) navigate('/login')
-  }, [isError, navigate])
-
   if (!data) {
     return (
-      <div className="min-h-[100dvh] w-full bg-outer flex justify-center">
+      <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
         <div className="w-full max-w-[430px] min-h-[100dvh] bg-base relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
           <AmbientBackdrop variant={backdropVariant} />
+          {isError && (
+            <div className="relative grid min-h-[100dvh] place-content-center gap-4 text-center">
+              <p>暂时无法加载账户，请稍后重试</p>
+              <button className="btn-primary" disabled={isFetching} onClick={() => void refetch()}>
+                {isFetching ? '正在重试…' : '重新加载'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-[100dvh] w-full bg-outer flex justify-center">
+    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
       <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
         <AmbientBackdrop variant={backdropVariant} />
         <div
           aria-hidden="true"
-          className="pwa-status-shield fixed top-0 left-1/2 -translate-x-1/2 z-40 w-full max-w-[430px] pointer-events-none"
+          className="pwa-status-shield fixed top-0 left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-full max-w-[430px] pointer-events-none"
         />
 
         <motion.main
@@ -100,6 +106,14 @@ export default function AppShell() {
               : 'pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))]'
           }`}
         >
+          {monitor.needsRefresh && (
+            <div role="status" className="relative px-4 py-2 text-body-sm">
+              任务状态更新超时
+              <button className="btn-ghost" disabled={monitor.isFetching} onClick={() => void monitor.refetch()}>
+                刷新状态
+              </button>
+            </div>
+          )}
           <Outlet />
         </motion.main>
 
@@ -107,10 +121,10 @@ export default function AppShell() {
 
         {/* 悬浮潮酷胶囊底栏：距底安全留白，彻底避免被 iOS Safari 底部地址栏遮挡 */}
         {!isCanvas && (
-          <div className="fixed bottom-[max(14px,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[406px] flex items-center gap-2.5">
+          <div className="fixed bottom-[max(14px,env(safe-area-inset-bottom))] left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[406px] flex items-center gap-2.5">
             <nav
               aria-label="主导航"
-              className="flex-1 min-w-0 h-16 bg-elevated border-2 border-line-hard rounded-full shadow-hard p-1.5 flex items-center justify-between gap-1"
+              className="dock-glass flex-1 min-w-0 h-16 rounded-full p-[7px] flex items-center justify-between gap-1"
             >
               {TABS.map((t) => (
                 <DockItem key={t.key} tab={t} active={activeTab === t.key} onGo={() => navigate(t.to)} />
@@ -142,6 +156,7 @@ export default function AppShell() {
         )}
 
         <AdvisorSheet
+          key={advisorResetEpoch}
           open={advisor.open}
           intent={advisor.intent}
           onIntentHandled={advisor.clearIntent}
@@ -168,14 +183,14 @@ function DockItem({
       onClick={onGo}
       aria-current={active ? 'page' : undefined}
       className={`relative flex-1 min-h-[48px] rounded-[24px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-        active ? 'text-[#0b0c0f]' : 'text-fg-tertiary hover:text-fg'
+        active ? 'text-[#0b0c0f]' : 'text-fg-secondary hover:text-fg'
       }`}
     >
       {active && (
         <motion.span
           layoutId="dock-pill"
           transition={SPRING_SNAPPY}
-          className="absolute inset-0 rounded-[24px] bg-accent border border-[#0b0c0f]"
+          className="dock-pill-glass absolute inset-0 rounded-[24px]"
           aria-hidden
         />
       )}

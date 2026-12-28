@@ -105,7 +105,9 @@ def resolve_outfit_cover(
     size: str = "600",
 ) -> tuple[str | None, str | None, bool, str | None]:
     """Return (active_cover_url, collage_cover_url, cover_is_ai, cover_ai_mode)."""
-    collage_id = outfit.cover_image_id or (outfit.cover_image.id if outfit.cover_image else None)
+    state = getattr(outfit, "__dict__", {})
+    loaded_cover = state.get("cover_image") if "cover_image" in state else None
+    collage_id = getattr(outfit, "cover_image_id", None) or (loaded_cover.id if loaded_cover is not None else None)
     collage_url = sign_image_url(settings, collage_id, size, user_id) if collage_id else None
     featured = getattr(outfit, "featured_render", None)
     ai_asset_id = None
@@ -121,7 +123,47 @@ def resolve_outfit_cover(
     return collage_url, collage_url, False, None
 
 
-def serialize_outfit_list(settings: Settings, outfit: Outfit, user_id: UUID) -> dict:
+def _loaded_cover_variants(outfit: Outfit) -> dict:
+    """Safely inspect cover_image.variants without triggering async lazy-loads."""
+    state = getattr(outfit, "__dict__", {})
+    cover_image = state.get("cover_image") if "cover_image" in state else None
+    variants = getattr(cover_image, "variants", None)
+    return variants if isinstance(variants, dict) else {}
+
+
+def resolve_outfit_cover_urls(
+    settings: Settings,
+    outfit: Outfit,
+    user_id: UUID,
+    size: str = "600",
+) -> dict[str, str] | None:
+    """Return theme-keyed {'dark': url, 'light': url} for an outfit's active cover."""
+    active_url, _, cover_is_ai, _ = resolve_outfit_cover(settings, outfit, user_id, size=size)
+    if not active_url:
+        return None
+    if cover_is_ai:
+        return {"dark": active_url, "light": active_url}
+    state = getattr(outfit, "__dict__", {})
+    loaded_cover = state.get("cover_image") if "cover_image" in state else None
+    collage_id = getattr(outfit, "cover_image_id", None) or (loaded_cover.id if loaded_cover is not None else None)
+    if not collage_id:
+        return {"dark": active_url, "light": active_url}
+    variants = _loaded_cover_variants(outfit)
+    dark_key = f"{size}_dark" if f"{size}_dark" in variants else size
+    light_key = f"{size}_light" if f"{size}_light" in variants else size
+    return {
+        "dark": sign_image_url(settings, collage_id, dark_key, user_id),
+        "light": sign_image_url(settings, collage_id, light_key, user_id),
+    }
+
+
+def serialize_outfit_list(
+    settings: Settings,
+    outfit: Outfit,
+    user_id: UUID,
+    *,
+    item_count: int | None = None,
+) -> dict:
     active_cover_url, collage_url, cover_is_ai, cover_ai_mode = resolve_outfit_cover(
         settings, outfit, user_id, size="600"
     )
@@ -133,12 +175,13 @@ def serialize_outfit_list(settings: Settings, outfit: Outfit, user_id: UUID) -> 
         "rating": outfit.rating,
         "source": outfit.source,
         "cover_url": active_cover_url,
+        "cover_urls": resolve_outfit_cover_urls(settings, outfit, user_id, size="600"),
         "collage_cover_url": collage_url,
         "cover_is_ai": cover_is_ai,
         "cover_ai_mode": cover_ai_mode,
         "featured_render_id": str(outfit.featured_render_id) if outfit.featured_render_id else None,
         "cover_status": outfit.cover_status,
-        "item_count": len(outfit.layers or []),
+        "item_count": len(outfit.layers or []) if item_count is None else item_count,
         "wear_count": outfit.wear_count,
         "last_worn_at": outfit.last_worn_at.isoformat() if outfit.last_worn_at else None,
         "created_at": iso(outfit.created_at),

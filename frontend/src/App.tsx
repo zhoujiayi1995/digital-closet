@@ -2,8 +2,10 @@ import { Component, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useSearchParams } from 'react-router-dom'
 import AppShell from './components/layout/AppShell'
 import { advisorIntentFromParams } from './lib/advisorIntent'
-import { lazyWithReload } from './lib/lazyWithReload'
+import { appErrorCopy, lazyWithReload } from './lib/lazyWithReload'
 import AuthPage from './pages/Auth/AuthPage'
+import ForgotPasswordPage from './pages/Auth/ForgotPasswordPage'
+import ResetPasswordPage from './pages/Auth/ResetPasswordPage'
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null }
@@ -12,15 +14,20 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
     return { error }
   }
 
+  componentDidCatch(error: Error) {
+    console.error(error)
+  }
+
   render() {
     if (this.state.error) {
+      const copy = appErrorCopy(this.state.error)
       return (
-        <div className="min-h-[100dvh] w-full bg-outer flex items-center justify-center p-6">
-          <div className="w-full max-w-[360px] sticker-card p-5 text-center space-y-3">
-            <h1 className="display-title text-h2">页面已更新，请刷新</h1>
-            <p className="text-caption text-fg-secondary break-all">{this.state.error.message}</p>
+        <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex items-center justify-center p-6">
+          <div role="alert" className="w-full max-w-[360px] sticker-card p-5 text-center space-y-3">
+            <h1 className="display-title text-h2">{copy.title}</h1>
+            <p className="text-body-sm text-fg-secondary">{copy.body}</p>
             <button type="button" className="btn-primary w-full" onClick={() => window.location.reload()}>
-              立即刷新
+              {copy.action}
             </button>
           </div>
         </div>
@@ -43,7 +50,7 @@ const StylingPage = lazyWithReload(() => import('./pages/Styling/StylingPage'))
 
 function Fallback() {
   return (
-    <div className="min-h-[100dvh] w-full bg-outer flex justify-center">
+    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
       <div className="w-full max-w-[430px] min-h-[100dvh] bg-grid-mat" />
     </div>
   )
@@ -62,6 +69,8 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route element={<AppShell />}>
             <Route path="/" element={<HomePage />} />
             <Route path="/outfits" element={<OutfitsPage />} />
@@ -75,6 +84,7 @@ export default function App() {
             <Route path="/styling" element={<StylingPage />} />
             <Route path="/assistant" element={<AdvisorRedirect />} />
           </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
     </AppErrorBoundary>

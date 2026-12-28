@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
+from collections.abc import Iterable
 
 from app.domain.colors import COOL_KEYS, NEUTRAL_KEYS, PATTERN_KEYS, WARM_KEYS
 from app.domain.enums import (
@@ -13,6 +15,17 @@ from app.domain.enums import (
 CANVAS_WIDTH = 1080
 CANVAS_HEIGHT = 1440
 MAX_LAYERS = 20
+DEFAULT_OUTFIT_NAME_PREFIX = "灵感搭配"
+_DEFAULT_OUTFIT_SEQ_RE = re.compile(r"^灵感搭配(\d+)\s+(\d{2}-\d{2})$")
+
+
+def next_default_outfit_name(existing_names: Iterable[str], mm_dd: str) -> str:
+    max_seq = 0
+    for raw in existing_names:
+        match = _DEFAULT_OUTFIT_SEQ_RE.match((raw or "").strip())
+        if match and match.group(2) == mm_dd:
+            max_seq = max(max_seq, int(match.group(1)))
+    return f"{DEFAULT_OUTFIT_NAME_PREFIX}{max_seq + 1} {mm_dd}"
 
 SLOT_LIMITS: dict[str, tuple[int, int]] = {
     Slot.TOP: (0, 2),
@@ -59,10 +72,32 @@ DEFAULT_ASPECT_BY_SLOT: dict[str, float] = {
     Slot.INTIMATE: 0.85,
 }
 
-LIGHT_COLOR_KEYS = {"white", "off_white", "cream", "ivory", "beige", "light_gray"}
-DARK_COLOR_KEYS = {"black", "charcoal", "navy", "dark_gray", "dark_brown", "burgundy"}
-EARTH_COLOR_KEYS = {"khaki", "camel", "brown", "tan", "olive", "army_green", "dark_green", "coffee", "rust", "burgundy"}
-COOL_FRESH_KEYS = {"blue", "light_blue", "sky_blue", "mint", "cyan", "lavender", "silver", "white"}
+SOFT_WARM_KEYS = {
+    "pink",
+    "light_pink",
+    "rose",
+    "coral",
+    "wine",
+    "burgundy",
+    "beige",
+    "camel",
+    "cream",
+    "ivory",
+    "off_white",
+    "khaki",
+}
+COOL_PEARL_KEYS = {
+    "blue",
+    "light_blue",
+    "sky_blue",
+    "mint",
+    "cyan",
+    "lavender",
+    "light_purple",
+    "purple",
+    "silver",
+    "white",
+}
 
 
 def slot_counts(slots: list[str]) -> Counter:
@@ -129,12 +164,12 @@ def select_backdrop_for_outfit(
     seasons: list[str] | None = None,
     preferred_tone: str = "dark",
 ) -> str:
-    """Choose the most fitting 3:4 streetwear studio backdrop (style family + dark/light contrast guard)."""
+    """Choose the most fitting 3:4 studio backdrop (style family + theme-synced dark/light tone)."""
     group_scores: dict[str, float] = {
         "grid": 1.1,
-        "concrete": 0.9,
+        "blush": 0.9,
         "neon": 0.7,
-        "metal": 0.6,
+        "pearl": 0.7,
         "matte": 0.5,
     }
 
@@ -142,11 +177,9 @@ def select_backdrop_for_outfit(
     season_set: set[str] = {str(s).lower() for s in (seasons or []) if s}
     materials: list[str] = []
     tags: set[str] = set()
-    main_colors: list[str] = []
     all_colors: list[str] = []
 
     for it in items_meta:
-        slot = str(it.get("slot") or "top")
         for o in it.get("occasions") or []:
             occ_set.add(str(o).lower())
         for s in it.get("seasons") or []:
@@ -161,66 +194,80 @@ def select_backdrop_for_outfit(
         if isinstance(pc, dict):
             pc = pc.get("key")
         if pc:
-            pc_s = str(pc).lower()
-            all_colors.append(pc_s)
-            if slot in (Slot.TOP, Slot.OUTER, Slot.ONEPIECE, Slot.BOTTOM):
-                main_colors.append(pc_s)
+            all_colors.append(str(pc).lower())
 
     # 1. Style family affinity
-    if occ_set & {"commute", "formal"}:
-        group_scores["concrete"] += 1.5
-        group_scores["matte"] += 0.9
-    if occ_set & {"party"}:
-        group_scores["neon"] += 2.0
-    if occ_set & {"sport"}:
-        group_scores["metal"] += 2.1
+    if "date" in occ_set:
+        group_scores["blush"] += 2.0
+        group_scores["matte"] += 0.4
+    if "vacation" in occ_set:
+        group_scores["blush"] += 1.2
         group_scores["grid"] += 0.6
-    if occ_set & {"home", "date"}:
-        group_scores["matte"] += 1.1
-        group_scores["grid"] += 0.8
-    if occ_set & {"vacation"}:
-        group_scores["grid"] += 1.0
-        group_scores["neon"] += 0.7
+        group_scores["neon"] += 0.5
+    if "home" in occ_set:
+        group_scores["blush"] += 0.8
+        group_scores["matte"] += 0.9
+    if "formal" in occ_set:
+        group_scores["pearl"] += 1.8
+        group_scores["matte"] += 0.7
+    if "commute" in occ_set:
+        group_scores["pearl"] += 1.4
+        group_scores["matte"] += 0.8
+    if "party" in occ_set:
+        group_scores["neon"] += 2.0
+        group_scores["pearl"] += 0.8
+    if "sport" in occ_set:
+        group_scores["grid"] += 1.8
 
     if tags & {"街头", "潮酷", "嘻哈"}:
         group_scores["neon"] += 2.2
         group_scores["grid"] += 0.6
-    if tags & {"复古", "工装", "通勤", "中性"}:
-        group_scores["concrete"] += 1.8
-    if tags & {"运动", "户外", "机能"}:
-        group_scores["metal"] += 1.9
-    if tags & {"简约", "优雅"}:
-        group_scores["matte"] += 1.5
-        group_scores["grid"] += 0.6
+    if tags & {"甜美", "温柔", "法式", "少女", "复古", "学院"}:
+        group_scores["blush"] += 2.0
+    if tags & {"优雅", "轻奢", "气质", "清冷", "通勤", "甜酷", "千禧", "Y2K"}:
+        group_scores["pearl"] += 1.9
+    if tags & {"运动", "户外", "机能", "工装", "中性"}:
+        group_scores["grid"] += 1.6
+    if "简约" in tags:
+        group_scores["matte"] += 1.6
+        group_scores["grid"] += 0.5
 
     mat_counts = Counter(materials)
-    if mat_counts["leather"] or mat_counts["suede"] or mat_counts["denim"]:
-        group_scores["concrete"] += 1.5
-    if mat_counts["nylon"] or mat_counts["polyester"]:
-        group_scores["metal"] += 1.3
-    if mat_counts["wool"] or mat_counts["cashmere"] or mat_counts["knit"] or mat_counts["silk"]:
-        group_scores["matte"] += 1.1
-        group_scores["concrete"] += 0.5
+    if (
+        mat_counts["knit"]
+        or mat_counts["cashmere"]
+        or mat_counts["linen"]
+        or mat_counts["suede"]
+        or mat_counts["wool"]
+    ):
+        group_scores["blush"] += 1.2
+        group_scores["matte"] += 0.4
+    if mat_counts["silk"] or mat_counts["viscose"] or mat_counts["leather"]:
+        group_scores["pearl"] += 1.3
+    if mat_counts["denim"] or mat_counts["nylon"] or mat_counts["polyester"]:
+        group_scores["grid"] += 1.1
 
     if "summer" in season_set and "winter" not in season_set:
-        group_scores["metal"] += 1.1
-        group_scores["grid"] += 0.5
-    if "winter" in season_set or "autumn" in season_set:
-        group_scores["concrete"] += 0.6
+        group_scores["pearl"] += 1.0
+        group_scores["grid"] += 0.4
+    if "spring" in season_set or "autumn" in season_set:
+        group_scores["blush"] += 0.6
 
-    earth_hits = sum(1 for c in all_colors if c in EARTH_COLOR_KEYS)
-    if earth_hits >= 1:
-        group_scores["concrete"] += 0.7 * min(earth_hits, 2)
-    cool_hits = sum(1 for c in all_colors if c in COOL_FRESH_KEYS)
-    if cool_hits >= 2 and not earth_hits:
-        group_scores["metal"] += 0.9
+    soft_warm_hits = sum(1 for c in all_colors if c in SOFT_WARM_KEYS)
+    if soft_warm_hits >= 1:
+        group_scores["blush"] += 0.7 * min(soft_warm_hits, 2)
+    cool_pearl_hits = sum(1 for c in all_colors if c in COOL_PEARL_KEYS)
+    if cool_pearl_hits >= 2 and not soft_warm_hits:
+        group_scores["pearl"] += 0.9
 
     # Busy prints or 3+ chromatic colors work best on distraction-free matte cyclorama
-    pattern_hits = sum(1 for c in all_colors if c in PATTERN_KEYS)
+    pattern_hits = sum(1 for c in all_colors if c in PATTERN_KEYS or c == "floral")
     distinct_chromatic = len({c for c in all_colors if c not in NEUTRAL_KEYS})
     if pattern_hits >= 1 or distinct_chromatic >= 3:
-        group_scores["matte"] += 2.6
+        group_scores["matte"] += 2.8
         group_scores["neon"] -= 1.0
+        group_scores["blush"] -= 0.4
+        group_scores["pearl"] -= 0.4
 
     best_group = max(group_scores.items(), key=lambda kv: kv[1])[0]
 

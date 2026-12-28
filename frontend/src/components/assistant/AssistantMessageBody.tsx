@@ -1,102 +1,204 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, useMemo, type ReactNode } from 'react'
 import { ArrowUpRight } from 'lucide-react'
+import {
+  parseAssistantMarkdown,
+  type BlockNode,
+  type InlineNode,
+  type ItemLookupEntry,
+  type TableCellNode,
+} from '../../lib/assistantMarkdown'
 
-interface ItemLookupEntry {
-  id: string
-  name: string
+function alignClass(align: TableCellNode['align']): string {
+  if (align === 'center') return 'text-center'
+  if (align === 'right') return 'text-right'
+  return 'text-left'
 }
 
-const TOKEN_RE = /\[\[(?:item:([0-9a-fA-F-]{36})|(i\d{2,4}))\]\]/g
-
-function escapeRegExp(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function stripDuplicatePrecedingName(prefix: string, name: string): string {
-  if (!name || !prefix) return prefix
-  const escaped = escapeRegExp(name)
-  // Avoid "藏青西装 [藏青西装 ↗]" duplication when model writes "藏青西装[[i01]]" or "**藏青西装**[[i01]]"
-  const pattern = new RegExp(`(?:\\*\\*|「|『|")?${escaped}(?:\\*\\*|」|』|")?$`)
-  if (pattern.test(prefix)) {
-    return prefix.replace(pattern, '')
-  }
-  return prefix
-}
-
-function renderBoldAndCode(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = []
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
-  parts.forEach((part, idx) => {
-    if (!part) return
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      nodes.push(
-        <strong key={`${keyPrefix}-b-${idx}`} className="font-bold text-fg">
-          {part.slice(2, -2)}
-        </strong>,
-      )
-    } else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      nodes.push(
-        <code
-          key={`${keyPrefix}-c-${idx}`}
-          className="px-1 py-0.5 rounded bg-sunken border border-line font-mono text-[12px]"
-        >
-          {part.slice(1, -1)}
-        </code>,
-      )
-    } else {
-      nodes.push(<Fragment key={`${keyPrefix}-t-${idx}`}>{part}</Fragment>)
-    }
-  })
-  return nodes
-}
-
-function renderInlineLine(
-  line: string,
-  byId: Map<string, ItemLookupEntry>,
-  byAlias: Record<string, ItemLookupEntry>,
+function renderInlineNodes(
+  nodes: InlineNode[],
   onOpenItem: (itemId: string) => void,
   keyPrefix: string,
 ): ReactNode[] {
-  const segments: Array<{ kind: 'text'; text: string } | { kind: 'item'; item: ItemLookupEntry }> = []
-  let lastIdx = 0
-  TOKEN_RE.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = TOKEN_RE.exec(line)) !== null) {
-    const rawBefore = line.slice(lastIdx, m.index)
-    const uuid = m[1]
-    const alias = m[2]?.toLowerCase()
-    const item = uuid ? byId.get(uuid) : alias ? byAlias[alias] : undefined
-    if (item) {
-      const cleanedBefore = stripDuplicatePrecedingName(rawBefore, item.name)
-      if (cleanedBefore) segments.push({ kind: 'text', text: cleanedBefore })
-      segments.push({ kind: 'item', item })
-    } else {
-      if (rawBefore) segments.push({ kind: 'text', text: rawBefore })
-    }
-    lastIdx = m.index + m[0].length
-  }
-  const rest = line.slice(lastIdx)
-  if (rest) segments.push({ kind: 'text', text: rest })
-
-  const out: ReactNode[] = []
-  segments.forEach((seg, idx) => {
-    if (seg.kind === 'text') {
-      out.push(...renderBoldAndCode(seg.text, `${keyPrefix}-${idx}`))
-    } else {
-      out.push(
-        <button
-          key={`${keyPrefix}-chip-${idx}-${seg.item.id}`}
-          type="button"
-          onClick={() => onOpenItem(seg.item.id)}
-          className="assistant-item-chip"
-        >
-          <span>{seg.item.name}</span>
-          <ArrowUpRight size={11} strokeWidth={2.5} className="shrink-0 opacity-75" />
-        </button>,
-      )
+  return nodes.map((node, idx) => {
+    const key = `${keyPrefix}-${idx}`
+    switch (node.type) {
+      case 'text':
+        return <Fragment key={key}>{node.text}</Fragment>
+      case 'code_inline':
+        return (
+          <code
+            key={key}
+            className="px-1 py-0.5 rounded bg-sunken border border-line font-mono text-[12px]"
+          >
+            {node.text}
+          </code>
+        )
+      case 'strong':
+        return (
+          <strong key={key} className="font-bold text-fg">
+            {renderInlineNodes(node.children, onOpenItem, key)}
+          </strong>
+        )
+      case 'em':
+        return (
+          <em key={key} className="italic">
+            {renderInlineNodes(node.children, onOpenItem, key)}
+          </em>
+        )
+      case 'del':
+        return (
+          <del key={key} className="line-through text-fg-tertiary">
+            {renderInlineNodes(node.children, onOpenItem, key)}
+          </del>
+        )
+      case 'link':
+        return (
+          <a
+            key={key}
+            href={node.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline decoration-accent-violet/70 underline-offset-2 hover:text-accent-violet break-all"
+          >
+            {renderInlineNodes(node.children, onOpenItem, key)}
+          </a>
+        )
+      case 'softbreak':
+      case 'hardbreak':
+        return <br key={key} />
+      case 'item_chip':
+        return (
+          <button
+            key={`${key}-${node.item.id}`}
+            type="button"
+            onClick={() => onOpenItem(node.item.id)}
+            className="assistant-item-chip"
+          >
+            <span>{node.item.name}</span>
+            <ArrowUpRight size={11} strokeWidth={2.5} className="shrink-0 opacity-75" />
+          </button>
+        )
     }
   })
-  return out
+}
+
+function renderListItem(
+  blocks: BlockNode[],
+  onOpenItem: (itemId: string) => void,
+  keyPrefix: string,
+): ReactNode {
+  if (blocks.length === 1 && blocks[0].type === 'paragraph') {
+    return renderInlineNodes(blocks[0].children, onOpenItem, `${keyPrefix}-p`)
+  }
+  return <div className="space-y-1.5">{renderBlocks(blocks, onOpenItem, keyPrefix)}</div>
+}
+
+function renderBlocks(
+  blocks: BlockNode[],
+  onOpenItem: (itemId: string) => void,
+  keyPrefix: string,
+): ReactNode[] {
+  return blocks.map((block, idx) => {
+    const key = `${keyPrefix}-${idx}`
+    switch (block.type) {
+      case 'paragraph':
+        return (
+          <p key={key} className="text-body-sm leading-relaxed break-words">
+            {renderInlineNodes(block.children, onOpenItem, key)}
+          </p>
+        )
+      case 'heading': {
+        const cls =
+          block.level <= 3
+            ? 'font-bold text-body text-fg pt-1.5'
+            : 'font-bold text-body-sm text-fg pt-1'
+        return (
+          <h4 key={key} className={cls}>
+            {renderInlineNodes(block.children, onOpenItem, key)}
+          </h4>
+        )
+      }
+      case 'bullet_list':
+        return (
+          <ul key={key} className="list-disc pl-5 space-y-1.5 text-body-sm leading-relaxed">
+            {block.items.map((itemBlocks, i) => (
+              <li key={`${key}-li-${i}`}>{renderListItem(itemBlocks, onOpenItem, `${key}-li-${i}`)}</li>
+            ))}
+          </ul>
+        )
+      case 'ordered_list':
+        return (
+          <ol
+            key={key}
+            start={block.start}
+            className="list-decimal pl-5 space-y-1.5 text-body-sm leading-relaxed"
+          >
+            {block.items.map((itemBlocks, i) => (
+              <li key={`${key}-ol-${i}`}>{renderListItem(itemBlocks, onOpenItem, `${key}-ol-${i}`)}</li>
+            ))}
+          </ol>
+        )
+      case 'blockquote':
+        return (
+          <blockquote
+            key={key}
+            className="border-l-2 border-accent-violet/60 pl-3 py-0.5 text-fg-secondary space-y-1.5"
+          >
+            {renderBlocks(block.children, onOpenItem, key)}
+          </blockquote>
+        )
+      case 'code_block':
+        return (
+          <pre
+            key={key}
+            className="p-2.5 rounded-xl bg-sunken border border-line overflow-x-auto text-[12px] font-mono leading-relaxed text-fg"
+          >
+            <code>{block.content}</code>
+          </pre>
+        )
+      case 'table':
+        return (
+          <div key={key} className="overflow-x-auto rounded-xl border border-line bg-sunken/40">
+            <table className="w-full border-collapse text-caption">
+              {block.head.length > 0 && (
+                <thead className="bg-sunken">
+                  {block.head.map((row, rIdx) => (
+                    <tr key={`${key}-hr-${rIdx}`}>
+                      {row.map((cell, cIdx) => (
+                        <th
+                          key={`${key}-hc-${rIdx}-${cIdx}`}
+                          className={`px-2.5 py-1.5 font-bold text-fg whitespace-nowrap ${alignClass(cell.align)}`}
+                        >
+                          {renderInlineNodes(cell.children, onOpenItem, `${key}-hc-${rIdx}-${cIdx}`)}
+                        </th>
+                      ))}
+                    </tr>
+                  ))}
+                </thead>
+              )}
+              {block.body.length > 0 && (
+                <tbody>
+                  {block.body.map((row, rIdx) => (
+                    <tr key={`${key}-br-${rIdx}`} className="border-t border-line">
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={`${key}-bc-${rIdx}-${cIdx}`}
+                          className={`px-2.5 py-1.5 text-fg-secondary align-top ${alignClass(cell.align)}`}
+                        >
+                          {renderInlineNodes(cell.children, onOpenItem, `${key}-bc-${rIdx}-${cIdx}`)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              )}
+            </table>
+          </div>
+        )
+      case 'hr':
+        return <hr key={key} className="my-3 border-0 border-t border-line" />
+    }
+  })
 }
 
 export function AssistantMessageBody({
@@ -112,85 +214,17 @@ export function AssistantMessageBody({
   onOpenItem: (itemId: string) => void
   streaming?: boolean
 }) {
-  const byId = new Map<string, ItemLookupEntry>()
-  for (const it of referencedItems || []) {
-    byId.set(it.id, { id: it.id, name: it.name })
-  }
-  const byAlias = aliases || {}
-
-  const lines = (content || '').split(/\r?\n/)
-  const blocks: ReactNode[] = []
-  let listItems: { ordered: boolean; items: ReactNode[] } | null = null
-
-  const flushList = (key: string) => {
-    if (!listItems) return
-    if (listItems.ordered) {
-      blocks.push(
-        <ol key={key} className="list-decimal pl-5 space-y-1.5 text-body-sm leading-relaxed">
-          {listItems.items.map((node, i) => (
-            <li key={i}>{node}</li>
-          ))}
-        </ol>,
-      )
-    } else {
-      blocks.push(
-        <ul key={key} className="list-disc pl-5 space-y-1.5 text-body-sm leading-relaxed">
-          {listItems.items.map((node, i) => (
-            <li key={i}>{node}</li>
-          ))}
-        </ul>,
-      )
+  const blocks = useMemo(() => {
+    const byId = new Map<string, ItemLookupEntry>()
+    for (const it of referencedItems || []) {
+      byId.set(it.id, { id: it.id, name: it.name })
     }
-    listItems = null
-  }
-
-  lines.forEach((rawLine, idx) => {
-    const trimmed = rawLine.trim()
-    if (!trimmed) {
-      flushList(`ul-${idx}`)
-      return
-    }
-    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      flushList(`ul-${idx}`)
-      blocks.push(<hr key={`hr-${idx}`} className="my-3 border-0 border-t border-line" />)
-      return
-    }
-    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/)
-    if (headingMatch) {
-      flushList(`ul-${idx}`)
-      blocks.push(
-        <h4 key={`h-${idx}`} className="font-bold text-body text-fg pt-1.5">
-          {renderInlineLine(headingMatch[2], byId, byAlias, onOpenItem, `h-${idx}`)}
-        </h4>,
-      )
-      return
-    }
-    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/)
-    if (bulletMatch) {
-      if (listItems && listItems.ordered) flushList(`ul-${idx}`)
-      if (!listItems) listItems = { ordered: false, items: [] }
-      listItems.items.push(renderInlineLine(bulletMatch[1], byId, byAlias, onOpenItem, `li-${idx}`))
-      return
-    }
-    const orderedMatch = trimmed.match(/^\d+[.)、]\s+(.+)$/)
-    if (orderedMatch) {
-      if (listItems && !listItems.ordered) flushList(`ul-${idx}`)
-      if (!listItems) listItems = { ordered: true, items: [] }
-      listItems.items.push(renderInlineLine(orderedMatch[1], byId, byAlias, onOpenItem, `ol-${idx}`))
-      return
-    }
-    flushList(`ul-${idx}`)
-    blocks.push(
-      <p key={`p-${idx}`} className="text-body-sm leading-relaxed break-words">
-        {renderInlineLine(trimmed, byId, byAlias, onOpenItem, `p-${idx}`)}
-      </p>,
-    )
-  })
-  flushList('ul-end')
+    return parseAssistantMarkdown(content || '', { byId, byAlias: aliases || {} })
+  }, [content, referencedItems, aliases])
 
   return (
     <div className="space-y-2.5 text-fg">
-      {blocks}
+      {renderBlocks(blocks, onOpenItem, 'b')}
       {streaming && (
         <span
           className="inline-block w-2 h-4 bg-accent align-middle ml-0.5 animate-pulse rounded-[2px]"

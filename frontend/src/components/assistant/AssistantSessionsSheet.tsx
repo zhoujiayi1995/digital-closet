@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { History, Pencil, Trash2, X } from 'lucide-react'
-import { stripMarkdownPlain } from '../../lib/markdownPlain'
 import { BottomSheet, type SheetDragProps } from '../ui/BottomSheet'
 
 export interface AssistantSessionSummary {
@@ -106,7 +105,6 @@ function SessionsSheetContent({
             const active = s.id === activeSessionId
             const isRenaming = renamingId === s.id
             const isDeleting = confirmDeleteId === s.id
-            const preview = s.preview ? stripMarkdownPlain(s.preview) : ''
             return (
               <div
                 key={s.id}
@@ -146,8 +144,8 @@ function SessionsSheetContent({
                       onClick={() => onSelectSession(s.id, s.title)}
                     >
                       <div className="text-body-sm font-bold truncate">{s.title}</div>
-                      {preview && (
-                        <div className="text-caption text-fg-tertiary truncate mt-0.5">{preview}</div>
+                      {s.preview && (
+                        <div className="text-caption text-fg-tertiary truncate mt-0.5">{s.preview}</div>
                       )}
                       <div className="font-mono text-[10px] text-fg-tertiary mt-1 tabular">
                         {s.message_count} 条消息

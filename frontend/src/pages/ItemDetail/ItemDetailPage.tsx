@@ -1,3 +1,5 @@
+import { pollInterval } from '../../lib/jobPolling'
+import { LoadError } from '../../components/ui/LoadError'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -19,9 +21,11 @@ import { dictApi, itemsApi } from '../../api'
 import { useAdvisorSheet } from '../../hooks/useAdvisorSheet'
 import { useMe } from '../../hooks/useMe'
 import { isJobActive, useAiJobStore, type JobRecord } from '../../stores/aiJobStore'
+import { useThemeStore } from '../../stores/themeStore'
 import { AiImageScanOverlay, AiSpinner, AiStageBanner, useElapsedSeconds } from '../../components/ui/AiLoading'
 import { ItemThumb, Skeleton } from '../../components/ui/primitives'
 import { DatePicker } from '../../components/ui/DatePicker'
+import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
 import { SLOT_LIST, THICKNESS_OPTIONS, warmthForThickness, warmthToThickness, type ThicknessKey } from '../../lib/slots'
 import { formatTempRange } from '../../lib/temperature'
 
@@ -72,12 +76,13 @@ export default function ItemDetailPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { openAdvisor } = useAdvisorSheet()
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
 
   const q = useQuery({
     queryKey: ['item', id],
     queryFn: () => itemsApi.get(id!),
     enabled: Boolean(id),
-    refetchInterval: (query) => (query.state.data?.status === 'processing' ? 2500 : false),
+    refetchInterval: (query) => pollInterval(query, query.state.data?.status === 'processing' ? id! : '', 2500),
   })
   const capabilities = useQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
   const cats = useQuery({ queryKey: ['categories'], queryFn: dictApi.categories })
@@ -197,6 +202,15 @@ export default function ItemDetailPage() {
     return () => window.clearTimeout(t)
   }, [notice])
 
+  if (!item && q.isError) {
+    return (
+      <div className="text-center pt-5">
+        <LoadError label="单品" retry={() => void q.refetch()} />
+        <button className="btn-ghost" onClick={() => navigate('/wardrobe')}>返回衣橱</button>
+      </div>
+    )
+  }
+
   if (!item) {
     return (
       <div className="px-4 pt-5 space-y-4">
@@ -268,6 +282,7 @@ export default function ItemDetailPage() {
     id: string
     name: string
     cover_url?: string
+    cover_urls?: ThemedCoverUrls | null
     wear_count: number
   }[]
   const todayStr = format(new Date(), 'yyyy-MM-dd')
@@ -481,6 +496,10 @@ export default function ItemDetailPage() {
               className="btn-danger min-h-[40px]"
               onClick={async () => {
                 const res = await itemsApi.remove(item.id)
+                qc.invalidateQueries({ queryKey: ['items'] })
+                qc.invalidateQueries({ queryKey: ['item-facets'] })
+                qc.invalidateQueries({ queryKey: ['outfits'] })
+                qc.invalidateQueries({ queryKey: ['stats'] })
                 navigate(`/wardrobe?undo=${item.id}&token=${res.undo_token}`)
               }}
             >
@@ -998,7 +1017,13 @@ export default function ItemDetailPage() {
                 data-tone="ink"
                 className="sticker-card card-flat p-2 text-left pressable"
               >
-                <ItemThumb src={o.cover_url} alt={o.name} className="aspect-[3/4]" flat fit="cover" />
+                <ItemThumb
+                  src={resolveThemedCoverUrl(o, effectiveTheme)}
+                  alt={o.name}
+                  className="aspect-[3/4]"
+                  flat
+                  fit="cover"
+                />
                 <div className="text-body-sm font-bold truncate mt-2 px-0.5">{o.name}</div>
               </button>
             ))}

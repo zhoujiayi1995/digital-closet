@@ -9,7 +9,7 @@ from PIL import Image
 
 from app.api.v1.meta import dictionaries
 from app.config import Settings
-from app.core.errors import ValidationFailed
+from app.core.errors import NotFound, ValidationFailed
 from app.domain.categories import CATEGORY_BY_CODE
 from app.domain.enums import OutfitRenderMode
 from app.domain.render_scenes import (
@@ -21,6 +21,7 @@ from app.domain.render_scenes import (
 )
 from app.providers.image_gen.base import ImageGenResult
 from app.services.outfit_render_service import OutfitRenderService
+from app.services.serializers import resolve_outfit_cover
 from app.workers.handlers.outfit_ai_render import build_outfit_render_prompt, run_outfit_ai_render
 
 
@@ -634,11 +635,15 @@ def test_smart_scene_routing_varies_across_outfit_contexts():
     assert len({r_resort.preset.key, r_sporty.preset.key, r_commute.preset.key}) == 3
 
     f_resort = select_render_scene(mode="flatlay", occasions=["vacation"], seasons=["summer"], items=resort_items, variation_seed="s1")
-    f_sporty = select_render_scene(mode="flatlay", occasions=["sport"], seasons=["spring"], items=sporty_items, canvas_background="metal_dark", variation_seed="s1")
-    f_commute = select_render_scene(mode="flatlay", occasions=["formal"], seasons=["winter"], items=commute_items, canvas_background="concrete_dark", variation_seed="s1")
+    f_sporty = select_render_scene(mode="flatlay", occasions=["sport"], seasons=["spring"], items=sporty_items, canvas_background="pearl_dark", variation_seed="s1")
+    f_commute = select_render_scene(mode="flatlay", occasions=["formal"], seasons=["winter"], items=commute_items, canvas_background="blush_dark", variation_seed="s1")
 
     assert f_resort.preset and f_sporty.preset and f_commute.preset
     assert len({f_resort.preset.key, f_sporty.preset.key, f_commute.preset.key}) == 3
+
+    # Legacy concrete/metal canvas keys continue to resolve cleanly into scene routing
+    f_legacy = select_render_scene(mode="flatlay", occasions=["formal"], seasons=["winter"], items=commute_items, canvas_background="concrete_dark", variation_seed="s1")
+    assert f_legacy.preset and f_legacy.preset.key == f_commute.preset.key
 
 
 def test_color_contrast_guard_and_dark_rim_light():
@@ -1185,3 +1190,225 @@ async def test_run_outfit_ai_render_respects_render_quality_model_and_timeout():
         else:
             assert captured["timeout_seconds"] is None
         assert render.model_name == expected_model
+
+
+@pytest.mark.asyncio
+async def test_delete_render_featured_reverts_cover_to_collage_and_cleans_asset():
+    user_id = uuid4()
+    outfit_id = uuid4()
+    render_id = uuid4()
+    collage_asset_id = uuid4()
+    render_asset_id = uuid4()
+
+    render_asset = SimpleNamespace(id=render_asset_id, user_id=user_id, deleted_at=None)
+    render = SimpleNamespace(
+        id=render_id,
+        user_id=user_id,
+        outfit_id=outfit_id,
+        status="succeeded",
+        mode="model",
+        image_asset_id=render_asset_id,
+        image_asset=render_asset,
+    )
+    outfit = SimpleNamespace(
+        id=outfit_id,
+        user_id=user_id,
+        cover_image_id=collage_asset_id,
+        cover_image=SimpleNamespace(id=collage_asset_id),
+        featured_render_id=render_id,
+        featured_render=render,
+    )
+
+    events: list[str] = []
+
+    class _Res:
+        def __init__(self, one):
+            self._one = one
+
+        def scalar_one_or_none(self):
+            return self._one
+
+    class _Session:
+        def __init__(self):
+            self._step = 0
+
+        async def execute(self, _stmt):
+            self._step += 1
+            return _Res(outfit if self._step == 1 else render)
+
+        async def delete(self, obj):
+            assert obj is render
+            events.append("delete_render")
+
+        async def flush(self):
+            events.append(f"flush:featured={outfit.featured_render_id}")
+
+        async def commit(self):
+            events.append("commit")
+
+    class _Images:
+        async def delete_asset_files(self, asset):
+            assert asset is render_asset
+            events.append("delete_asset_files")
+            return True
+
+    settings = _make_settings()
+    svc = OutfitRenderService(_Session(), settings, jobs=SimpleNamespace(), user_id=user_id, images=_Images())
+    result = await svc.delete_render(outfit_id, render_id)
+
+    assert result == {
+        "deleted": True,
+        "render_id": str(render_id),
+        "outfit_id": str(outfit_id),
+        "was_featured": True,
+        "featured_render_id": None,
+        "cover_is_ai": False,
+    }
+    assert outfit.featured_render_id is None
+    assert render_asset.deleted_at is not None
+    # featured_render_id must be cleared and flushed before deleting render, and storage cleaned after commit
+    assert events == [
+        "flush:featured=None",
+        "delete_render",
+        "flush:featured=None",
+        "commit",
+        "delete_asset_files",
+    ]
+    # Simulate ORM relation cleared after commit -> list serializer falls back to collage cover
+    outfit.featured_render = None
+    active_url, collage_url, cover_is_ai, cover_ai_mode = resolve_outfit_cover(settings, outfit, user_id)
+    assert cover_is_ai is False
+    assert cover_ai_mode is None
+    assert active_url == collage_url
+    assert str(collage_asset_id) in (active_url or "")
+
+
+@pytest.mark.asyncio
+async def test_delete_render_non_featured_preserves_existing_cover():
+    user_id = uuid4()
+    outfit_id = uuid4()
+    featured_id = uuid4()
+    other_id = uuid4()
+    other_asset = SimpleNamespace(id=uuid4(), user_id=user_id, deleted_at=None)
+    other_render = SimpleNamespace(
+        id=other_id,
+        user_id=user_id,
+        outfit_id=outfit_id,
+        status="succeeded",
+        mode="flatlay",
+        image_asset_id=other_asset.id,
+        image_asset=other_asset,
+    )
+    outfit = SimpleNamespace(
+        id=outfit_id,
+        user_id=user_id,
+        featured_render_id=featured_id,
+    )
+
+    cleaned: list[object] = []
+
+    class _Res:
+        def __init__(self, one):
+            self._one = one
+
+        def scalar_one_or_none(self):
+            return self._one
+
+    class _Session:
+        def __init__(self):
+            self._step = 0
+            self.deleted = []
+
+        async def execute(self, _stmt):
+            self._step += 1
+            return _Res(outfit if self._step == 1 else other_render)
+
+        async def delete(self, obj):
+            self.deleted.append(obj)
+
+        async def flush(self):
+            return None
+
+        async def commit(self):
+            return None
+
+    class _Images:
+        async def delete_asset_files(self, asset):
+            cleaned.append(asset)
+            return True
+
+    sess = _Session()
+    svc = OutfitRenderService(sess, _make_settings(), jobs=SimpleNamespace(), user_id=user_id, images=_Images())
+    result = await svc.delete_render(outfit_id, other_id)
+
+    assert result == {
+        "deleted": True,
+        "render_id": str(other_id),
+        "outfit_id": str(outfit_id),
+        "was_featured": False,
+        "featured_render_id": str(featured_id),
+        "cover_is_ai": True,
+    }
+    assert outfit.featured_render_id == featured_id
+    assert sess.deleted == [other_render]
+    assert other_asset.deleted_at is not None
+    assert cleaned == [other_asset]
+
+
+@pytest.mark.asyncio
+async def test_delete_render_rejects_in_progress_and_missing():
+    user_id = uuid4()
+    outfit_id = uuid4()
+    render_id = uuid4()
+    outfit = SimpleNamespace(id=outfit_id, user_id=user_id, featured_render_id=None)
+
+    class _Res:
+        def __init__(self, one):
+            self._one = one
+
+        def scalar_one_or_none(self):
+            return self._one
+
+    # In-flight statuses cannot be deleted
+    for status in ("queued", "processing"):
+        inflight = SimpleNamespace(
+            id=render_id,
+            user_id=user_id,
+            outfit_id=outfit_id,
+            status=status,
+            image_asset=None,
+        )
+
+        class _InflightSession:
+            def __init__(self):
+                self._step = 0
+
+            async def execute(self, _stmt):
+                self._step += 1
+                return _Res(outfit if self._step == 1 else inflight)
+
+        svc = OutfitRenderService(_InflightSession(), _make_settings(), jobs=SimpleNamespace(), user_id=user_id)
+        with pytest.raises(ValidationFailed, match="正在渲染中"):
+            await svc.delete_render(outfit_id, render_id)
+
+    # Missing outfit -> NotFound
+    class _MissingOutfitSession:
+        async def execute(self, _stmt):
+            return _Res(None)
+
+    svc = OutfitRenderService(_MissingOutfitSession(), _make_settings(), jobs=SimpleNamespace(), user_id=user_id)
+    with pytest.raises(NotFound, match="搭配不存在"):
+        await svc.delete_render(outfit_id, render_id)
+
+    # Missing render -> NotFound
+    class _MissingRenderSession:
+        def __init__(self):
+            self._step = 0
+
+        async def execute(self, _stmt):
+            self._step += 1
+            return _Res(outfit if self._step == 1 else None)
+
+    svc = OutfitRenderService(_MissingRenderSession(), _make_settings(), jobs=SimpleNamespace(), user_id=user_id)
+    with pytest.raises(NotFound, match="AI 效果图不存在"):
+        await svc.delete_render(outfit_id, render_id)

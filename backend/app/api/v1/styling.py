@@ -9,6 +9,7 @@ from app.db import get_session
 from app.deps import current_user, job_service_dep, redis_dep, settings_dep, weather_service_dep
 from app.models.user import User
 from app.providers.styling.factory import build_styling_provider
+from app.schemas.styling import FeedbackIn
 from app.services.styling_service import StylingService
 
 router = APIRouter(prefix="/styling", tags=["styling"])
@@ -76,7 +77,7 @@ async def adopt(
 
 @router.post("/feedback")
 async def feedback(
-    body: dict,
+    body: FeedbackIn,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),

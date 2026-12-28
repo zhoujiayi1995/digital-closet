@@ -270,8 +270,8 @@ function SheetBody({
         onClick={() => onCloseRef.current()}
       />
       <div
-        className="absolute inset-x-0 mx-auto w-full max-w-[430px] pointer-events-none"
-        style={{ bottom: viewport.keyboardInset }}
+        className="absolute left-0 flex justify-center pointer-events-none"
+        style={{ right: 'var(--sheet-scrollbar-comp, 0px)', bottom: viewport.keyboardInset }}
       >
         <motion.div
           ref={sheetRef}
@@ -281,7 +281,7 @@ function SheetBody({
           aria-labelledby={ariaLabelledBy}
           tabIndex={-1}
           style={sizing === 'auto' ? { maxHeight: autoMaxHeight, y } : { height, y }}
-          className="sheet-surface pointer-events-auto bg-base text-fg border-t-2 sm:border-x-2 border-line-hard rounded-t-[22px] flex flex-col overflow-hidden outline-none"
+          className="sheet-surface pointer-events-auto w-full max-w-[430px] bg-base text-fg border-t-2 sm:border-x-2 border-line-hard rounded-t-[22px] flex flex-col overflow-hidden outline-none"
         >
           <motion.div
             {...drag}

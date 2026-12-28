@@ -9,16 +9,19 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.config import Settings
+from app.core.markdown_plain import format_session_preview, markdown_to_plain_text
 from app.domain.categories import CATEGORY_BY_CODE
 from app.providers.styling.base import StylingProvider, StylingRequest, ToolsUnsupportedError
+from app.providers.styling.openai_compatible import SYSTEM_PROMPT as STYLING_SYSTEM_PROMPT
 from app.providers.styling.openai_compatible import OpenAICompatibleProvider
 from app.services.assistant_service import (
+    ASSISTANT_SYSTEM_PROMPT,
+    ASSISTANT_TOOLS,
     AliasRegistry,
     AssistantService,
     ClosetActionsStreamSplitter,
     _derive_session_title,
-    _format_session_preview,
-    _strip_markdown_plain,
+    _parse_tool_args,
 )
 from app.services.styling_service import StylingService
 from app.services.wardrobe_note_service import WardrobeNoteService
@@ -222,15 +225,22 @@ def test_styling_prompt_includes_personal_notes_and_invalidates_cache_key():
 
 
 def test_derive_session_title():
-    assert _derive_session_title("请问下周去上海出差3天怎么打包？", [], False) == "下周去上海出差3天怎么打包"
+    assert _derive_session_title("请问下周去上海出差3天怎么打包？", [], False) == "请问下周去上海出差3天怎么打包？"
     assert _derive_session_title("", ["藏青西装"], False) == "关于藏青西装的搭配"
     assert _derive_session_title("", [], True) == "参考图穿搭参谋"
-    assert _derive_session_title("### **北京今天**零下十四度穿什么？", [], False) == "北京今天零下十四度穿什么"
+    assert _derive_session_title("### **北京今天**零下十四度穿什么？", [], False) == "北京今天零下十四度穿什么？"
 
 
 def test_format_session_preview_strips_markdown_without_corrupting_plain_text():
     raw = "**先看今晚实际情况**：北京今天阴，-9.5℃～-0.9℃，体感最低 -14.7℃，阵风 22.7km/h。"
-    assert _format_session_preview(raw) == "先看今晚实际情况：北京今天阴，-9.5℃～-0.9℃，体感最低 -14.7℃，阵风 22.7km/h。"
+    assert format_session_preview(raw) == "先看今晚实际情况：北京今天阴，-9.5℃～-0.9℃，体感最低 -14.7℃，阵风 22.7km/h。"
+
+    # CJK punctuation inside bold/strikethrough (strict CommonMark fails on these)
+    assert markdown_to_plain_text("**先看今晚实际情况：**北京今天阴") == "先看今晚实际情况：北京今天阴"
+    assert markdown_to_plain_text("推荐**「黑色皮夹克」**作为外层，避免~~「厚棉服」~~闷热") == (
+        "推荐「黑色皮夹克」作为外层，避免「厚棉服」闷热"
+    )
+    assert markdown_to_plain_text("###一、建议") == "一、建议"
 
     rich = (
         "### 一、今晚穿搭方案\n\n"
@@ -243,35 +253,29 @@ def test_format_session_preview_strips_markdown_without_corrupting_plain_text():
         "| 外套 | 暖3 |\n"
     )
     assert (
-        _strip_markdown_plain(rich)
+        markdown_to_plain_text(rich)
         == "一、今晚穿搭方案 注意防风，室内外温差大 外套：黑色皮夹克 围巾：蓝色羊毛围巾（旧款） 部位 保暖 外套 暖3"
     )
-    assert len(_format_session_preview(rich, max_len=30)) <= 30
+    assert len(format_session_preview(rich, max_len=30)) <= 30
 
     # Preserves math asterisks, snake_case identifiers, temperature ranges, and hashtags
-    assert _strip_markdown_plain("温差 10~15℃，3 * 4 次，款式 my_coat_01，#OOTD") == "温差 10~15℃，3 * 4 次，款式 my_coat_01，#OOTD"
-    # Strips unclosed bold/code/strike markers cleanly (e.g. truncated text)
-    assert _strip_markdown_plain("**先看今晚实际情况**：北京今天阴，**注意保暖") == "先看今晚实际情况：北京今天阴，注意保暖"
-    assert _strip_markdown_plain("建议穿 `羊绒衫 和 ~~旧款") == "建议穿 羊绒衫 和 旧款"
+    assert markdown_to_plain_text("温差 10~15℃，3 * 4 次，款式 my_coat_01，#OOTD") == "温差 10~15℃，3 * 4 次，款式 my_coat_01，#OOTD"
+    # Strips unclosed bold/code/strike markers cleanly (e.g. interrupted streams)
+    assert markdown_to_plain_text("**先看今晚实际情况**：北京今天阴，**注意保暖") == "先看今晚实际情况：北京今天阴，注意保暖"
+    assert markdown_to_plain_text("建议穿 `羊绒衫 和 ~~旧款") == "建议穿 羊绒衫 和 旧款"
 
 
 @pytest.mark.asyncio
-async def test_list_sessions_returns_plain_text_preview():
+async def test_list_sessions_reads_denormalized_preview_in_single_query():
     sid = uuid4()
     session_row = SimpleNamespace(
         id=sid,
         title="今天北京体感零下十四度",
+        preview="先看今晚实际情况：北京今天阴，-9.5℃～-0.9℃。",
         message_count=2,
         last_message_at=None,
         created_at=None,
     )
-    msg_rows = [
-        SimpleNamespace(session_id=sid, content="---"),
-        SimpleNamespace(
-            session_id=sid,
-            content="**先看今晚实际情况**：北京今天阴，-9.5℃～-0.9℃，建议穿黑色皮夹克[[item:11111111-1111-1111-1111-111111111111]]。",
-        ),
-    ]
 
     class _FakeScalarResult:
         def __init__(self, items):
@@ -289,10 +293,11 @@ async def test_list_sessions_returns_plain_text_preview():
 
         async def execute(self, stmt):
             self.calls += 1
-            return _FakeScalarResult([session_row] if self.calls == 1 else msg_rows)
+            return _FakeScalarResult([session_row])
 
+    fake_db = _FakeListSession()
     svc = AssistantService(
-        session=_FakeListSession(),  # type: ignore[arg-type]
+        session=fake_db,  # type: ignore[arg-type]
         settings=_make_settings(),
         provider=None,  # type: ignore[arg-type]
         images=None,  # type: ignore[arg-type]
@@ -301,8 +306,9 @@ async def test_list_sessions_returns_plain_text_preview():
         user_id=uuid4(),
     )
     res = await svc.list_sessions()
+    assert fake_db.calls == 1
     assert len(res["items"]) == 1
-    assert res["items"][0]["preview"] == "先看今晚实际情况：北京今天阴，-9.5℃～-0.9℃，建议穿黑色皮夹克。"
+    assert res["items"][0]["preview"] == "先看今晚实际情况：北京今天阴，-9.5℃～-0.9℃。"
 
 
 class _FakeSession:
@@ -346,7 +352,13 @@ class _ToolThenAnswerProvider(StylingProvider):
                         "id": "call_1",
                         "type": "function",
                         "function": {"name": "get_weather", "arguments": '{"city":"上海","days":3}'},
-                    }
+                    },
+                    *[
+                        {"id": f"call_{i}", "type": "function", "function": {
+                            "name": "get_weather", "arguments": args,
+                        }}
+                        for i, args in enumerate(['{"days":"3天"}', '{', '[]', '{"days":1}'], 2)
+                    ],
                 ],
             }
             yield {"type": "usage", "model_name": "fake-model", "prompt_tokens": 50, "completion_tokens": 10}
@@ -426,6 +438,9 @@ async def test_stream_reply_executes_tool_and_emits_grounded_cards(monkeypatch):
     event_names = [e for e, _ in parsed]
 
     assert "aliases" in event_names
+    replies = [m for m in provider.calls[1]["messages"] if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in replies] == [f"call_{i}" for i in range(1, 6)]
+    assert all(json.loads(m["content"])["error"] for m in replies[1:])
     assert "tool" in event_names
     assert "delta" in event_names
     assert "cards" in event_names
@@ -437,6 +452,7 @@ async def test_stream_reply_executes_tool_and_emits_grounded_cards(monkeypatch):
     assert cards_ev["suggested_outfits"][0]["title"] == "上海出差套"
     assert len(cards_ev["suggested_outfits"][0]["suggested_layers"]) == 2
     assert "closet-actions" not in cards_ev["clean_content"]
+    assert chat_session.preview == "上海未来三天偏凉，建议穿白衬衫配藏青西裤。"
 
 
 @pytest.mark.asyncio
@@ -547,4 +563,183 @@ async def test_ai_quota_endpoint_reads_redis_without_incrementing_and_clamps():
     assert by_key["chat"]["remaining"] == 183
     assert by_key["chat"]["configured"] is True
     assert res["reset_in_seconds"] > 0
+
+
+def test_assistant_prompt_and_tools_hide_internal_warmth_and_zero_wear_copy():
+    assert "保暖等级" in ASSISTANT_SYSTEM_PROMPT
+    assert "暖1" in ASSISTANT_SYSTEM_PROMPT
+    assert "穿0次" in ASSISTANT_SYSTEM_PROMPT
+    assert "保暖等级" in STYLING_SYSTEM_PROMPT
+
+    tools_by_name = {t["function"]["name"]: t["function"] for t in ASSISTANT_TOOLS}
+    search_fn = tools_by_name["search_items"]
+    assert "保暖等级" not in search_fn["description"]
+    assert "厚薄" in search_fn["description"]
+    search_props = search_fn["parameters"]["properties"]
+    assert "warmth_min" not in search_props
+    assert "warmth_max" not in search_props
+    assert search_props["thickness"]["enum"] == ["thin", "mid", "thick"]
+
+    stats_fn = tools_by_name["get_wardrobe_stats"]
+    dim_enum = stats_fn["parameters"]["properties"]["dimension"]["enum"]
+    assert "warmth" not in dim_enum
+    assert "thickness" in dim_enum
+
+
+def test_assistant_context_uses_natural_thickness_and_omits_warmth_numbers_and_wear_counts():
+    svc = AssistantService(
+        session=None,  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=None,  # type: ignore[arg-type]
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=uuid4(),
+    )
+    reg = AliasRegistry()
+    samples = [
+        (_item("白短袖", "tshirt_short", color="white", warmth=1, wear_count=0), "很薄"),
+        (_item("藏青长袖T恤", "tshirt_long", color="navy", warmth=2, wear_count=0), "轻薄"),
+        (_item("黑色皮夹克", "shirt_casual", color="black", warmth=3, wear_count=4), "中等厚度"),
+        (_item("蓝色羊毛围巾", "scarf_wool", color="blue", warmth=4, wear_count=1), "厚实"),
+        (_item("厚手套", "gloves", color="black", warmth=5, wear_count=0), "加厚防寒"),
+    ]
+    belt = _item("黑色皮带", "belt_leather", color="black", warmth=4, wear_count=0)
+    belt.brand = None
+    belt.tags = []
+    belt.note = None
+
+    for item, expected_thickness in samples:
+        line = svc._format_compact_item_line(item, reg.register(item))
+        assert expected_thickness in line
+        assert "穿0次" not in line
+        assert "穿4次" not in line
+        assert "近穿:" not in line
+        for level in range(1, 6):
+            assert f"暖{level}" not in line
+        detail = svc._format_detailed_item(item, reg.register(item))
+        assert detail["thickness"] == expected_thickness
+        assert "warmth_level" not in detail
+
+    belt_line = svc._format_compact_item_line(belt, reg.register(belt))
+    assert not belt_line.endswith("|")
+    assert "厚实" not in belt_line
+    assert "穿0次" not in belt_line
+    belt_detail = svc._format_detailed_item(belt, reg.register(belt))
+    assert "warmth_level" not in belt_detail
+    assert "thickness" not in belt_detail
+
+    ctx = svc._build_system_context(
+        profile=None,
+        personal_notes=[],
+        focused_items=[samples[1][0], belt],
+        inline_items=[it for it, _ in samples] + [belt],
+        total_catalog_count=len(samples) + 1,
+        truncated=False,
+        registry=reg,
+    )
+    assert "warmth_level" not in ctx
+    assert "近穿:" not in ctx
+    for level in range(1, 6):
+        assert f"暖{level} " not in ctx
+        assert f"| 暖{level} |" not in ctx
+
+
+def test_parse_tool_args_accepts_thickness_and_rejects_legacy_warmth():
+    assert _parse_tool_args("search_items", '{"thickness":"thick"}') == {"thickness": "thick"}
+    assert _parse_tool_args(
+        "get_wardrobe_stats", '{"section":"distribution","dimension":"thickness"}'
+    ) == {"section": "distribution", "dimension": "thickness"}
+
+    with pytest.raises(ValueError):
+        _parse_tool_args("search_items", '{"warmth_min":2}')
+    with pytest.raises(ValueError):
+        _parse_tool_args("search_items", '{"thickness":"heavy"}')
+    with pytest.raises(ValueError):
+        _parse_tool_args("get_wardrobe_stats", '{"section":"distribution","dimension":"warmth"}')
+
+
+@pytest.mark.asyncio
+async def test_tool_search_and_stats_use_thickness_and_exclude_non_thermal(monkeypatch):
+    thin_tee = _item("白短袖", "tshirt_short", color="white", warmth=1)
+    mid_shirt = _item("酒红衬衫", "shirt_casual", color="burgundy", warmth=3)
+    thick_scarf = _item("羊毛围巾", "scarf_wool", color="blue", warmth=4)
+    heavy_gloves = _item("保暖手套", "gloves", color="black", warmth=5)
+    belt = _item("装饰皮带", "belt_leather", color="black", warmth=5)
+    all_items = [thin_tee, mid_shirt, thick_scarf, heavy_gloves, belt]
+
+    class _FakeScalarResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _FakeSearchSession:
+        async def execute(self, stmt):
+            return _FakeScalarResult(all_items)
+
+    svc = AssistantService(
+        session=_FakeSearchSession(),  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=None,  # type: ignore[arg-type]
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=uuid4(),
+    )
+    reg = AliasRegistry()
+    search_res = await svc._tool_search_items({"thickness": "thick"}, reg)
+    assert search_res["total_matched"] == 2
+    assert {it["name"] for it in search_res["items"]} == {"羊毛围巾", "保暖手套"}
+    for entry in search_res["items"]:
+        assert "warmth_level" not in entry
+        assert entry["thickness"] in {"厚实", "加厚防寒"}
+
+    async def _fake_catalog():
+        return all_items
+
+    monkeypatch.setattr(svc, "_load_catalog_items", _fake_catalog)
+    dist = await svc._tool_wardrobe_stats({"section": "distribution", "dimension": "thickness"}, reg)
+    assert dist["dimension"] == "thickness"
+    assert dist["total"] == 4
+    by_key = {b["key"]: b for b in dist["buckets"]}
+    assert by_key["thick"]["label"] == "厚实"
+    assert by_key["thick"]["count"] == 2
+    assert by_key["mid"]["label"] == "中等厚度"
+    assert by_key["mid"]["count"] == 1
+    assert by_key["thin"]["label"] == "薄"
+    assert by_key["thin"]["count"] == 1
+    assert all("级" not in b["label"] for b in dist["buckets"])
+
+
+@pytest.mark.asyncio
+async def test_prefetch_fallback_includes_idle_lists_for_unworn_queries(monkeypatch):
+    svc = AssistantService(
+        session=None,  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=None,  # type: ignore[arg-type]
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=uuid4(),
+    )
+    calls: list[dict] = []
+
+    async def _fake_stats(args, registry):
+        calls.append(dict(args))
+        if args.get("section") == "temperature_gaps":
+            return {"sufficient": False}
+        return {"ok": True, "section": args.get("section"), "kind": args.get("kind")}
+
+    monkeypatch.setattr(svc, "_tool_wardrobe_stats", _fake_stats)
+    text, traces = await svc._prefetch_fallback_context("帮我盘点还没穿过的衣服", None, AliasRegistry())
+    assert {"section": "items_rank", "kind": "never_worn"} in calls
+    assert {"section": "items_rank", "kind": "dormant"} in calls
+    assert "尚未记录穿着的单品" in text
+    assert "长期未穿单品" in text
+    assert any(t["name"] == "get_wardrobe_stats" for t in traces)
 

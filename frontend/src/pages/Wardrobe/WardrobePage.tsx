@@ -1,3 +1,5 @@
+import { pollInterval } from '../../lib/jobPolling'
+import { LoadError } from '../../components/ui/LoadError'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
@@ -39,15 +41,15 @@ const STATUS_OPTIONS = [
 ]
 
 export default function WardrobePage() {
+  const [params] = useSearchParams()
+  return params.get('tab') === 'outfits' ? <Navigate to="/outfits" replace /> : <WardrobeContent />
+}
+
+function WardrobeContent() {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const loadMoreRef = useRef<HTMLDivElement>(null)
   const qc = useQueryClient()
-
-  // 兼容旧链接 /wardrobe?tab=outfits → 重定向到独立搭配页
-  if (params.get('tab') === 'outfits') {
-    return <Navigate to="/outfits" replace />
-  }
 
   const compact = params.get('density') === 'compact'
   const { data: me } = useMe()
@@ -145,7 +147,8 @@ export default function WardrobePage() {
     getNextPageParam: (last) => (last.has_more ? last.next_cursor : undefined),
     refetchInterval: (query) => {
       const list = (query.state.data?.pages.flatMap((p) => p.items || []) || []) as ItemCard[]
-      return list.some((it) => it.status === 'processing') ? 2500 : false
+      const ids = list.filter((it) => it.status === 'processing').map((it) => it.id)
+      return pollInterval(query, ids.join(','), 2500)
     },
   })
 
@@ -267,6 +270,7 @@ export default function WardrobePage() {
       qc.invalidateQueries({ queryKey: ['items'] })
       qc.invalidateQueries({ queryKey: ['item-facets'] })
       qc.invalidateQueries({ queryKey: ['stats'] })
+      if (action === 'delete') qc.invalidateQueries({ queryKey: ['outfits'] })
     } finally {
       setBatchBusy(false)
     }
@@ -365,6 +369,7 @@ export default function WardrobePage() {
               await itemsApi.restore(undoId, undoToken)
               qc.invalidateQueries({ queryKey: ['items'] })
               qc.invalidateQueries({ queryKey: ['item-facets'] })
+              qc.invalidateQueries({ queryKey: ['outfits'] })
               qc.invalidateQueries({ queryKey: ['stats'] })
               patchParams({ undo: null, token: null })
             }}
@@ -568,7 +573,9 @@ export default function WardrobePage() {
       )}
 
       {/* 单品贴纸网格 */}
-      {itemsQuery.isLoading ? (
+      {itemsQuery.isError && !itemsQuery.data ? (
+        <LoadError label="衣橱" retry={() => void itemsQuery.refetch()} />
+      ) : itemsQuery.isLoading ? (
         <SkeletonGrid count={compact ? 9 : 6} className={gridClass} />
       ) : !items.length ? (
         hasAnyQuery ? (

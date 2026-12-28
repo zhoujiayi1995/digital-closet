@@ -16,7 +16,7 @@ from app.repositories.base import UserScopedRepo
 class ItemRepo(UserScopedRepo[Item]):
     model = Item
 
-    async def get_with_relations(self, item_id: UUID) -> Item | None:
+    async def get_with_relations(self, item_id: UUID, *, lock: bool = False) -> Item | None:
         stmt = (
             self._base()
             .where(Item.id == item_id)
@@ -27,6 +27,8 @@ class ItemRepo(UserScopedRepo[Item]):
                 selectinload(Item.cutout_image),
             )
         )
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     def filter_stmt(self, **filters: object) -> Select[tuple[Item]]:

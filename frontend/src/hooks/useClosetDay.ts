@@ -5,15 +5,16 @@ import { useMe } from './useMe'
 export function useClosetDay() {
   const { data } = useMe()
   const zone = data?.profile?.timezone || data?.default_timezone
-  const [now, setNow] = useState(() => new Date())
+  const [day, setDay] = useState(() => closetDate(zone))
   useEffect(() => {
-    const refresh = () => setNow(new Date())
+    const refresh = () => setDay(closetDate(zone))
+    refresh()
     const timer = window.setInterval(refresh, 30000)
     window.addEventListener('focus', refresh)
     return () => {
       window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [])
-  return closetDate(zone, now)
+  }, [zone])
+  return day
 }

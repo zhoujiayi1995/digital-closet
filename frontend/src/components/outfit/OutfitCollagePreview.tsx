@@ -9,7 +9,7 @@ import {
   syncBackdropToTheme,
   type PlacedLayoutLayer,
 } from '../../lib/outfitLayout'
-import { resolveEffectiveTheme, useThemeStore } from '../../stores/themeStore'
+import { useThemeStore } from '../../stores/themeStore'
 
 export interface CollageItemLike {
   id: string
@@ -39,8 +39,7 @@ export function OutfitCollagePreview({
   occasions?: string[]
   className?: string
 }) {
-  const themeMode = useThemeStore((s) => s.mode)
-  const effectiveTheme = resolveEffectiveTheme(themeMode)
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items])
 
   const layoutInputs = useMemo(

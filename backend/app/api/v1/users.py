@@ -35,6 +35,7 @@ from app.services.ai_preferences import require_ai
 from app.services.daily_suggestion_service import enqueue_user_daily_prewarm
 from app.services.serializers import image_urls
 from app.services.stats_service import StatsService
+from app.services.user_data_service import UserDataService
 
 logger = structlog.get_logger(__name__)
 
@@ -330,17 +331,6 @@ async def upload_portrait(
         ok_min, _ = await limiter.hit(f"portrait_upload_min:{user.id}", 10, 60)
         if not ok_min:
             raise AppError("RATE_LIMITED", "上传过于频繁，请稍后再试", 429)
-        ok_day, _ = await limiter.hit(
-            f"chat_day:{user.id}",
-            settings.CHAT_DAILY_LIMIT_PER_USER,
-            86400,
-        )
-        if not ok_day:
-            raise AppError(
-                "RATE_LIMITED",
-                f"今日对话模型额度已达上限（{settings.CHAT_DAILY_LIMIT_PER_USER} 次）",
-                429,
-            )
 
     data = await file.read()
     if not data:
@@ -369,6 +359,10 @@ async def upload_portrait(
         if not settings.effective_vision_api_key:
             raise AppError("PORTRAIT_VALIDATION_UNAVAILABLE", "未配置肖像识别服务，暂无法校验肖像", 503)
         vision_jpeg = images.prepare_vision_jpeg(prepared, max_dim=600)
+        if redis is not None and not await limiter.reserve(
+            f"chat_day:{user.id}", 1, settings.CHAT_DAILY_LIMIT_PER_USER, 86400
+        ):
+            raise AppError("RATE_LIMITED", "今日对话模型额度已达上限", 429)
         try:
             verdict = await asyncio.wait_for(
                 styling_provider.validate_portrait(vision_jpeg),
@@ -469,3 +463,18 @@ async def patch_settings(
             tz_name=profile.timezone if profile else None,
         )
     return {"ok": True}
+
+
+@router.delete("/data")
+async def clear_data(
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    images=Depends(image_service_dep),
+    redis=Depends(redis_dep),
+):
+    if redis is not None:
+        limiter = RateLimiter(redis)
+        ok, _ = await limiter.hit(f"clear_data_min:{user.id}", 5, 60)
+        if not ok:
+            raise AppError("RATE_LIMITED", "操作过于频繁，请稍后再试", 429)
+    return await UserDataService(session, images, user.id, redis=redis).clear_user_data()

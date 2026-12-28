@@ -14,15 +14,17 @@ from app.domain.enums import (
     CANVAS_BACKGROUNDS,
     LEGACY_CANVAS_BACKGROUND_MAP,
     resolve_canvas_background,
+    sync_canvas_background_tone,
 )
 from app.domain.outfit_rules import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
     compose_outfit_layout,
+    next_default_outfit_name,
     select_backdrop_for_outfit,
 )
 from app.services.image_service import BACKDROPS_DIR, ImageService
-from app.services.serializers import resolve_outfit_cover
+from app.services.serializers import resolve_outfit_cover, resolve_outfit_cover_urls
 
 
 def _make_settings() -> Settings:
@@ -112,11 +114,23 @@ def test_all_paired_backdrops_exist_and_match_canvas_dimensions():
         assert path.is_file(), f"Missing backdrop asset: {path}"
         with Image.open(path) as im:
             assert im.size == (CANVAS_WIDTH, CANVAS_HEIGHT)
+            rgb = im.convert("RGB")
+            sample = rgb.resize((64, 86))
+            raw = sample.tobytes()
+            mean_luma = sum(raw) / len(raw)
+            if tone == "dark":
+                assert mean_luma < 80, f"Dark backdrop {key} too bright: {mean_luma:.1f}"
+            else:
+                assert mean_luma > 180, f"Light backdrop {key} too dark: {mean_luma:.1f}"
 
-    assert len(groups) == 5
+    assert set(groups.keys()) == {"grid", "blush", "neon", "pearl", "matte"}
     for group, tones in groups.items():
         assert tones == {"dark", "light"}, f"Group {group} must include both dark and light tones"
 
+    assert resolve_canvas_background("concrete_dark") == "blush_dark"
+    assert resolve_canvas_background("concrete_light") == "blush_light"
+    assert resolve_canvas_background("metal_dark") == "pearl_dark"
+    assert resolve_canvas_background("metal_light") == "pearl_light"
     for legacy_key, target_key in LEGACY_CANVAS_BACKGROUND_MAP.items():
         assert resolve_canvas_background(legacy_key) == target_key
         assert target_key in CANVAS_BACKGROUNDS
@@ -138,13 +152,21 @@ def test_select_backdrop_theme_tone_and_affinity():
     assert select_backdrop_for_outfit(all_black, occasions=["casual"], preferred_tone="dark").endswith("_dark")
     assert select_backdrop_for_outfit(all_black, occasions=["casual"], preferred_tone="light").endswith("_light")
 
-    # Vintage denim/workwear picks concrete family
-    workwear = [
-        {"slot": "outer", "primary_color": "khaki", "material": "cotton", "tags": ["复古", "工装"]},
-        {"slot": "bottom", "primary_color": "blue", "material": "denim", "tags": ["复古"]},
+    # Romantic date knitwear picks blush family
+    romantic_date = [
+        {"slot": "top", "primary_color": "light_pink", "material": "knit", "tags": ["甜美"]},
+        {"slot": "bottom", "primary_color": "beige", "material": "wool", "tags": ["温柔"]},
     ]
-    assert select_backdrop_for_outfit(workwear, occasions=["casual"]) == "concrete_dark"
-    assert select_backdrop_for_outfit(workwear, occasions=["casual"], preferred_tone="light") == "concrete_light"
+    assert select_backdrop_for_outfit(romantic_date, occasions=["date"], seasons=["spring"]) == "blush_dark"
+    assert select_backdrop_for_outfit(romantic_date, occasions=["date"], seasons=["spring"], preferred_tone="light") == "blush_light"
+
+    # Formal elegant silk outfit picks pearl family
+    elegant_silk = [
+        {"slot": "onepiece", "primary_color": "light_purple", "material": "silk", "tags": ["优雅"]},
+        {"slot": "bag", "primary_color": "white", "material": "leather", "tags": ["轻奢"]},
+    ]
+    assert select_backdrop_for_outfit(elegant_silk, occasions=["formal"], seasons=["summer"]) == "pearl_dark"
+    assert select_backdrop_for_outfit(elegant_silk, occasions=["formal"], seasons=["summer"], preferred_tone="light") == "pearl_light"
 
     # Streetwear party outfit picks neon family
     streetwear = [
@@ -153,12 +175,12 @@ def test_select_backdrop_theme_tone_and_affinity():
     ]
     assert select_backdrop_for_outfit(streetwear, occasions=["party"]) == "neon_dark"
 
-    # Summer sporty outfit picks metal family
+    # Summer sporty outfit picks grid family
     sporty = [
         {"slot": "top", "primary_color": "light_blue", "material": "polyester", "seasons": ["summer"], "tags": ["运动"]},
         {"slot": "bottom", "primary_color": "blue", "material": "nylon", "seasons": ["summer"]},
     ]
-    assert select_backdrop_for_outfit(sporty, occasions=["sport"], seasons=["summer"]) == "metal_dark"
+    assert select_backdrop_for_outfit(sporty, occasions=["sport"], seasons=["summer"]) == "grid_dark"
 
     # Patterned/multicolor outfit picks clean matte family
     patterned = [
@@ -169,7 +191,7 @@ def test_select_backdrop_theme_tone_and_affinity():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bg_key", ["grid_dark", "concrete_light", "sand"])
+@pytest.mark.parametrize("bg_key", ["grid_dark", "blush_dark", "pearl_light", "concrete_light", "metal_dark", "sand"])
 async def test_render_outfit_cover_uses_backdrop_and_shadows(bg_key: str):
     settings = _make_settings()
     svc = ImageService(settings, storage=None)  # type: ignore[arg-type]
@@ -230,3 +252,135 @@ def test_resolve_outfit_cover_prefers_succeeded_ai_render():
     assert is_ai2 is False
     assert mode2 is None
     assert str(collage_id) in (active2 or "")
+
+
+def test_next_default_outfit_name_increments_per_day_and_ignores_unrelated():
+    assert next_default_outfit_name([], "12-28") == "灵感搭配1 12-28"
+    assert next_default_outfit_name(["灵感搭配1 12-28"], "12-28") == "灵感搭配2 12-28"
+    assert (
+        next_default_outfit_name(
+            [
+                "灵感搭配1 12-27",
+                "灵感搭配9 12-27",
+                "灵感搭配 12-28 14:15",
+                "未命名搭配 12-28",
+                "周末通勤穿搭",
+            ],
+            "12-28",
+        )
+        == "灵感搭配1 12-28"
+    )
+    assert next_default_outfit_name(["灵感搭配1 12-28", "灵感搭配3 12-28"], "12-28") == "灵感搭配4 12-28"
+
+
+def test_sync_canvas_background_tone_pairs_style_groups():
+    assert sync_canvas_background_tone("grid_dark", "light") == "grid_light"
+    assert sync_canvas_background_tone("grid_light", "dark") == "grid_dark"
+    assert sync_canvas_background_tone("blush_dark", "light") == "blush_light"
+    assert sync_canvas_background_tone("pearl_light", "dark") == "pearl_dark"
+    assert sync_canvas_background_tone("concrete_dark", "light") == "blush_light"
+    assert sync_canvas_background_tone("metal_dark", "light") == "pearl_light"
+    assert sync_canvas_background_tone("sand", "dark") == "pearl_dark"
+    assert sync_canvas_background_tone("sand", "light") == "pearl_light"
+
+
+@pytest.mark.asyncio
+async def test_store_outfit_cover_variants_renders_dark_and_light_backdrops():
+    settings = _make_settings()
+    stored: dict[str, bytes] = {}
+
+    class _MemStorage:
+        async def put(self, key: str, data: bytes, content_type: str) -> str:
+            stored[key] = data
+            return key
+
+    svc = ImageService(settings, storage=_MemStorage())  # type: ignore[arg-type]
+    user_id = uuid4()
+    cover_id = uuid4()
+    item_id = uuid4()
+    garment = Image.new("RGBA", (200, 260), (0, 0, 0, 0))
+    for y in range(60, 200):
+        for x in range(60, 140):
+            garment.putpixel((x, y), (40, 60, 100, 255))
+    buf = io.BytesIO()
+    garment.save(buf, format="PNG")
+
+    outfit = SimpleNamespace(
+        canvas_background="grid_dark",
+        layers=[
+            SimpleNamespace(
+                item_id=item_id,
+                z_index=1,
+                pos_x=540,
+                pos_y=700,
+                width=360,
+                height=480,
+                rotation=0,
+                flip_h=False,
+            )
+        ],
+    )
+    key, file_size, variants = await svc.store_outfit_cover_variants(
+        user_id, cover_id, outfit, {}, {item_id: buf.getvalue()}
+    )
+    assert key in stored
+    assert file_size > 0
+    for size in settings.image_size_list:
+        s = str(size)
+        assert s in variants
+        assert f"{s}_dark" in variants
+        assert f"{s}_light" in variants
+        # Primary tone ('dark') aliases base size key without duplicating stored files
+        assert variants[f"{s}_dark"]["key"] == variants[s]["key"]
+        assert variants[f"{s}_light"]["key"] != variants[s]["key"]
+
+    dark_img = Image.open(io.BytesIO(stored[variants["600_dark"]["key"]])).convert("RGB")
+    light_img = Image.open(io.BytesIO(stored[variants["600_light"]["key"]])).convert("RGB")
+    dark_luma = sum(dark_img.getpixel((10, 10))) / 3
+    light_luma = sum(light_img.getpixel((10, 10))) / 3
+    assert dark_luma < 80
+    assert light_luma > 180
+
+
+def test_resolve_outfit_cover_urls_handles_dual_tone_legacy_and_ai():
+    settings = _make_settings()
+    user_id = uuid4()
+    collage_id = uuid4()
+    ai_id = uuid4()
+
+    dual_outfit = SimpleNamespace(
+        cover_image_id=collage_id,
+        cover_image=SimpleNamespace(
+            id=collage_id,
+            variants={
+                "600": {"key": "k_base"},
+                "600_dark": {"key": "k_base"},
+                "600_light": {"key": "k_light"},
+            },
+        ),
+        featured_render=None,
+    )
+    urls = resolve_outfit_cover_urls(settings, dual_outfit, user_id, size="600")
+    assert urls is not None
+    assert f"/{collage_id}/600_dark.webp?" in urls["dark"]
+    assert f"/{collage_id}/600_light.webp?" in urls["light"]
+
+    legacy_outfit = SimpleNamespace(
+        cover_image_id=collage_id,
+        cover_image=SimpleNamespace(id=collage_id, variants={"600": {"key": "k_only"}}),
+        featured_render=None,
+    )
+    legacy_urls = resolve_outfit_cover_urls(settings, legacy_outfit, user_id, size="600")
+    assert legacy_urls is not None
+    assert f"/{collage_id}/600.webp?" in legacy_urls["dark"]
+    assert f"/{collage_id}/600.webp?" in legacy_urls["light"]
+
+    ai_outfit = SimpleNamespace(
+        cover_image_id=collage_id,
+        cover_image=dual_outfit.cover_image,
+        featured_render=SimpleNamespace(status="succeeded", mode="model", image_asset_id=ai_id, image_asset=None),
+    )
+    ai_urls = resolve_outfit_cover_urls(settings, ai_outfit, user_id, size="600")
+    assert ai_urls is not None
+    assert f"/{ai_id}/600.webp?" in ai_urls["dark"]
+    assert ai_urls["dark"] == ai_urls["light"]

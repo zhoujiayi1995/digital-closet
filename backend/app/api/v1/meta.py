@@ -32,6 +32,14 @@ async def health(request: Request):
     return {"status": "ok" if db_ok and redis_ok else "degraded", "database": db_ok, "redis": redis_ok}
 
 
+@router.get("/meta/auth-capabilities")
+async def auth_capabilities(settings: Settings = Depends(settings_dep)):
+    return {
+        "password_reset_enabled": settings.password_reset_enabled,
+        "password_reset_expire_minutes": settings.PASSWORD_RESET_EXPIRE_MINUTES,
+    }
+
+
 @router.get("/meta/ai-capabilities")
 async def ai_capabilities(settings: Settings = Depends(settings_dep)):
     seg_provider = settings.effective_segmentation_provider

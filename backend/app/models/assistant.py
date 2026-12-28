@@ -60,6 +60,7 @@ class AssistantSession(Base, TimestampMixin):
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid7)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(60), nullable=False, default="新对话", server_default="新对话")
+    preview: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")
     message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     last_message_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

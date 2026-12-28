@@ -23,6 +23,10 @@ class FakeRedis:
     def __init__(self):
         self.counts: dict[str, int] = {}
 
+    async def eval(self, script, numkeys, key, amount, limit, window):
+        assert amount == 1
+        return int(await self.incr(key) <= limit)
+
     async def incr(self, key):
         self.counts[key] = self.counts.get(key, 0) + 1
         return self.counts[key]

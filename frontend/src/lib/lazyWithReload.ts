@@ -2,7 +2,7 @@ import { lazy, type ComponentType } from 'react'
 
 const RELOAD_KEY = 'dc:chunk_reload_at'
 
-function isChunkLoadError(err: unknown): boolean {
+export function isChunkLoadError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err)
   return (
     msg.includes('Importing a module script failed') ||
@@ -10,6 +10,21 @@ function isChunkLoadError(err: unknown): boolean {
     msg.includes('error loading dynamically imported module') ||
     msg.includes('ChunkLoadError')
   )
+}
+
+export function appErrorCopy(err: unknown): { title: string; body: string; action: string } {
+  if (isChunkLoadError(err)) {
+    return {
+      title: '页面已更新',
+      body: '刷新后即可继续使用。',
+      action: '立即刷新',
+    }
+  }
+  return {
+    title: '页面暂时打不开',
+    body: '刷新后再试一次。',
+    action: '重新加载',
+  }
 }
 
 /** React.lazy that reloads once when a deploy has replaced the chunk it asks for. */

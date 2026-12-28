@@ -1,3 +1,4 @@
+import { pollInterval } from '../../lib/jobPolling'
 import { wearForDate } from '../../lib/closetDate'
 import { useClosetDay } from '../../hooks/useClosetDay'
 import { matchesItem } from '../../lib/pickerPages'
@@ -32,7 +33,7 @@ import { EmptyState, ItemThumb, SegmentedTabs, Skeleton } from '../../components
 import { CityPickerModal } from '../../components/settings/CityPickerModal'
 import { WeatherCard } from '../../components/weather/WeatherCard'
 import { useCanvasStore } from '../../stores/canvasStore'
-import { resolveEffectiveTheme, useThemeStore } from '../../stores/themeStore'
+import { useThemeStore } from '../../stores/themeStore'
 import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
@@ -77,16 +78,17 @@ export default function StylingPage() {
   const location = useLocation()
   const origin = location.state?.guideFrom
   const returnPath = origin === '/' || origin === '/wardrobe' ? origin : '/outfits'
-  const initialMode = params.get('mode') === 'ai' ? 'ai' : 'mix'
-  const [mode, setMode] = useState<'mix' | 'ai'>(initialMode)
+  const mode = params.get('mode') === 'ai' || params.get('suggestion') ? 'ai' : 'mix'
   const focusItemId = params.get('item') || ''
 
   function switchMode(next: 'mix' | 'ai') {
-    setMode(next)
     setParams((prev) => {
       const p = new URLSearchParams(prev)
       if (next === 'ai') p.set('mode', 'ai')
-      else p.delete('mode')
+      else {
+        p.delete('mode')
+        p.delete('suggestion')
+      }
       return p
     }, { replace: true, state: location.state })
   }
@@ -292,8 +294,7 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
     [currentItems],
   )
 
-  const themeMode = useThemeStore((s) => s.mode)
-  const effectiveTheme = resolveEffectiveTheme(themeMode)
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const mixBg = useMemo(
     () => selectBackdropForOutfit(mixLayoutInputs, undefined, undefined, effectiveTheme),
     [mixLayoutInputs, effectiveTheme],
@@ -312,7 +313,7 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
   function pushToCanvas() {
     if (!currentItems.length) return
     resetCanvas()
-    setMeta({ name: `灵感组合 ${format(new Date(), 'MM-dd')}`, background: mixBg })
+    setMeta({ name: '', background: mixBg })
     mixPlaced.forEach((layer, i) => {
       const entry = mixItemById.get(layer.item_id)
       if (!entry) return
@@ -341,11 +342,11 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
     setBusy('save')
     try {
       await outfitsApi.create({
-        name: `灵感搭配 ${format(new Date(), 'MM-dd HH:mm')}`,
         canvas_background: mixBg,
         layers: mixPlaced,
       })
       await qc.invalidateQueries({ queryKey: ['outfits'] })
+      await qc.invalidateQueries({ queryKey: ['outfit-next-default-name'] })
       await qc.invalidateQueries({ queryKey: ['wear-suggestions'] })
       setNotice('已保存到搭配画册')
     } finally {
@@ -714,19 +715,7 @@ function AiStylingPanel({
   }, [jobsById])
 
   const urlSuggestionId = params.get('suggestion') || null
-  const [suggestionId, setSuggestionId] = useState<string | null>(
-    () => urlSuggestionId || activeStylingJob?.target_id || lastSuggestionId,
-  )
-
-  useEffect(() => {
-    if (urlSuggestionId && urlSuggestionId !== suggestionId) {
-      setSuggestionId(urlSuggestionId)
-      setLastSuggestionId(urlSuggestionId)
-    } else if (activeStylingJob?.target_id && activeStylingJob.target_id !== suggestionId) {
-      setSuggestionId(activeStylingJob.target_id)
-      setLastSuggestionId(activeStylingJob.target_id)
-    }
-  }, [urlSuggestionId, activeStylingJob?.target_id, suggestionId, setLastSuggestionId])
+  const suggestionId = urlSuggestionId || activeStylingJob?.target_id || lastSuggestionId
 
   const suggestionQuery = useQuery<{
     id: string
@@ -739,6 +728,7 @@ function AiStylingPanel({
     warnings?: { code: string; message: string }[]
     outfits: {
       id: string
+      adopted_outfit_id?: string | null
       title: string
       reason: string
       suggested_background?: string
@@ -763,8 +753,7 @@ function AiStylingPanel({
     retry: false,
     refetchInterval: (query) => {
       const st = query.state.data?.status
-      if (st === 'pending' || st === 'processing') return 1800
-      return false
+      return pollInterval(query, st === 'pending' || st === 'processing' ? suggestionId! : '', 1800)
     },
   })
 
@@ -774,17 +763,29 @@ function AiStylingPanel({
   const dayLabel = resultDate === today ? '今天' : resultDate.slice(5).replace('-', '月') + '日'
   const isGenerating =
     submitting ||
-    Boolean(activeStylingJob) ||
+    Boolean(activeStylingJob && activeStylingJob.target_id === suggestionId) ||
     suggestionQuery.data?.status === 'pending' ||
     suggestionQuery.data?.status === 'processing'
   const suggestionFailed = !isGenerating && suggestionQuery.data?.status === 'failed'
 
   useEffect(() => {
-    if (suggestionQuery.isError && suggestionId && !activeStylingJob) {
-      setSuggestionId(null)
-      setLastSuggestionId(null)
+    if (!suggestionId) return
+    if (suggestionQuery.isError) {
+      const status = (suggestionQuery.error as { response?: { status?: number } })?.response?.status
+      if (!status || ![400, 403, 404, 422].includes(status)) return
+      if (lastSuggestionId === suggestionId) setLastSuggestionId(null)
+      if (urlSuggestionId) {
+        const next = new URLSearchParams(params)
+        next.delete('suggestion')
+        next.set('mode', 'ai')
+        setParams(next, { replace: true, state: location.state })
+      }
+      setError('这条搭配方案已失效，请重新生成')
+    } else if (suggestionQuery.data && lastSuggestionId !== suggestionId) {
+      setLastSuggestionId(suggestionId)
     }
-  }, [suggestionQuery.isError, suggestionId, activeStylingJob, setLastSuggestionId])
+  }, [suggestionQuery.isError, suggestionQuery.error, suggestionQuery.data, suggestionId,
+    lastSuggestionId, urlSuggestionId, params, setParams, location.state, setLastSuggestionId])
 
   const dicts = useQuery({ queryKey: ['dictionaries'], queryFn: dictApi.dictionaries })
   const styleTags = (dicts.data?.style_tags || []) as { key: string; name_zh: string }[]
@@ -851,12 +852,11 @@ function AiStylingPanel({
       })
       const sid = res.suggestion_id as string
       requested.current = sid
-      setSuggestionId(sid)
       setLastSuggestionId(sid)
       if (params.get('suggestion')) {
         setParams((prev) => {
           const p = new URLSearchParams(prev)
-          p.delete('suggestion')
+          p.set('suggestion', sid)
           return p
         }, { replace: true, state: location.state })
       }
@@ -915,6 +915,17 @@ function AiStylingPanel({
         onRetry={() => void weather.refetch()}
         onOpenCityPicker={() => setCityOpen(true)}
       />}
+
+      {suggestionQuery.isError && (
+        <button type="button" className="btn-ghost" onClick={() => void suggestionQuery.refetch()}>
+          方案加载失败，点击重试
+        </button>
+      )}
+      {error && (
+        <p role="alert" className="text-danger text-body-sm font-semibold">
+          {error}
+        </p>
+      )}
 
       {/* 未满 8 件前置友好引导 */}
       {activePool.isError ? (
@@ -1078,11 +1089,7 @@ function AiStylingPanel({
               {isGenerating ? '正在组合方案…' : '生成搭配方案'}
             </button>
 
-            {error && (
-              <p role="alert" className="text-danger text-body-sm font-semibold">
-                {error}
-              </p>
-            )}
+
           </div>
 
           {isGenerating && (
@@ -1137,6 +1144,7 @@ function AiStylingPanel({
           {!isGenerating && (
           <div className="space-y-4">
             {(data?.outfits || []).map((o) => {
+              const savedId = savedOutfits[o.id] || o.adopted_outfit_id
               const fallbackLayoutInputs = o.items.map((it) => ({
                 item_id: it.id,
                 slot: it.slot,
@@ -1302,16 +1310,18 @@ function AiStylingPanel({
                   <button
                     type="button"
                     className="btn-ghost min-h-[40px] px-2 text-caption"
-                    disabled={savingOutfitId === o.id}
+                    disabled={Boolean(savingOutfitId || savedId)}
                     onClick={() => {
                       setSavingOutfitId(o.id)
                       stylingApi
                         .adopt(data!.id, o.id, { action: 'save', name: o.title })
                         .then((created: { id: string }) => {
                           setSavedOutfits((prev) => ({ ...prev, [o.id]: created.id }))
+                          void qc.invalidateQueries({ queryKey: ['styling-suggestion', data!.id] })
                           void qc.invalidateQueries({ queryKey: ['outfits'] })
                           void qc.invalidateQueries({ queryKey: ['wear-suggestions'] })
                         })
+                        .catch(() => setError('保存搭配失败，请稍后重试'))
                         .finally(() => setSavingOutfitId(null))
                     }}
                   >
@@ -1320,7 +1330,7 @@ function AiStylingPanel({
                         <AiSpinner size={12} />
                         保存中
                       </>
-                    ) : savedOutfits[o.id] ? (
+                    ) : savedId ? (
                       '已保存 ✓'
                     ) : (
                       '存画册'
@@ -1358,11 +1368,11 @@ function AiStylingPanel({
                   </button>
                 </div>
 
-                {savedOutfits[o.id] && me?.settings.ai_enabled && caps.data?.outfit_ai_render_enabled && (
+                {savedId && me?.settings.ai_enabled && caps.data?.outfit_ai_render_enabled && (
                   <button
                     type="button"
                     className="btn-violet w-full min-h-[38px] text-caption"
-                    onClick={() => navigate(`/canvas?outfit=${savedOutfits[o.id]}&ai_render=1`)}
+                    onClick={() => navigate(`/canvas?outfit=${savedId}&ai_render=1`)}
                   >
                     <ImageIcon size={14} strokeWidth={2.2} />
                     已保存 · 选择生成上身图或平铺图 →

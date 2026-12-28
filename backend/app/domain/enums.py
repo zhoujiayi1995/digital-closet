@@ -292,12 +292,12 @@ DEFAULT_CANVAS_BACKGROUND = "grid_dark"
 CANVAS_BACKGROUND_SPECS: dict[str, tuple[str, str, str, str]] = {
     "grid_dark": ("暗黑切割垫", "#13161F", "grid", "dark"),
     "grid_light": ("潮白切割垫", "#F2F1EC", "grid", "light"),
-    "concrete_dark": ("暗黑水泥", "#1D2027", "concrete", "dark"),
-    "concrete_light": ("潮灰水泥", "#D6D9DF", "concrete", "light"),
+    "blush_dark": ("莓雾微光", "#1E1722", "blush", "dark"),
+    "blush_light": ("桃雾日光", "#F3E7E6", "blush", "light"),
     "neon_dark": ("霓虹暗墙", "#141824", "neon", "dark"),
     "neon_light": ("荧光潮墙", "#ECEAE2", "neon", "light"),
-    "metal_dark": ("枪灰拉丝", "#1B202A", "metal", "dark"),
-    "metal_light": ("哑光银箔", "#D4D9E2", "metal", "light"),
+    "pearl_dark": ("黑蝶贝光", "#191B26", "pearl", "dark"),
+    "pearl_light": ("贝母柔光", "#EFEBF3", "pearl", "light"),
     "matte_dark": ("暗房哑光", "#171920", "matte", "dark"),
     "matte_light": ("极简潮白", "#F2F4F7", "matte", "light"),
 }
@@ -309,11 +309,15 @@ CANVAS_BACKGROUNDS: dict[str, tuple[str, str]] = {
 
 LEGACY_CANVAS_BACKGROUND_MAP: dict[str, str] = {
     "kinari": "grid_light",
-    "ash": "concrete_light",
-    "sand": "metal_light",
+    "ash": "blush_light",
+    "sand": "pearl_light",
     "linen": "neon_light",
-    "mist": "metal_light",
+    "mist": "pearl_light",
     "white": "matte_light",
+    "concrete_dark": "blush_dark",
+    "concrete_light": "blush_light",
+    "metal_dark": "pearl_dark",
+    "metal_light": "pearl_light",
 }
 
 
@@ -329,6 +333,15 @@ def resolve_canvas_background(key: str | None, default: str = DEFAULT_CANVAS_BAC
 def is_dark_canvas_background(key: str | None) -> bool:
     resolved = resolve_canvas_background(key)
     return CANVAS_BACKGROUND_SPECS[resolved][3] == "dark"
+
+
+def sync_canvas_background_tone(key: str | None, tone: str) -> str:
+    """Return the dark or light sibling key for the same studio backdrop style group."""
+    resolved = resolve_canvas_background(key)
+    group = CANVAS_BACKGROUND_SPECS[resolved][2]
+    target_tone = "light" if tone == "light" else "dark"
+    candidate = f"{group}_{target_tone}"
+    return candidate if candidate in CANVAS_BACKGROUND_SPECS else resolved
 
 ADJACENT_OCCASIONS: dict[str, set[str]] = {
     "commute": {"casual", "formal"},

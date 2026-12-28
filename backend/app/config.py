@@ -1,24 +1,43 @@
 from functools import lru_cache
+from typing import Self
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     APP_ENV: str = "development"
     APP_SECRET_KEY: str
     APP_BASE_URL: str = "http://localhost:8000"
+    APP_PUBLIC_URL: str = "http://localhost:8080"
     CORS_ORIGINS: str = "http://localhost:5173"
 
     DATABASE_URL: str
+    DB_PASSWORD: str | None = Field(default=None, repr=False)
     DATABASE_POOL_SIZE: int = 10
 
+    QUEUE_REDIS_URL: str = ""
     REDIS_URL: str = "redis://localhost:6379/0"
 
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 15
     IMAGE_URL_EXPIRE_SECONDS: int = 21600
+
+    EMAIL_PROVIDER: str = ""
+    EMAIL_FROM: str = "OOTD Studio <no-reply@localhost>"
+    EMAIL_TIMEOUT: int = 15
+    RESEND_API_KEY: str = Field(default="", repr=False)
+    RESEND_API_BASE_URL: str = "https://api.resend.com"
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = Field(default="", repr=False)
+    SMTP_USE_TLS: bool = True
+    SMTP_USE_SSL: bool = False
 
     STORAGE_PROVIDER: str = "local_fs"
     STORAGE_LOCAL_ROOT: str = "./data/images"
@@ -39,6 +58,9 @@ class Settings(BaseSettings):
     IMAGE_GEN_ENABLED: bool = True
     IMAGE_GEN_BASE_URL: str = "https://cf.api.fan/v1"
     IMAGE_GEN_API_KEY: str = ""
+    IMAGE_GEN_DOWNLOAD_HOSTS: str = ""
+    IMAGE_GEN_MAX_BYTES: int = Field(default=20 * 1024 * 1024, gt=0)
+    IMAGE_GEN_MAX_PIXELS: int = Field(default=16_000_000, gt=0)
     IMAGE_GEN_MODEL: str = "gpt-image-2.6-flare"
     IMAGE_GEN_CUTOUT_MODEL: str = "gpt-image-2.6-flare"
     IMAGE_GEN_LOOKBOOK_MODEL: str = "gpt-image-2.6-sunburst"
@@ -105,7 +127,7 @@ class Settings(BaseSettings):
     IMAGE_WEBP_QUALITY: int = 80
     IMAGE_WEBP_QUALITY_LARGE: int = 85
     IMAGE_SIZES: str = "100,200,600,1200"
-    IMAGE_CACHE_MAX_AGE: int = 31536000
+    IMAGE_CACHE_MAX_AGE: int = 21600
     IMAGE_KEEP_ORIGINAL: bool = True
 
     WORKER_CONCURRENCY: int = 4
@@ -115,6 +137,20 @@ class Settings(BaseSettings):
     AI_STYLING_MIN_ITEMS: int = 8
     DORMANT_DEFAULT_DAYS: int = 90
     TEMPERATURE_INSIGHT_MIN_SAMPLES: int = 10
+
+    @model_validator(mode="after")
+    def check_production_credentials(self) -> Self:
+        if self.APP_ENV in ("development", "test"):
+            return self
+        key = self.APP_SECRET_KEY.strip()
+        if len(key) < 32 or key.startswith("change-me") or len(set(key)) < 8:
+            raise ValueError("生产环境需要独立生成的 APP_SECRET_KEY（至少 32 个字符）")
+        password = make_url(self.DATABASE_URL).password or ""
+        if self.DB_PASSWORD is not None and password != self.DB_PASSWORD:
+            raise ValueError("DB_PASSWORD 与 DATABASE_URL 中的密码需一致")
+        if len(password) < 12 or password.lower() in {"changeme123456", "password123456"}:
+            raise ValueError("生产环境需要独立的数据库密码（至少 12 个字符）")
+        return self
 
     @property
     def effective_segmentation_provider(self) -> str:
@@ -198,6 +234,21 @@ class Settings(BaseSettings):
     @property
     def is_dev(self) -> bool:
         return self.APP_ENV == "development"
+
+    @property
+    def effective_email_provider(self) -> str:
+        raw = (self.EMAIL_PROVIDER or "").strip().lower()
+        if not raw:
+            return "console" if self.APP_ENV in ("development", "test") else "disabled"
+        if raw == "resend" and not self.RESEND_API_KEY.strip():
+            return "disabled"
+        if raw == "smtp" and not self.SMTP_HOST.strip():
+            return "disabled"
+        return raw if raw in ("console", "resend", "smtp", "disabled") else "disabled"
+
+    @property
+    def password_reset_enabled(self) -> bool:
+        return self.effective_email_provider != "disabled"
 
 
 @lru_cache

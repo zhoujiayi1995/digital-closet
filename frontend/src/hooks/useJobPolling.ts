@@ -1,3 +1,4 @@
+import { pollInterval } from '../lib/jobPolling'
 import { useQuery } from '@tanstack/react-query'
 import { jobsApi } from '../api'
 
@@ -9,7 +10,7 @@ export function useJobPolling(ids: string[], enabled = true) {
     refetchInterval: (query) => {
       const jobs = query.state.data?.jobs || []
       const pending = jobs.some((j: { status: string }) => j.status === 'queued' || j.status === 'processing')
-      return pending ? 2000 : false
+      return pollInterval(query, pending ? ids.join(',') : '', 2000)
     },
   })
 }

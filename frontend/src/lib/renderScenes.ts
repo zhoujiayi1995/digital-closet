@@ -147,6 +147,32 @@ export function filterVisibleRenders<T extends { status?: string | null }>(rende
   return renders.filter((r) => r.status !== 'failed')
 }
 
+export function resolvePreviewRender<
+  T extends { id: string; status?: string | null; is_featured?: boolean },
+>(renders: T[], previewId: string | null, showLiveStage: boolean): T | undefined {
+  const explicitlySelected = previewId ? renders.find((r) => r.id === previewId) : undefined
+  if (explicitlySelected?.status === 'succeeded') return explicitlySelected
+  if (showLiveStage) return undefined
+  return (
+    renders.find((r) => r.status === 'succeeded' && Boolean(r.is_featured)) ||
+    renders.find((r) => r.status === 'succeeded')
+  )
+}
+
+export function resolveNextPreviewIdAfterDelete<
+  T extends { id: string; status?: string | null; is_featured?: boolean },
+>(renders: T[], deletedId: string): string | null {
+  const succeeded = renders.filter((r) => r.status === 'succeeded')
+  const deletedIdx = succeeded.findIndex((r) => r.id === deletedId)
+  const remaining = succeeded.filter((r) => r.id !== deletedId)
+  if (remaining.length === 0) return null
+  if (deletedIdx >= 0) {
+    return remaining[Math.min(deletedIdx, remaining.length - 1)]?.id ?? remaining[0].id
+  }
+  const featured = remaining.find((r) => Boolean(r.is_featured))
+  return featured ? featured.id : remaining[0].id
+}
+
 export function resolveInitialRenderMode(
   savedPref: RenderMode | null,
   renders: Array<{ mode?: string | null; status?: string | null }> = [],

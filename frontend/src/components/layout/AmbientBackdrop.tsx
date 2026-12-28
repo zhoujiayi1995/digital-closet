@@ -176,12 +176,12 @@ export function AmbientBackdrop({ variant }: { variant: BackdropVariant }) {
       data-paused={paused ? 'true' : undefined}
       aria-hidden="true"
     >
-      <div className="ambient-backdrop-stage">
-        {/* Layer 0: 淡化无缝漂移切割垫网格 */}
-        <div className="ambient-grid-parallax">
-          <div className="ambient-grid-layer" />
-        </div>
+      {/* Layer 0: 淡化无缝漂移切割垫网格 */}
+      <div className="ambient-grid-parallax">
+        <div className="ambient-grid-layer" />
+      </div>
 
+      <div className="ambient-backdrop-stage">
         {/* Layer 1: 四色赛博霓虹墙面漫反射光晕 + 柔和霓虹灯带反射（平滑呼吸、无闪烁、无圆边裁切） */}
         <div className="ambient-neon-wash-wrap">
           <div className="ambient-neon-wash ambient-neon-1" />

@@ -15,7 +15,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U closet"]
       interval: 5s
@@ -28,15 +28,25 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: redis-server --appendonly yes --maxmemory 96mb --maxmemory-policy allkeys-lru
+    command: redis-server --appendonly yes --maxmemory 96mb --maxmemory-policy noeviction
     volumes:
       - redisdata:/data
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     deploy:
       resources:
         limits:
           memory: 128M
+
+  queue:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory 96mb --maxmemory-policy noeviction
+    volumes:
+      - queuedata:/data
+    deploy:
+      resources:
+        limits:
+          memory: 160M
 
   api:
     build:
@@ -44,22 +54,38 @@ services:
       args:
         INSTALL_REMBG: "false"
     command: >
-      sh -c "alembic upgrade head &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"
+      sh -c "python -c 'from app.config import get_settings; get_settings()' &&
+             alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers"
     env_file: .env
+    environment:
+      QUEUE_REDIS_URL: "${QUEUE_REDIS_URL:-redis://queue:6379/0}"
+      FORWARDED_ALLOW_IPS: "${PROXY_NET_PREFIX:-172.29.213}.2"
+    networks:
+      default: {}
+      ingress:
+        ipv4_address: "${PROXY_NET_PREFIX:-172.29.213}.3"
     volumes:
       - images:/data/images
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_started
+      queue:
+        condition: service_started
     deploy:
       resources:
         limits:
           memory: 384M
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
 
   worker:
     build:
@@ -67,14 +93,21 @@ services:
       args:
         INSTALL_REMBG: "false"
     command: arq app.workers.main.WorkerSettings
+    stop_grace_period: 265s
+    environment:
+      QUEUE_REDIS_URL: "${QUEUE_REDIS_URL:-redis://queue:6379/0}"
     env_file: .env
     volumes:
       - images:/data/images
     restart: always
     depends_on:
+      api:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
+        condition: service_started
+      queue:
         condition: service_started
     deploy:
       resources:
@@ -83,8 +116,11 @@ services:
 
   web:
     build: ./frontend
+    networks:
+      ingress:
+        ipv4_address: "${PROXY_NET_PREFIX:-172.29.213}.2"
     ports:
-      - "8080:80"
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:8080:80"
     depends_on:
       - api
     deploy:
@@ -92,7 +128,14 @@ services:
         limits:
           memory: 64M
 
+networks:
+  ingress:
+    ipam:
+      config:
+        - subnet: "${PROXY_NET_PREFIX:-172.29.213}.0/29"
+
 volumes:
   pgdata: {}
   redisdata: {}
+  queuedata: {}
   images: {}

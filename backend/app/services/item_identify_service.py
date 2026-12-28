@@ -80,7 +80,7 @@ class ItemIdentifyService:
         if not ok:
             raise AppError("RATE_LIMITED", "识别太频繁了，请稍等一分钟", 429)
         limit = self.settings.CHAT_DAILY_LIMIT_PER_USER
-        ok, _ = await limiter.hit(f"chat_day:{self.user_id}", limit, 86400)
+        ok = await limiter.reserve(f"chat_day:{self.user_id}", 1, limit, 86400)
         if not ok:
             raise AppError("RATE_LIMITED", f"今日对话模型额度已达上限（{limit} 次），请手动选择", 429)
 

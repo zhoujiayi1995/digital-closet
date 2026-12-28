@@ -1,5 +1,7 @@
 import { after, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createServer } from 'vite'
 import { AxiosError, isCancel } from 'axios'
 
@@ -14,10 +16,11 @@ const vite = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 })
-const { default: api, queryClient, getAccessToken, changeSession } = await vite.ssrLoadModule('/src/api/client.ts')
+const { default: api, queryClient, getAccessToken, changeSession, clearUserDataState } = await vite.ssrLoadModule('/src/api/client.ts')
 const { authApi, itemsApi, meApi } = await vite.ssrLoadModule('/src/api/index.ts')
 const { useAiJobStore } = await vite.ssrLoadModule('/src/stores/aiJobStore.ts')
 const { useCanvasStore } = await vite.ssrLoadModule('/src/stores/canvasStore.ts')
+const { useUploadStore } = await vite.ssrLoadModule('/src/stores/uploadStore.ts')
 
 after(async () => {
   queryClient.clear()
@@ -136,4 +139,225 @@ test('rendering requires a saved canvas matching the selected outfit', async () 
   state().setLayers([{ clientId: 'y', item_id: 'coat' }], false)
   state().setMeta({ occasions: ['sport'] })
   assert.equal(canRenderOutfit(state(), 'A-id'), false)
+})
+
+for (const status of [undefined, 429, 502]) {
+  test('refresh preserves the session during ' + (status || 'network failure'), async () => {
+    let redirect
+    globalThis.window = { location: { replace: url => { redirect = url } } }
+    api.defaults.adapter = async config => {
+      if (config.url === '/auth/refresh') {
+        throw new AxiosError('temporary failure', 'ERR_NETWORK', config, null, status ? { status } : undefined)
+      }
+      throw new AxiosError('expired', 'ERR_BAD_REQUEST', config, null, { status: 401 })
+    }
+    await assert.rejects(meApi.get(), /temporary failure/)
+    assert.equal(getAccessToken(), 'token-A')
+    assert.equal(queryClient.getQueryData(['me']).id, 'A')
+    assert.equal(redirect, undefined)
+  })
+}
+
+test('definitive refresh rejection clears the session and redirects once', async () => {
+  const redirects = []
+  globalThis.window = { location: { replace: url => { redirects.push(url) } } }
+  api.defaults.adapter = async config => {
+    throw new AxiosError('expired', 'ERR_BAD_REQUEST', config, null, { status: 401 })
+  }
+  await assert.rejects(meApi.get(), isCancel)
+  assertCleared()
+  assert.deepEqual(redirects, ['/login?reason=expired'])
+})
+
+test('expired session redirect preserves current path and query string', async () => {
+  const redirects = []
+  globalThis.window = {
+    location: {
+      pathname: '/canvas',
+      search: '?id=42',
+      hash: '',
+      replace: url => { redirects.push(url) },
+    },
+  }
+  api.defaults.adapter = async config => {
+    throw new AxiosError('expired', 'ERR_BAD_REQUEST', config, null, { status: 401 })
+  }
+  await assert.rejects(meApi.get(), isCancel)
+  assertCleared()
+  assert.deepEqual(redirects, ['/login?reason=expired&next=%2Fcanvas%3Fid%3D42'])
+})
+
+test('unauthenticated first visit redirects without expired reason', async () => {
+  const redirects = []
+  changeSession(null)
+  globalThis.window = {
+    location: {
+      pathname: '/',
+      search: '',
+      hash: '',
+      replace: url => { redirects.push(url) },
+    },
+  }
+  api.defaults.adapter = async config => {
+    throw new AxiosError('unauthorized', 'ERR_BAD_REQUEST', config, null, { status: 401 })
+  }
+  await assert.rejects(meApi.get(), isCancel)
+  assert.deepEqual(redirects, ['/login'])
+
+  redirects.length = 0
+  globalThis.window = {
+    location: {
+      pathname: '/wardrobe',
+      search: '',
+      hash: '',
+      replace: url => { redirects.push(url) },
+    },
+  }
+  await assert.rejects(meApi.get(), isCancel)
+  assert.deepEqual(redirects, ['/login?next=%2Fwardrobe'])
+})
+
+test('two concurrent requests share one rotation, retrying a cookie race once', async () => {
+  let refreshes = 0
+  api.defaults.adapter = async config => {
+    if (config.url === '/auth/refresh') {
+      if (++refreshes === 1) {
+        throw new AxiosError('rotating', 'ERR_BAD_REQUEST', config, null,
+          { status: 409, data: { error: { code: 'REFRESH_IN_PROGRESS' } } })
+      }
+      return response(config, { access_token: 'next-A', user: { id: 'A' } })
+    }
+    if (config.headers.Authorization === 'Bearer next-A') return response(config, { id: 'A' })
+    throw new AxiosError('expired', 'ERR_BAD_REQUEST', config, null, { status: 401 })
+  }
+  const results = await Promise.all([meApi.get(), meApi.get()])
+  assert.deepEqual(results.map(r => r.id), ['A', 'A'])
+  assert.equal(refreshes, 2)
+  assert.equal(getAccessToken(), 'next-A')
+})
+
+const { assistantApi } = await vite.ssrLoadModule('/src/api/index.ts')
+const { pollInterval, POLL_LIMIT_MS } = await vite.ssrLoadModule('/src/lib/jobPolling.ts')
+
+test('polling backs off, expires and resumes with new work', () => {
+  const q = {}
+  assert.equal(pollInterval(q, 'a', 1500, 0), 1500)
+  assert.equal(pollInterval(q, 'a', 1500, 30000), 3000)
+  assert.equal(pollInterval(q, 'a', 1500, 300000), 15000)
+  assert.equal(pollInterval(q, 'a', 1500, POLL_LIMIT_MS), false)
+  assert.equal(pollInterval(q, 'b', 1500, POLL_LIMIT_MS), 1500)
+  assert.equal(pollInterval(q, '', 1500, POLL_LIMIT_MS), false)
+})
+
+test('assistant detects truncated SSE, releases the body and stops at the first terminal event', async (t) => {
+  for (const end of ['', 'done', 'error']) {
+    const events = []
+    const body = 'event: delta\r\ndata: {"text":"上衣"}\r\n\r\n' +
+      (end ? 'event: ' + end + '\ndata: {}\n\nevent: delta\ndata: {"text":"later"}\n\n' : '')
+    const response = new Response(body)
+    t.mock.method(globalThis, 'fetch', async () => response)
+    await assistantApi.streamMessage('chat', { content: 'hello' }, {
+      onDelta: d => events.push(d.text),
+      onDone: () => events.push('done'),
+      onError: d => events.push(d.code || 'error'),
+    })
+    assert.deepEqual(events, ['上衣', end || 'STREAM_INTERRUPTED'])
+    assert.equal(response.body.locked, false)
+    t.mock.restoreAll()
+  }
+})
+
+test('switching accounts aborts a pending reader and blocks stale SSE callbacks', async (t) => {
+  let cancelled = false
+  let signal
+  const response = new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('event: delta\ndata: {"text":"abc"}\n\n')) },
+    cancel() { cancelled = true },
+  }))
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    signal = options.signal
+    return response
+  })
+  const events = []
+  await assert.rejects(assistantApi.streamMessage('chat', { content: 'hello' }, {
+    onDelta: () => changeSession('token-B', 'B'),
+    onDone: () => events.push('done'),
+    onError: () => events.push('error'),
+  }), { name: 'AbortError' })
+  assert.equal(signal.aborted, true)
+  assert.equal(cancelled, true)
+  assert.equal(response.body.locked, false)
+  assert.deepEqual(events, [])
+})
+
+test('a stale 401 cannot replay a prompt with the new account', async (t) => {
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++
+    changeSession('token-B', 'B')
+    return new Response(null, { status: 401 })
+  })
+  await assert.rejects(assistantApi.streamMessage('chat', { content: 'hello' }, {}), { name: 'AbortError' })
+  assert.equal(requests, 1)
+  assert.equal(getAccessToken(), 'token-B')
+})
+
+test('meApi.clearData calls DELETE /me/data and clearUserDataState wipes cached data while keeping session', async () => {
+  let calledMethod = ''
+  let calledUrl = ''
+  api.defaults.adapter = async (config) => {
+    calledMethod = config.method
+    calledUrl = config.url
+    return response(config, {
+      ok: true,
+      deleted: { items: 3, outfits: 1, wear_logs: 2, notes: 1, assistant_sessions: 1, images: 5 },
+    })
+  }
+  queryClient.setQueryData(['dictionaries'], { colors: [] })
+  queryClient.setQueryData(['outfits'], ['A-outfit'])
+  queryClient.setQueryData(['stats'], { total_items: 3 })
+  useUploadStore.getState().patch({ message: 'old error', aiPromptDismissed: true })
+  const prevEpoch = useAiJobStore.getState().resetEpoch
+
+  const res = await meApi.clearData()
+  assert.equal(calledMethod, 'delete')
+  assert.equal(calledUrl, '/me/data')
+  assert.equal(res.ok, true)
+
+  clearUserDataState()
+
+  // Session and shell-level metadata survive while user data caches and stores reset.
+  assert.equal(getAccessToken(), 'token-A')
+  assert.deepEqual(queryClient.getQueryData(['me']), { id: 'A', portrait: 'private' })
+  assert.deepEqual(queryClient.getQueryData(['dictionaries']), { colors: [] })
+  assert.equal(queryClient.getQueryData(['items']), undefined)
+  assert.equal(queryClient.getQueryData(['outfits']), undefined)
+  assert.equal(queryClient.getQueryData(['stats']), undefined)
+  assert.equal(useCanvasStore.getState().outfitId, undefined)
+  assert.equal(useCanvasStore.getState().name, '')
+  assert.deepEqual(useAiJobStore.getState().trackedIds, [])
+  assert.equal(useAiJobStore.getState().lastSuggestionId, null)
+  assert.equal(useAiJobStore.getState().resetEpoch, prevEpoch + 1)
+  assert.equal(useUploadStore.getState().message, '')
+  assert.equal(useUploadStore.getState().aiPromptDismissed, false)
+  assert.equal(storage.has('dc:ai_tracked_jobs'), false)
+  assert.equal(storage.has('dc:ai_last_suggestion'), false)
+})
+
+test('MePage places 清空数据 above 退出登录 and gates both behind ConfirmDialog', () => {
+  const meSrc = readFileSync(resolve(process.cwd(), 'src/pages/Settings/MePage.tsx'), 'utf-8')
+  const dialogSrc = readFileSync(resolve(process.cwd(), 'src/components/ui/ConfirmDialog.tsx'), 'utf-8')
+
+  const clearBtnIdx = meSrc.indexOf('清空数据\n        </button>')
+  const logoutBtnIdx = meSrc.indexOf('退出登录\n        </button>')
+  assert.ok(clearBtnIdx > 0, 'MePage should render 清空数据 button')
+  assert.ok(logoutBtnIdx > 0, 'MePage should render 退出登录 button')
+  assert.ok(clearBtnIdx < logoutBtnIdx, '清空数据 button should appear above 退出登录 button')
+
+  assert.ok(meSrc.includes('setClearDataConfirmOpen(true)'), '清空数据 button should open confirm dialog')
+  assert.ok(meSrc.includes('setLogoutConfirmOpen(true)'), '退出登录 button should open confirm dialog')
+  assert.ok(meSrc.includes('onConfirm={handleConfirmClearData}'), 'clear data dialog should execute clear on confirm')
+  assert.ok(meSrc.includes('onConfirm={handleConfirmLogout}'), 'logout dialog should execute logout on confirm')
+  assert.equal(dialogSrc.includes('bg-danger/'), false, 'ConfirmDialog should avoid broken Tailwind v3 hex var alpha utilities')
+  assert.equal(dialogSrc.includes('border-danger/'), false, 'ConfirmDialog should avoid broken Tailwind v3 hex var alpha utilities')
 })

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,17 +18,24 @@ from app.core.rate_limit import RateLimiter
 from app.domain.brands import match_brand
 from app.domain.categories import CATEGORY_BY_ID, PENDING_CATEGORY_ID
 from app.domain.colors import COLOR_BY_KEY, color_payload
-from app.domain.enums import ALLOWED_ITEM_TRANSITIONS, ItemStatus, JobType, SegmentationStatus
+from app.domain.enums import (
+    ALLOWED_ITEM_TRANSITIONS,
+    CoverStatus,
+    ItemStatus,
+    JobStatus,
+    JobType,
+    SegmentationStatus,
+)
 from app.domain.similarity import MATCH_ORDER, color_distance, is_hex_color, match_level
 from app.domain.temperature import SEASONS_BY_WARMTH, temperature_insight
 from app.models.item import ImageAsset, Item, ItemTag, Tag
 from app.models.outfit import Outfit, OutfitLayer, OutfitRender
 from app.models.wear_log import WearLog, WearLogItem
-from app.repositories.item_repo import ItemRepo, TagRepo
+from app.repositories.item_repo import ItemRepo
 from app.services.ai_preferences import ai_enabled, require_ai
 from app.services.image_service import ImageService
 from app.services.job_service import JobService
-from app.services.serializers import resolve_outfit_cover, serialize_item
+from app.services.serializers import resolve_outfit_cover, resolve_outfit_cover_urls, serialize_item
 
 DEFAULT_WARMTH_BY_SLOT: dict[str, int] = {
     "top": 2,
@@ -68,7 +77,6 @@ class ItemService:
         self.user_id = user_id
         self.redis = redis
         self.repo = ItemRepo(session, user_id)
-        self.tags = TagRepo(session, user_id)
 
     async def _check_image_gen_quota(self, count: int = 1) -> None:
         if self.redis is None or self.settings.effective_segmentation_provider != "image_gen":
@@ -86,63 +94,73 @@ class ItemService:
             raise ValidationFailed("请选择图片")
         if len(files) > self.settings.UPLOAD_MAX_BATCH:
             raise ValidationFailed(f"一次最多上传 {self.settings.UPLOAD_MAX_BATCH} 张")
-        # Enqueueing commits photo by photo, so reject bad input before the first write.
         # Clients rely on this: a 4xx means nothing was saved and the photos can be resent.
         if any(len(data) > self.settings.UPLOAD_MAX_FILE_SIZE for data, _ in files):
             raise ValidationFailed("文件超限", [{"field": "files", "message": "单文件不能超过 20MB"}])
         photos = [self.images.prepare_upload(data) for data, _ in files]
         allow_cloud = allow_cloud and await ai_enabled(self.session, self.user_id)
-        if allow_cloud:
-            await self._check_image_gen_quota(len(files))
         created: list[dict] = []
-        for prepared, mime, w, h in photos:
-            asset_id = uuid7()
-            key = await self.images.store_original(self.user_id, asset_id, prepared, mime, w, h)
-            variants = await self.images.generate_variants(self.user_id, asset_id, _jpeg_as_png(prepared))
-            asset = ImageAsset(
-                id=asset_id,
-                user_id=self.user_id,
-                kind="original",
-                storage_key=key,
-                mime_type=mime,
-                width=w,
-                height=h,
-                file_size=len(prepared),
-                variants=variants,
-                checksum=self.images.checksum(prepared),
-            )
-            item = Item(
-                id=uuid7(),
-                user_id=self.user_id,
-                name="处理中",
-                category_id=PENDING_CATEGORY_ID,
-                status=ItemStatus.PROCESSING,
-                original_image_id=asset.id,
-                segmentation_status=SegmentationStatus.PENDING,
-            )
-            self.session.add(asset)
-            self.session.add(item)
-            await self.session.flush()
-            job = await self.jobs.enqueue(
-                user_id=self.user_id,
-                job_type=JobType.SEGMENTATION,
-                target_type="item",
-                target_id=item.id,
-                payload={"item_id": str(item.id), "allow_cloud": allow_cloud},
-            )
-            pos, wait = await self.jobs.queue_meta(job)
-            created.append(
-                {
-                    "id": str(item.id),
-                    "status": item.status,
-                    "segmentation_status": item.segmentation_status,
-                    "original_image_url": self.images.signed_urls(asset, self.user_id)["medium"] if asset else None,
-                    "job_id": str(job.id),
-                    "queue_position": pos,
-                    "estimated_wait_seconds": wait,
-                }
-            )
-        await self.session.commit()
+        assets: list[ImageAsset] = []
+        pending = []
+        try:
+            for prepared, mime, w, h in photos:
+                asset_id = uuid7()
+                key = await self.images.store_original(self.user_id, asset_id, prepared, mime, w, h)
+                asset = ImageAsset(
+                    id=asset_id,
+                    user_id=self.user_id,
+                    kind="original",
+                    storage_key=key,
+                    mime_type=mime,
+                    width=w,
+                    height=h,
+                    file_size=len(prepared),
+                    variants={},
+                    checksum=self.images.checksum(prepared),
+                )
+                assets.append(asset)
+                await self.images.generate_variants(self.user_id, asset_id, prepared, variants=asset.variants)
+                item = Item(
+                    id=uuid7(),
+                    user_id=self.user_id,
+                    name="处理中",
+                    category_id=PENDING_CATEGORY_ID,
+                    status=ItemStatus.PROCESSING,
+                    original_image_id=asset.id,
+                    segmentation_status=SegmentationStatus.PENDING,
+                )
+                self.session.add(asset)
+                self.session.add(item)
+                await self.session.flush()
+                job = await self.jobs.stage(
+                    user_id=self.user_id,
+                    job_type=JobType.SEGMENTATION,
+                    target_type="item",
+                    target_id=item.id,
+                    payload={"item_id": str(item.id), "allow_cloud": allow_cloud},
+                )
+                pending.append(job)
+                pos, wait = await self.jobs.queue_meta(job)
+                created.append(
+                    {
+                        "id": str(item.id),
+                        "status": item.status,
+                        "segmentation_status": item.segmentation_status,
+                        "original_image_url": (self.images.signed_urls(asset, self.user_id) or {}).get("medium"),
+                        "job_id": str(job.id),
+                        "queue_position": pos,
+                        "estimated_wait_seconds": wait,
+                    }
+                )
+            if allow_cloud:
+                await self._check_image_gen_quota(len(files))
+        except (Exception, asyncio.CancelledError):
+            await self.session.rollback()
+            for asset in assets:
+                await self.images.delete_asset_files(asset)
+            raise
+        # A lost commit response is ambiguous. Never remove files after attempting commit.
+        await self.jobs.commit_and_publish(pending)
         return created
 
     async def list_items(self, params: dict) -> dict:
@@ -197,7 +215,10 @@ class ItemService:
                     Outfit.user_id == self.user_id,
                     Outfit.deleted_at.is_(None),
                 )
-                .options(selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset))
+                .options(
+                    selectinload(Outfit.cover_image),
+                    selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset),
+                )
                 .order_by(Outfit.created_at.desc())
                 .limit(12)
             )
@@ -237,6 +258,7 @@ class ItemService:
                 "id": str(o.id),
                 "name": o.name,
                 "cover_url": cover_url,
+                "cover_urls": resolve_outfit_cover_urls(self.settings, o, self.user_id, size="600"),
                 "cover_is_ai": cover_is_ai,
                 "cover_ai_mode": cover_ai_mode,
                 "wear_count": o.wear_count,
@@ -358,16 +380,19 @@ class ItemService:
             warmth_level=body.get("warmth_level") or cat.default_warmth,
             note=body.get("note"),
             segmentation_status=SegmentationStatus.SKIPPED,
+            tags=[],
         )
         await self.repo.add(item)
         if body.get("tags"):
-            await self._set_tags(item, body["tags"])
+            await self._replace_tags([(item, _tag_names(body["tags"])[:10])])
         await self.session.commit()
-        item = await self.repo.get_with_relations(item.id)
-        return serialize_item(self.settings, item, self.user_id, detail=True)
+        saved = await self.repo.get_with_relations(item.id)
+        if not saved:
+            raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
+        return serialize_item(self.settings, saved, self.user_id, detail=True)
 
     async def patch(self, item_id: UUID, body: dict) -> dict:
-        item = await self.repo.get_with_relations(item_id)
+        item = await self.repo.get_with_relations(item_id, lock=True)
         if not item:
             raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
         prev_cat_id = item.category_id
@@ -510,27 +535,21 @@ class ItemService:
             ai_fields.discard("tags")
         item.ai_filled_fields = list(ai_fields)
         if "tags" in body:
-            await self._set_tags(item, body["tags"] or [])
+            await self._replace_tags([(item, _tag_names(body["tags"] or [])[:10])])
         if item.status == ItemStatus.PENDING_REVIEW and item.category_id != PENDING_CATEGORY_ID:
             item.status = ItemStatus.ACTIVE
         await self.session.commit()
-        item = await self.repo.get_with_relations(item_id)
-        return serialize_item(self.settings, item, self.user_id, detail=True)
+        saved = await self.repo.get_with_relations(item_id)
+        if not saved:
+            raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
+        return serialize_item(self.settings, saved, self.user_id, detail=True)
 
     async def change_status(self, item_id: UUID, new_status: str) -> dict:
-        item = await self.repo.get(item_id)
-        if not item:
-            raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
-        current = ItemStatus(item.status)
-        target = ItemStatus(new_status)
-        if target not in ALLOWED_ITEM_TRANSITIONS.get(current, set()):
-            raise Conflict("INVALID_STATE_TRANSITION", f"不能从 {current} 转到 {target}")
-        item.status = target
-        await self.session.commit()
-        return {"id": str(item.id), "status": item.status}
+        batch = await self.batch([item_id], "update_status", {"status": new_status})
+        return batch["results"][0]
 
     async def resegment(self, item_id: UUID, *, allow_cloud: bool = False) -> dict:
-        item = await self.repo.get(item_id)
+        item = await self.repo.get_with_relations(item_id, lock=True)
         if not item:
             raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
         existing = await self.jobs.find_active(self.user_id, JobType.SEGMENTATION, item.id)
@@ -557,7 +576,7 @@ class ItemService:
 
     async def recognize_attributes(self, item_id: UUID) -> dict:
         await require_ai(self.session, self.user_id)
-        item = await self.repo.get(item_id)
+        item = await self.repo.get_with_relations(item_id, lock=True)
         if not item:
             raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
         if not self.settings.ATTRIBUTE_RECOGNITION_ENABLED or not self.settings.effective_vision_api_key:
@@ -588,56 +607,113 @@ class ItemService:
         await self.session.commit()
         return serialize_item(self.settings, item, self.user_id)
 
-    async def soft_delete(self, item_id: UUID) -> dict:
-        item = await self.repo.get(item_id)
-        if not item:
-            raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
-        affected = (
-            await self.session.execute(
-                select(func.count()).select_from(OutfitLayer).where(OutfitLayer.item_id == item.id)
+    async def _commit_visibility(self, items: list[Item]) -> None:
+        await self._recount_tags({tag.id for item in items for tag in item.tags})
+        pending = []
+        if self.jobs:
+            ids = await self.session.scalars(
+                select(Outfit.id).where(
+                    Outfit.user_id == self.user_id, Outfit.deleted_at.is_(None),
+                    Outfit.id.in_(select(OutfitLayer.outfit_id).where(
+                        OutfitLayer.item_id.in_([item.id for item in items])
+                    )),
+                ).order_by(Outfit.id).with_for_update()
             )
-        ).scalar_one()
-        item.deleted_at = datetime.now(UTC)
-        item.undo_token = uuid7()
-        item.undo_expires_at = datetime.now(UTC) + timedelta(seconds=10)
-        await self.session.commit()
-        return {
-            "deleted": True,
-            "affected_outfits": affected,
-            "undo_token": str(item.undo_token),
-            "undo_expires_in": 10,
-        }
+            for oid in ids:
+                active = await self.jobs.find_active(self.user_id, JobType.OUTFIT_COVER_RENDER, oid)
+                if active and active.status == JobStatus.QUEUED:
+                    continue
+                await self.session.execute(
+                    update(Outfit).where(Outfit.id == oid).values(cover_status=CoverStatus.PENDING)
+                )
+                pending.append(await self.jobs.stage(
+                    user_id=self.user_id, job_type=JobType.OUTFIT_COVER_RENDER,
+                    target_type="outfit", target_id=oid,
+                ))
+        if pending:
+            await self.jobs.commit_and_publish(pending)
+        else:
+            await self.session.commit()
+
+    async def soft_delete(self, item_id: UUID) -> dict:
+        batch = await self.batch([item_id], "delete", {})
+        return batch["results"][0]
 
     async def restore(self, item_id: UUID, undo_token: UUID) -> dict:
-        item = await self.repo.get_or_none_including_deleted(item_id)
-        if not item or item.undo_token != undo_token:
+        item = await self.session.scalar(
+            select(Item).where(Item.id == item_id, Item.user_id == self.user_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if not item or not item.deleted_at or item.undo_token != undo_token:
             raise NotFound("ITEM_NOT_FOUND", "无法撤销")
         if not item.undo_expires_at or item.undo_expires_at < datetime.now(UTC):
             raise ValidationFailed("撤销已过期")
         item.deleted_at = None
         item.undo_token = None
         item.undo_expires_at = None
-        await self.session.commit()
+        await self._commit_visibility([item])
         return {"restored": True}
 
     async def batch(self, item_ids: list[UUID], action: str, payload: dict) -> dict:
+        ids = list(dict.fromkeys(item_ids))
+        if not ids or action not in ("update_status", "delete", "add_tags", "remove_tags"):
+            raise ValidationFailed("请选择单品和有效的批量操作")
+        rows = await self.session.scalars(
+            select(Item).where(
+                Item.id.in_(ids), Item.user_id == self.user_id, Item.deleted_at.is_(None),
+            ).order_by(Item.id).with_for_update().execution_options(populate_existing=True)
+        )
+        by_id = {row.id: row for row in rows}
+        if len(by_id) != len(ids):
+            raise NotFound("ITEM_NOT_FOUND", "单品不存在或已被删除")
+        items = [by_id[i] for i in ids]
         results = []
-        for item_id in item_ids:
-            if action == "update_status":
-                results.append(await self.change_status(item_id, payload["status"]))
-            elif action == "delete":
-                results.append(await self.soft_delete(item_id))
-            elif action == "add_tags":
-                item = await self.repo.get_with_relations(item_id)
-                names = list({*(t.name for t in item.tags), *payload.get("tags", [])})
-                await self._set_tags(item, names[:10])
-                results.append({"id": str(item_id), "ok": True})
-            elif action == "remove_tags":
-                item = await self.repo.get_with_relations(item_id)
-                remove = set(payload.get("tags") or [])
-                names = [t.name for t in item.tags if t.name not in remove]
-                await self._set_tags(item, names)
-                results.append({"id": str(item_id), "ok": True})
+        if action == "delete":
+            counts = dict((await self.session.execute(
+                select(OutfitLayer.item_id, func.count(Outfit.id.distinct()))
+                .join(Outfit, Outfit.id == OutfitLayer.outfit_id)
+                .where(OutfitLayer.item_id.in_(ids), Outfit.user_id == self.user_id, Outfit.deleted_at.is_(None))
+                .group_by(OutfitLayer.item_id)
+            )).all())
+            now = datetime.now(UTC)
+            for item in items:
+                item.deleted_at = now
+                item.undo_token = uuid7()
+                item.undo_expires_at = now + timedelta(seconds=10)
+                results.append({
+                    "id": str(item.id), "deleted": True, "affected_outfits": counts.get(item.id, 0),
+                    "undo_token": str(item.undo_token), "undo_expires_in": 10,
+                })
+            await self._commit_visibility(items)
+            return {"results": results}
+        if action == "update_status":
+            try:
+                target = ItemStatus(payload.get("status", ""))
+            except (ValueError, TypeError) as exc:
+                raise ValidationFailed("无效的单品状态") from exc
+            for item in items:
+                current = ItemStatus(item.status)
+                if current != target and target not in ALLOWED_ITEM_TRANSITIONS.get(current, set()):
+                    raise Conflict("INVALID_STATE_TRANSITION", f"不能从 {current} 转到 {target}")
+            for item in items:
+                item.status = target
+                results.append({"id": str(item.id), "status": target})
+        else:
+            names = _tag_names(payload.get("tags"))
+            if not names:
+                raise ValidationFailed("请选择标签")
+            edits = []
+            for item in items:
+                current_names = [tag.name for tag in item.tags]
+                if action == "add_tags":
+                    desired = list(dict.fromkeys(current_names + names))
+                    if len(desired) > 10:
+                        raise ValidationFailed("每件单品最多 10 个标签")
+                else:
+                    desired = [n for n in current_names if n not in names]
+                edits.append((item, desired))
+                results.append({"id": str(item.id), "ok": True})
+            await self._replace_tags(edits)
         await self.session.commit()
         return {"results": results}
 
@@ -709,17 +785,50 @@ class ItemService:
             "warmth_levels": [{"level": k, "count": n} for k, n in sorted(warmth_counts.items())],
         }
 
-    async def _set_tags(self, item: Item, names: list[str]) -> None:
-        names = [n.strip()[:20] for n in names if n and n.strip()][:10]
-        await self.session.execute(delete(ItemTag).where(ItemTag.item_id == item.id))
-        for name in names:
-            tag = await self.tags.get_by_name(name)
-            if not tag:
-                tag = Tag(id=uuid7(), user_id=self.user_id, name=name, usage_count=0)
-                self.session.add(tag)
-                await self.session.flush()
-            tag.usage_count += 1
-            self.session.add(ItemTag(item_id=item.id, tag_id=tag.id))
+    async def _replace_tags(self, edits: list[tuple[Item, list[str]]]) -> None:
+        names = sorted({name for _, desired in edits for name in desired})
+        touched = {tag.id for item, _ in edits for tag in item.tags}
+        if names:
+            await self.session.execute(
+                insert(Tag).values([
+                    {"id": uuid7(), "user_id": self.user_id, "name": name, "usage_count": 0}
+                    for name in names
+                ]).on_conflict_do_nothing(constraint="uq_tag_user_name")
+            )
+        tags = await self.session.scalars(
+            select(Tag).where(Tag.user_id == self.user_id, or_(Tag.name.in_(names), Tag.id.in_(touched)))
+            .order_by(Tag.name).with_for_update()
+        )
+        lookup = {tag.name: tag for tag in tags}
+        if not all(name in lookup for name in names):
+            raise Conflict("TAG_CHANGED", "标签已变更，请刷新后重试")
+        for item, desired in edits:
+            item.tags = [lookup[name] for name in desired]
+            item.ai_filled_fields = [k for k in item.ai_filled_fields or [] if k != "tags"]
+        await self._recount_tags({tag.id for tag in lookup.values()})
+
+    async def _recount_tags(self, tag_ids: set[UUID]) -> None:
+        if not tag_ids:
+            return
+        # Lock before counting in a separate statement, so concurrent recognition
+        # and edits on different items are visible under READ COMMITTED.
+        tags = list(await self.session.scalars(
+            select(Tag).where(Tag.user_id == self.user_id, Tag.id.in_(tag_ids))
+            .order_by(Tag.name).with_for_update().execution_options(populate_existing=True)
+        ))
+        counts = dict((await self.session.execute(
+            select(ItemTag.tag_id, func.count()).join(Item, Item.id == ItemTag.item_id)
+            .where(ItemTag.tag_id.in_(tag_ids), Item.user_id == self.user_id, Item.deleted_at.is_(None))
+            .group_by(ItemTag.tag_id)
+        )).all())
+        for tag in tags:
+            tag.usage_count = counts.get(tag.id, 0)
+
+
+def _tag_names(raw: object) -> list[str]:
+    if not isinstance(raw, list) or any(not isinstance(n, str) for n in raw):
+        raise ValidationFailed("标签必须是文本列表")
+    return list(dict.fromkeys(n.strip()[:20].strip() for n in raw if n.strip()))
 
 
 def _auto_name(color_key: str | None, category_name: str) -> str:
@@ -727,14 +836,3 @@ def _auto_name(color_key: str | None, category_name: str) -> str:
 
     color = COLOR_BY_KEY[color_key].name_zh if color_key and color_key in COLOR_BY_KEY else ""
     return f"{color}{category_name}"[:50]
-
-
-def _jpeg_as_png(jpeg: bytes) -> bytes:
-    import io
-
-    from PIL import Image
-
-    img = Image.open(io.BytesIO(jpeg)).convert("RGBA")
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()

@@ -1,3 +1,4 @@
+import { LoadError } from '../../components/ui/LoadError'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -237,7 +238,9 @@ export default function StatsPage() {
           </Panel>
 
           <Panel zh="部位分布">
-            {dist.isLoading ? (
+            {dist.isError && !dist.data ? (
+              <LoadError label="部位分布" retry={() => void dist.refetch()} />
+            ) : dist.isLoading ? (
               <Skeleton className="h-44 w-full" />
             ) : buckets.length ? (
               <div style={{ height: Math.max(150, buckets.length * 34) }}>

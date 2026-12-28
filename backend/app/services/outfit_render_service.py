@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from app.models.item import Item
 from app.models.outfit import Outfit, OutfitRender
 from app.models.user import UserProfile, UserSettings
 from app.services.ai_preferences import require_ai
+from app.services.image_service import ImageService
 from app.services.job_service import JobService
 from app.services.serializers import image_urls, iso
 
@@ -56,12 +58,14 @@ class OutfitRenderService:
         jobs: JobService,
         user_id: UUID,
         redis=None,
+        images: ImageService | None = None,
     ) -> None:
         self.session = session
         self.settings = settings
         self.jobs = jobs
         self.user_id = user_id
         self.redis = redis
+        self.images = images
 
     async def create_render(self, outfit_id: UUID, body: dict) -> dict:
         await require_ai(self.session, self.user_id)
@@ -170,8 +174,8 @@ class OutfitRenderService:
 
         if self.redis is not None:
             limiter = RateLimiter(self.redis)
-            ok, _ = await limiter.hit(
-                f"imggen_day:{self.user_id}",
+            ok = await limiter.reserve(
+                f"imggen_day:{self.user_id}", 1,
                 self.settings.IMAGE_GEN_DAILY_LIMIT_PER_USER,
                 86400,
             )
@@ -276,10 +280,15 @@ class OutfitRenderService:
             await self.session.commit()
             return {"outfit_id": str(outfit.id), "featured_render_id": None, "cover_is_ai": False}
 
+        try:
+            target_render_id = UUID(str(raw_render_id))
+        except ValueError as exc:
+            raise ValidationFailed("所选 AI 效果图不存在或尚未生成完成") from exc
+
         render = (
             await self.session.execute(
                 select(OutfitRender).where(
-                    OutfitRender.id == UUID(str(raw_render_id)),
+                    OutfitRender.id == target_render_id,
                     OutfitRender.outfit_id == outfit.id,
                     OutfitRender.user_id == self.user_id,
                 )
@@ -294,6 +303,65 @@ class OutfitRenderService:
             "outfit_id": str(outfit.id),
             "featured_render_id": str(render.id),
             "cover_is_ai": True,
+        }
+
+    async def delete_render(self, outfit_id: UUID, render_id: UUID) -> dict:
+        outfit = (
+            await self.session.execute(
+                select(Outfit)
+                .where(
+                    Outfit.id == outfit_id,
+                    Outfit.user_id == self.user_id,
+                    Outfit.deleted_at.is_(None),
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if not outfit:
+            raise NotFound("OUTFIT_NOT_FOUND", "搭配不存在或已被删除")
+
+        render = (
+            await self.session.execute(
+                select(OutfitRender)
+                .where(
+                    OutfitRender.id == render_id,
+                    OutfitRender.outfit_id == outfit.id,
+                    OutfitRender.user_id == self.user_id,
+                )
+                .options(selectinload(OutfitRender.image_asset))
+            )
+        ).scalar_one_or_none()
+        if not render:
+            raise NotFound("RENDER_NOT_FOUND", "AI 效果图不存在或已被删除")
+        if render.status in ("queued", "processing"):
+            raise ValidationFailed("正在渲染中的效果图暂不支持删除")
+
+        was_featured = outfit.featured_render_id == render.id
+        if was_featured:
+            outfit.featured_render_id = None
+            await self.session.flush()
+
+        asset = render.image_asset
+        if asset is not None and asset.user_id != self.user_id:
+            asset = None
+
+        await self.session.delete(render)
+        await self.session.flush()
+        if asset is not None:
+            asset.deleted_at = datetime.now(UTC)
+        await self.session.commit()
+
+        if asset is not None and self.images is not None:
+            await self.images.delete_asset_files(asset)
+
+        return {
+            "deleted": True,
+            "render_id": str(render_id),
+            "outfit_id": str(outfit.id),
+            "was_featured": was_featured,
+            "featured_render_id": str(outfit.featured_render_id) if outfit.featured_render_id else None,
+            "cover_is_ai": outfit.featured_render_id is not None,
         }
 
     def _serialize_render(self, render: OutfitRender, featured_id: UUID | None) -> dict:

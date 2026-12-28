@@ -1,4 +1,11 @@
-import api, { changeSession, getAccessToken, queryClient, refreshAccessToken } from './client'
+import api, {
+  changeSession,
+  sessionSignal,
+  getAccessToken,
+  queryClient,
+  refreshAccessToken,
+  updateAccessToken,
+} from './client'
 
 export const authApi = {
   register: (body: { email: string; password: string; nickname?: string }) =>
@@ -14,6 +21,15 @@ export const authApi = {
   logout: () =>
     api.post('/auth/logout').finally(() => {
       changeSession(null)
+    }),
+  forgotPassword: (body: { email: string }): Promise<{ message: string }> =>
+    api.post('/auth/forgot-password', body).then((r) => r.data),
+  resetPassword: (body: { token: string; new_password: string }): Promise<{ message: string }> =>
+    api.post('/auth/reset-password', body).then((r) => r.data),
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    api.post('/auth/change-password', body).then((r) => {
+      updateAccessToken(r.data.access_token)
+      return r.data
     }),
 }
 
@@ -45,12 +61,25 @@ export const meApi = {
   },
   deletePortrait: () => api.delete('/me/portrait').then((r) => r.data),
   patchSettings: (body: object) => api.patch('/me/settings', body).then((r) => r.data),
+  clearData: (): Promise<{
+    ok: boolean
+    deleted: {
+      items: number
+      outfits: number
+      wear_logs: number
+      notes: number
+      assistant_sessions: number
+      images: number
+    }
+  }> => api.delete('/me/data').then((r) => r.data),
 }
 
 export const dictApi = {
   dictionaries: () => api.get('/meta/dictionaries').then((r) => r.data),
   categories: () => api.get('/categories').then((r) => r.data),
   aiCapabilities: () => api.get('/meta/ai-capabilities').then((r) => r.data),
+  authCapabilities: (): Promise<{ password_reset_enabled: boolean; password_reset_expire_minutes: number }> =>
+    api.get('/meta/auth-capabilities').then((r) => r.data),
 }
 
 export const itemsApi = {
@@ -83,6 +112,7 @@ export const itemsApi = {
 
 export const outfitsApi = {
   list: (params?: object) => api.get('/outfits', { params }).then((r) => r.data),
+  nextDefaultName: () => api.get('/outfits/next-default-name').then((r) => r.data as { name: string }),
   get: (id: string) => api.get(`/outfits/${id}`).then((r) => r.data),
   create: (body: object) => api.post('/outfits', body).then((r) => r.data),
   put: (id: string, body: object) => api.put(`/outfits/${id}`, body).then((r) => r.data),
@@ -102,6 +132,8 @@ export const outfitsApi = {
   listAiRenders: (id: string) => api.get(`/outfits/${id}/ai-renders`).then((r) => r.data),
   setCoverMode: (id: string, render_id: string | null) =>
     api.patch(`/outfits/${id}/cover-mode`, { render_id }).then((r) => r.data),
+  deleteAiRender: (id: string, renderId: string) =>
+    api.delete(`/outfits/${id}/ai-renders/${renderId}`).then((r) => r.data),
 }
 
 export const weatherApi = {
@@ -234,7 +266,7 @@ export interface AssistantStreamHandlers {
   onError?: (data: { code?: string; message: string }) => void
 }
 
-async function fetchStreamWithAuth(url: string, body: object, signal?: AbortSignal): Promise<Response> {
+async function fetchStreamWithAuth(url: string, body: object, signal: AbortSignal): Promise<Response> {
   const doFetch = (token: string | null) =>
     fetch(url, {
       method: 'POST',
@@ -249,8 +281,10 @@ async function fetchStreamWithAuth(url: string, body: object, signal?: AbortSign
     })
 
   let resp = await doFetch(getAccessToken())
+  signal.throwIfAborted()
   if (resp.status === 401) {
     const refreshed = await refreshAccessToken()
+    signal.throwIfAborted()
     if (refreshed) {
       resp = await doFetch(refreshed)
     }
@@ -289,79 +323,112 @@ export const assistantApi = {
     handlers: AssistantStreamHandlers,
     signal?: AbortSignal,
   ) => {
-    const resp = await fetchStreamWithAuth(`/api/v1/assistant/sessions/${sessionId}/messages`, body, signal)
-    if (!resp.ok) {
-      let msg = '发送失败，请稍后重试'
-      let code: string | undefined
-      try {
-        const errJson = await resp.json()
-        msg = errJson?.error?.message || errJson?.detail || msg
-        code = errJson?.error?.code
-      } catch {
-        // ignore parse failure
-      }
-      handlers.onError?.({ code, message: msg })
-      return
+    const account = sessionSignal()
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    signal?.throwIfAborted()
+    account.addEventListener('abort', cancel)
+    signal?.addEventListener('abort', cancel)
+    try {
+      await readReply(sessionId, body, handlers, controller.signal)
+    } finally {
+      account.removeEventListener('abort', cancel)
+      signal?.removeEventListener('abort', cancel)
     }
-    if (!resp.body) {
-      handlers.onError?.({ message: '流式响应不可用' })
-      return
-    }
-    const reader = resp.body.getReader()
-    const decoder = new TextDecoder('utf-8')
-    let buffer = ''
+  },
+}
 
-    const dispatchBlock = (rawBlock: string) => {
-      const lines = rawBlock.split(/\r?\n/)
-      let eventName = 'message'
-      const dataLines: string[] = []
-      for (const line of lines) {
-        if (!line || line.startsWith(':')) continue
-        if (line.startsWith('event:')) eventName = line.slice(6).trim()
-        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+async function readReply(sessionId: string, body: object, handlers: AssistantStreamHandlers, signal: AbortSignal) {
+  const resp = await fetchStreamWithAuth(`/api/v1/assistant/sessions/${sessionId}/messages`, body, signal)
+  signal.throwIfAborted()
+  if (!resp.ok) {
+    let msg = '发送失败，请稍后重试'
+    let code: string | undefined
+    try {
+      const errJson = await resp.json()
+      msg = errJson?.error?.message || errJson?.detail || msg
+      code = errJson?.error?.code
+    } catch {
+      // ignore parse failure
+    }
+    signal.throwIfAborted()
+    handlers.onError?.({ code, message: msg })
+    return
+  }
+  if (!resp.body) {
+    handlers.onError?.({ message: '流式响应不可用' })
+    return
+  }
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+
+  let terminal = false
+  const dispatchBlock = (rawBlock: string) => {
+    const lines = rawBlock.split(/\r?\n/)
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+    }
+    if (!dataLines.length) return
+    let parsed: any
+    try {
+      parsed = JSON.parse(dataLines.join('\n'))
+    } catch {
+      return
+    }
+    switch (eventName) {
+      case 'status':
+        handlers.onStatus?.(parsed)
+        break
+      case 'aliases':
+        handlers.onAliases?.(parsed)
+        break
+      case 'tool':
+        handlers.onTool?.(parsed)
+        break
+      case 'delta':
+        handlers.onDelta?.(parsed)
+        break
+      case 'cards':
+        handlers.onCards?.(parsed)
+        break
+      case 'done':
+        terminal = true
+        handlers.onDone?.(parsed)
+        break
+      case 'error':
+        terminal = true
+        handlers.onError?.(parsed)
+        break
+    }
+  }
+
+  const cancel = () => { void reader.cancel().catch(() => {}) }
+  signal.addEventListener('abort', cancel)
+  try {
+    while (!terminal) {
+      const { value, done } = await reader.read()
+      signal.throwIfAborted()
+      buffer += decoder.decode(value, { stream: !done })
+      const blocks = buffer.split(/\r?\n\r?\n/)
+      buffer = done ? '' : blocks.pop() || ''
+      for (const block of blocks) {
+        signal.throwIfAborted()
+        if (block.trim()) dispatchBlock(block)
+        if (terminal) return
       }
-      if (!dataLines.length) return
-      let parsed: any
-      try {
-        parsed = JSON.parse(dataLines.join('\n'))
-      } catch {
+      if (done) {
+        handlers.onError?.({ code: 'STREAM_INTERRUPTED', message: '回答中断，请重试' })
         return
       }
-      switch (eventName) {
-        case 'status':
-          handlers.onStatus?.(parsed)
-          break
-        case 'aliases':
-          handlers.onAliases?.(parsed)
-          break
-        case 'tool':
-          handlers.onTool?.(parsed)
-          break
-        case 'delta':
-          handlers.onDelta?.(parsed)
-          break
-        case 'cards':
-          handlers.onCards?.(parsed)
-          break
-        case 'done':
-          handlers.onDone?.(parsed)
-          break
-        case 'error':
-          handlers.onError?.(parsed)
-          break
-      }
     }
-
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const blocks = buffer.split(/\r?\n\r?\n/)
-      buffer = blocks.pop() || ''
-      for (const blk of blocks) {
-        if (blk.trim()) dispatchBlock(blk)
-      }
-    }
-    if (buffer.trim()) dispatchBlock(buffer)
-  },
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    cancel()
+    reader.releaseLock()
+  }
 }

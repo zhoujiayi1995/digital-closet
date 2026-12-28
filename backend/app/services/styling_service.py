@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
 import structlog
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -50,6 +51,7 @@ from app.models.ai import AIFeedback, AISuggestion, AISuggestionItem, AISuggesti
 from app.models.item import Item
 from app.models.user import UserProfile
 from app.providers.styling.base import StylingProvider, StylingRequest
+from app.schemas.styling import FeedbackIn
 from app.services.ai_preferences import ai_enabled
 from app.services.job_service import JobService
 from app.services.outfit_service import OutfitService
@@ -141,6 +143,9 @@ class StylingService:
             target, occasion, must, exclude, style_hint, user_note, count, notes_fp=notes_fp,
             context=(weather, hints, sorted((str(i.id), str(getattr(i, "updated_at", ""))) for i in items)),
         )
+        if use_model and self.jobs is not None and self.jobs.redis is not None:
+            # Serialize the cache/active check with reservation and durable enqueue.
+            await self.session.get(UserProfile, self.user_id, with_for_update=True)
         if use_model and not force_refresh and self.redis is not None and self.settings.STYLING_CACHE_TTL > 0:
             cached_id = await self.redis.get(cache_key)
             if cached_id:
@@ -714,7 +719,18 @@ class StylingService:
         if action == "to_canvas":
             return {"layers": layers, "canvas_background": bg}
         outfits = OutfitService(self.session, self.settings, self.jobs, self.user_id, redis=self.redis)
-        created = await outfits.create(
+        row = await self.session.scalar(
+            select(AISuggestionOutfit).join(AISuggestion)
+            .where(AISuggestionOutfit.id == outfit_id, AISuggestion.id == suggestion_id,
+                   AISuggestion.user_id == self.user_id)
+            .with_for_update(of=AISuggestionOutfit).execution_options(populate_existing=True)
+        )
+        if not row:
+            raise ValidationFailed("方案不存在")
+        if row.adopted_outfit_id:
+            existing = await outfits.detail(row.adopted_outfit_id)
+            return {"outfit": existing, "layers": layers} if action == "to_calendar" else existing
+        outfit, job = await outfits.stage_create(
             {
                 "name": body.get("name") or target["title"],
                 "occasions": occ_list,
@@ -723,28 +739,34 @@ class StylingService:
                 "layers": layers,
             }
         )
-        row = await self.session.get(AISuggestionOutfit, outfit_id)
-        if row:
-            row.adopted_outfit_id = UUID(created["id"])
-            row.adopted_at = datetime.now(UTC)
-            await self.session.commit()
+        row.adopted_outfit_id = outfit.id
+        row.adopted_at = datetime.now(UTC)
+        await self.jobs.commit_and_publish([job])
+        created = await outfits.detail(outfit.id)
+        created["cover_job_id"] = str(job.id)
         if action == "to_calendar":
             return {"outfit": created, "layers": layers}
         return created
 
-    async def feedback(self, body: dict) -> dict:
-        sentiment = body.get("sentiment")
-        if sentiment not in ("like", "dislike"):
-            raise ValidationFailed("无效的反馈类型")
-        fb = AIFeedback(
-            id=uuid7(),
-            user_id=self.user_id,
-            suggestion_outfit_id=UUID(body["suggestion_outfit_id"]),
-            sentiment=sentiment,
-            reason_code=body.get("reason_code"),
-            disliked_item_id=UUID(body["disliked_item_id"]) if body.get("disliked_item_id") else None,
+    async def feedback(self, body: FeedbackIn | dict) -> dict:
+        try:
+            data = FeedbackIn.model_validate(body)
+        except ValidationError as exc:
+            raise ValidationFailed("反馈参数无效") from exc
+        stmt = (
+            select(AISuggestionOutfit.id)
+            .join(AISuggestion)
+            .where(AISuggestionOutfit.id == data.suggestion_outfit_id, AISuggestion.user_id == self.user_id)
         )
-        self.session.add(fb)
+        if data.disliked_item_id:
+            stmt = (
+                stmt.join(AISuggestionOutfit.items)
+                .join(AISuggestionItem.item)
+                .where(Item.id == data.disliked_item_id, Item.user_id == self.user_id, Item.deleted_at.is_(None))
+            )
+        if not await self.session.scalar(stmt):
+            raise ValidationFailed("搭配方案或单品无效")
+        self.session.add(AIFeedback(id=uuid7(), user_id=self.user_id, **data.model_dump()))
         await self.session.commit()
         return {"ok": True}
 
@@ -759,8 +781,8 @@ class StylingService:
     async def _charge_model_quota(self) -> None:
         if self.redis is None:
             return
-        ok_day, _ = await RateLimiter(self.redis).hit(
-            f"chat_day:{self.user_id}",
+        ok_day = await RateLimiter(self.redis).reserve(
+            f"chat_day:{self.user_id}", 1,
             self.settings.CHAT_DAILY_LIMIT_PER_USER,
             86400,
         )
@@ -889,20 +911,25 @@ class StylingService:
                 o_rows = (
                     await self.session.execute(
                         select(AISuggestionOutfit)
-                        .where(AISuggestionOutfit.id.in_(outfit_ids))
+                        .join(AISuggestion)
+                        .where(AISuggestionOutfit.id.in_(outfit_ids), AISuggestion.user_id == self.user_id)
                         .options(
                             selectinload(AISuggestionOutfit.items).selectinload(AISuggestionItem.item),
                             selectinload(AISuggestionOutfit.suggestion),
                         )
                     )
                 ).scalars().all()
-                for o in o_rows:
-                    outfits_map[o.id] = o
-                    if o.suggestion:
-                        suggestions_map[o.id] = o.suggestion
+                for outfit in o_rows:
+                    outfits_map[outfit.id] = outfit
+                    if outfit.suggestion:
+                        suggestions_map[outfit.id] = outfit.suggestion
 
             for fb in fb_rows:
                 o = outfits_map.get(fb.suggestion_outfit_id)
+                if not o or any(not it.item or it.item.user_id != self.user_id for it in o.items):
+                    continue
+                if fb.disliked_item_id and not any(it.item_id == fb.disliked_item_id for it in o.items):
+                    continue
                 s = suggestions_map.get(fb.suggestion_outfit_id)
                 if fb.sentiment == "like" and o:
                     factor = decayed(1.3, fb.created_at)

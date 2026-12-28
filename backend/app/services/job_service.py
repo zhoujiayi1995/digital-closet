@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import structlog
 from arq.connections import ArqRedis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +13,20 @@ from app.core.ids import uuid7
 from app.domain.enums import JobStatus
 from app.models.job import Job
 
-ACTIVE_JOB_LOOKBACK_MINUTES = 15
+logger = structlog.get_logger(__name__)
+DISPATCH_INTERVAL = timedelta(seconds=60)
+MAX_QUEUE_AGE = timedelta(minutes=15)
+JOB_TIMEOUT = 240
+STALE_AFTER = timedelta(seconds=JOB_TIMEOUT + 60)
+
+
+async def publish_job(redis: ArqRedis, job: Job) -> None:
+    # A repeated delivery of the same attempt shares an ARQ id. PostgreSQL
+    # remains authoritative if Redis lost the key or an old worker redelivers.
+    try:
+        await redis.enqueue_job("dispatch_job", str(job.id), _job_id=f"job:{job.id}:{job.attempt}")
+    except Exception:
+        logger.exception("job_publish_deferred", job_id=str(job.id), job_type=job.job_type)
 
 
 class JobService:
@@ -21,7 +35,7 @@ class JobService:
         self.settings = settings
         self.redis = redis
 
-    async def enqueue(
+    async def stage(
         self,
         *,
         user_id: UUID,
@@ -38,25 +52,32 @@ class JobService:
             target_type=target_type,
             target_id=target_id,
             payload=payload or {},
-            max_attempts=self.settings.JOB_MAX_ATTEMPTS,
+            max_attempts=max(1, self.settings.JOB_MAX_ATTEMPTS),
+            next_dispatch_at=datetime.now(UTC) + DISPATCH_INTERVAL,
         )
         self.session.add(job)
         await self.session.flush()
+        return job
+
+    async def commit_and_publish(self, jobs: list[Job]) -> None:
         await self.session.commit()
         if self.redis is not None:
-            await self.redis.enqueue_job("dispatch_job", str(job.id))
+            for job in jobs:
+                await publish_job(self.redis, job)
+
+    async def enqueue(self, **kwargs) -> Job:
+        job = await self.stage(**kwargs)
+        await self.commit_and_publish([job])
         return job
 
     async def find_active(
         self, user_id: UUID, job_type: str, target_id: UUID, *, render_id: UUID | None = None
     ) -> Job | None:
-        cutoff = datetime.now(UTC) - timedelta(minutes=ACTIVE_JOB_LOOKBACK_MINUTES)
         stmt = select(Job).where(
             Job.user_id == user_id,
             Job.job_type == job_type,
             Job.target_id == target_id,
             Job.status.in_([JobStatus.QUEUED, JobStatus.PROCESSING]),
-            Job.created_at >= cutoff,
         )
         if render_id is not None:
             stmt = stmt.where(Job.payload["render_id"].astext == str(render_id))
@@ -71,11 +92,9 @@ class JobService:
         target_id: UUID | None = None,
         limit: int = 30,
     ) -> list[Job]:
-        cutoff = datetime.now(UTC) - timedelta(minutes=ACTIVE_JOB_LOOKBACK_MINUTES)
         stmt = select(Job).where(
             Job.user_id == user_id,
             Job.status.in_([JobStatus.QUEUED, JobStatus.PROCESSING]),
-            Job.created_at >= cutoff,
         )
         if job_types:
             stmt = stmt.where(Job.job_type.in_(job_types))

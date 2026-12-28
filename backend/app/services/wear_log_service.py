@@ -17,7 +17,7 @@ from app.models.item import Item
 from app.models.outfit import Outfit, OutfitRender
 from app.models.user import User, UserProfile
 from app.models.wear_log import WearLog, WearLogItem
-from app.services.serializers import cost_per_wear, resolve_outfit_cover
+from app.services.serializers import cost_per_wear, resolve_outfit_cover, resolve_outfit_cover_urls
 from app.services.weather_service import WeatherService
 
 
@@ -35,6 +35,8 @@ class WearLogService:
         self.user_id = user_id
 
     async def calendar(self, start: date, end: date) -> dict:
+        if not 0 <= (end - start).days < 93:
+            raise ValidationFailed("日历查询需按日期先后排序，单次最多查询 93 天")
         logs = (
             await self.session.execute(
                 select(WearLog)
@@ -46,6 +48,7 @@ class WearLogService:
                 )
                 .options(
                     selectinload(WearLog.items).selectinload(WearLogItem.item),
+                    selectinload(WearLog.outfit).selectinload(Outfit.cover_image),
                     selectinload(WearLog.outfit)
                     .selectinload(Outfit.featured_render)
                     .selectinload(OutfitRender.image_asset),
@@ -66,8 +69,8 @@ class WearLogService:
         for log in logs:
             by_date.setdefault(log.worn_date, []).append(log)
         days = []
-        cursor = start
-        while cursor <= end:
+        for ordinal in range(start.toordinal(), end.toordinal() + 1):
+            cursor = date.fromordinal(ordinal)
             day_logs = by_date.get(cursor, [])
             weather = None
             if day_logs and day_logs[0].weather_snapshot:
@@ -101,7 +104,6 @@ class WearLogService:
                     "logs": [self._log_brief(log) for log in day_logs],
                 }
             )
-            cursor = date.fromordinal(cursor.toordinal() + 1)
         return {"days": days}
 
     async def create(self, body: dict, force: bool = False) -> dict:
@@ -198,6 +200,7 @@ class WearLogService:
                     WearLog.deleted_at.is_(None),
                 )
                 .options(
+                    selectinload(WearLog.outfit).selectinload(Outfit.cover_image),
                     selectinload(WearLog.outfit)
                     .selectinload(Outfit.featured_render)
                     .selectinload(OutfitRender.image_asset),
@@ -216,6 +219,7 @@ class WearLogService:
                     WearLog.deleted_at.is_(None),
                 )
                 .options(
+                    selectinload(WearLog.outfit).selectinload(Outfit.cover_image),
                     selectinload(WearLog.outfit)
                     .selectinload(Outfit.featured_render)
                     .selectinload(OutfitRender.image_asset),
@@ -228,7 +232,10 @@ class WearLogService:
             await self.session.execute(
                 select(Outfit)
                 .where(Outfit.user_id == self.user_id, Outfit.deleted_at.is_(None), Outfit.wear_count > 0)
-                .options(selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset))
+                .options(
+                    selectinload(Outfit.cover_image),
+                    selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset),
+                )
                 .order_by(Outfit.wear_count.desc())
                 .limit(6)
             )
@@ -239,6 +246,7 @@ class WearLogService:
                 .where(Outfit.user_id == self.user_id, Outfit.deleted_at.is_(None))
                 .options(
                     selectinload(Outfit.layers),
+                    selectinload(Outfit.cover_image),
                     selectinload(Outfit.featured_render).selectinload(OutfitRender.image_asset),
                 )
                 .order_by(Outfit.created_at.desc())
@@ -265,6 +273,7 @@ class WearLogService:
             "id": str(o.id),
             "name": o.name,
             "cover_url": cover_url,
+            "cover_urls": resolve_outfit_cover_urls(self.settings, o, self.user_id, size=size),
             "cover_is_ai": cover_is_ai,
             "cover_ai_mode": cover_ai_mode,
             "wear_count": o.wear_count,
@@ -377,10 +386,12 @@ class WearLogService:
 
     def _log_brief(self, log: WearLog) -> dict:
         cover = None
+        cover_urls = None
         name = None
         if log.outfit:
             name = log.outfit.name
             cover, _, _, _ = resolve_outfit_cover(self.settings, log.outfit, self.user_id, size="200")
+            cover_urls = resolve_outfit_cover_urls(self.settings, log.outfit, self.user_id, size="200")
         brief_items = []
         for row in log.items or []:
             item = getattr(row, "item", None)
@@ -397,6 +408,7 @@ class WearLogService:
             "outfit_id": str(log.outfit_id) if log.outfit_id else None,
             "outfit_name": name,
             "cover_url": cover,
+            "cover_urls": cover_urls,
             "item_count": len(log.items or []),
             "items": brief_items,
             "occasions": log.occasions or [],

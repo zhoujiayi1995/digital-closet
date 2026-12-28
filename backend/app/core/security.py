@@ -81,7 +81,7 @@ def verify_image_signature(
     sig: str,
     exp: int,
 ) -> bool:
-    if int(exp) < int(time.time()):
+    if exp <= int(time.time()) or not sig.isascii():
         return False
     message = f"{image_id}:{size}:{user_id}:{exp}".encode()
     expected = hmac.new(settings.APP_SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()[:32]

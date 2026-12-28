@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -209,6 +209,10 @@ class _FakeRedis:
         self.kv: dict[str, str] = {}
         self.counters: dict[str, int] = {}
 
+    async def eval(self, script, numkeys, key, amount, limit, window):
+        assert amount == 1
+        return int(await self.incr(key) <= limit)
+
     async def incr(self, key: str) -> int:
         self.counters[key] = self.counters.get(key, 0) + 1
         return self.counters[key]
@@ -323,7 +327,7 @@ async def test_suggest_enqueues_async_ai_styling_job_and_reuses_inflight():
         def __init__(self):
             self.added = []
 
-        async def get(self, model, _pk):
+        async def get(self, model, _pk, **kwargs):
             if model.__name__ == "UserSettings":
                 return SimpleNamespace(ai_enabled=True)
             if model.__name__ == "UserProfile":
@@ -377,7 +381,7 @@ async def test_suggest_enqueues_async_ai_styling_job_and_reuses_inflight():
     redis.kv[fake_jobs.enqueued[0].payload["cache_key"]] = str(suggestion.id)
     original_get = fake_session.get
 
-    async def get_cached(model, pk):
+    async def get_cached(model, pk, **kwargs):
         if model.__name__ == "AISuggestion" and pk == suggestion.id:
             return suggestion
         return await original_get(model, pk)
@@ -518,6 +522,8 @@ async def test_ai_styling_job_failure_marks_suggestion_failed(monkeypatch):
         target_id=suggestion_id,
         payload={"suggestion_id": str(suggestion_id)},
         attempt=0,
+        max_attempts=3,
+        created_at=datetime.now(UTC),
         progress=0,
         started_at=None,
         finished_at=None,
@@ -532,7 +538,7 @@ async def test_ai_styling_job_failure_marks_suggestion_failed(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, model, _pk):
+        async def get(self, model, _pk, **kwargs):
             if model.__name__ == "UserSettings":
                 return SimpleNamespace(ai_enabled=True)
             if model.__name__ == "Job":

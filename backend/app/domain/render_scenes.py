@@ -148,7 +148,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn", "winter"}),
         styles=frozenset({"commute", "minimal", "neutral"}),
         materials=frozenset({"wool", "cotton", "cashmere", "blend", "leather"}),
-        canvas_groups=frozenset({"concrete", "grid"}),
+        canvas_groups=frozenset({"pearl", "grid"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -173,7 +173,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn", "summer"}),
         styles=frozenset({"vintage", "sweet", "preppy", "elegant"}),
         materials=frozenset({"cotton", "knit", "linen", "wool", "suede", "silk"}),
-        canvas_groups=frozenset({"matte", "grid"}),
+        canvas_groups=frozenset({"blush", "matte", "grid"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -198,7 +198,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn", "winter"}),
         styles=frozenset({"minimal", "neutral", "street", "commute"}),
         materials=frozenset({"wool", "denim", "leather", "cotton", "cashmere"}),
-        canvas_groups=frozenset({"concrete", "grid"}),
+        canvas_groups=frozenset({"grid", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -222,7 +222,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"autumn", "winter"}),
         styles=frozenset({"street", "elegant", "neutral"}),
         materials=frozenset({"leather", "silk", "wool", "cashmere", "denim"}),
-        canvas_groups=frozenset({"neon", "matte"}),
+        canvas_groups=frozenset({"neon", "pearl", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -247,7 +247,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn", "winter"}),
         styles=frozenset({"street", "outdoor", "sporty", "neutral"}),
         materials=frozenset({"denim", "leather", "nylon", "fleece", "cotton"}),
-        canvas_groups=frozenset({"neon", "metal", "grid"}),
+        canvas_groups=frozenset({"neon", "grid"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -272,7 +272,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"summer", "spring"}),
         styles=frozenset({"sweet", "minimal", "elegant"}),
         materials=frozenset({"linen", "cotton", "silk", "viscose"}),
-        canvas_groups=frozenset({"matte"}),
+        canvas_groups=frozenset({"blush", "pearl", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -296,7 +296,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn", "summer", "winter"}),
         styles=frozenset({"minimal", "sweet", "elegant", "vintage"}),
         materials=frozenset({"knit", "wool", "cashmere", "cotton", "linen"}),
-        canvas_groups=frozenset({"matte"}),
+        canvas_groups=frozenset({"blush", "matte"}),
         featured_chip=False,
     ),
     RenderScenePreset(
@@ -320,7 +320,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "summer", "autumn"}),
         styles=frozenset({"sporty", "outdoor"}),
         materials=frozenset({"nylon", "polyester", "cotton", "fleece"}),
-        canvas_groups=frozenset({"metal", "grid"}),
+        canvas_groups=frozenset({"grid"}),
         featured_chip=False,
     ),
     RenderScenePreset(
@@ -345,7 +345,7 @@ MODEL_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"autumn", "winter"}),
         styles=frozenset({"elegant", "minimal", "commute"}),
         materials=frozenset({"wool", "cashmere", "silk", "leather", "suede"}),
-        canvas_groups=frozenset({"neon", "matte"}),
+        canvas_groups=frozenset({"pearl", "blush", "matte"}),
         featured_chip=False,
     ),
 )
@@ -373,7 +373,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn", "winter"}),
         styles=frozenset({"minimal", "street", "neutral", "commute"}),
         materials=frozenset({"denim", "leather", "wool", "cotton", "nylon"}),
-        canvas_groups=frozenset({"concrete", "grid"}),
+        canvas_groups=frozenset({"grid"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -397,7 +397,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "autumn"}),
         styles=frozenset({"vintage", "preppy", "sweet", "minimal"}),
         materials=frozenset({"cotton", "knit", "linen", "wool", "suede"}),
-        canvas_groups=frozenset({"grid", "matte"}),
+        canvas_groups=frozenset({"blush", "grid", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -421,7 +421,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "summer"}),
         styles=frozenset({"minimal", "sweet", "elegant"}),
         materials=frozenset({"linen", "silk", "cotton", "viscose"}),
-        canvas_groups=frozenset({"matte"}),
+        canvas_groups=frozenset({"pearl", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -445,7 +445,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"autumn", "winter"}),
         styles=frozenset({"street", "elegant", "neutral"}),
         materials=frozenset({"silk", "leather", "wool", "cashmere", "cotton"}),
-        canvas_groups=frozenset({"neon", "matte"}),
+        canvas_groups=frozenset({"neon", "pearl", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -469,7 +469,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "summer", "autumn"}),
         styles=frozenset({"sporty", "street", "outdoor"}),
         materials=frozenset({"nylon", "polyester", "denim", "leather", "fleece"}),
-        canvas_groups=frozenset({"metal", "grid"}),
+        canvas_groups=frozenset({"pearl", "grid"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -493,7 +493,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "summer", "autumn"}),
         styles=frozenset({"minimal", "vintage", "elegant", "sweet"}),
         materials=frozenset({"linen", "knit", "cashmere", "silk", "cotton", "wool"}),
-        canvas_groups=frozenset({"matte"}),
+        canvas_groups=frozenset({"blush", "matte"}),
         featured_chip=True,
     ),
     RenderScenePreset(
@@ -517,7 +517,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"spring", "summer", "autumn", "winter"}),
         styles=frozenset({"minimal", "commute", "preppy"}),
         materials=frozenset({"cotton", "wool", "blend", "silk"}),
-        canvas_groups=frozenset({"matte", "grid"}),
+        canvas_groups=frozenset({"matte", "grid", "pearl"}),
         featured_chip=False,
     ),
     RenderScenePreset(
@@ -541,7 +541,7 @@ FLATLAY_SCENE_PRESETS: tuple[RenderScenePreset, ...] = (
         seasons=frozenset({"autumn", "winter", "spring"}),
         styles=frozenset({"elegant", "vintage", "minimal"}),
         materials=frozenset({"wool", "cashmere", "leather", "suede", "silk"}),
-        canvas_groups=frozenset({"concrete", "matte"}),
+        canvas_groups=frozenset({"blush", "matte"}),
         featured_chip=False,
     ),
 )

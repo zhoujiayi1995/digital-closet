@@ -14,15 +14,15 @@
   --space-7: 32px;
   --space-8: 48px;
 
-  /* 画布可选底色（5 套深浅成对街头影棚底板） */
+  /* 画布可选底色（5 套深浅成对影棚底板） */
   --canvas-grid-dark: #13161f;
   --canvas-grid-light: #f2f1ec;
-  --canvas-concrete-dark: #1d2027;
-  --canvas-concrete-light: #d6d9df;
+  --canvas-blush-dark: #1e1722;
+  --canvas-blush-light: #f3e7e6;
   --canvas-neon-dark: #141824;
   --canvas-neon-light: #eceae2;
-  --canvas-metal-dark: #1b202a;
-  --canvas-metal-light: #d4d9e2;
+  --canvas-pearl-dark: #191b26;
+  --canvas-pearl-light: #efebf3;
   --canvas-matte-dark: #171920;
   --canvas-matte-light: #f2f4f7;
 
@@ -157,6 +157,7 @@
   --fg-primary: #f6f7f2;
   --fg-secondary: #aeb4c2;
   --fg-tertiary: #8c92a4;
+  --fg-placeholder: #8c92a4;
   --fg-inverse: #0b0c0f;
 
   --line-hairline: #262b38;
@@ -277,6 +278,7 @@
   --fg-primary: #111216;
   --fg-secondary: #4a4e5a;
   --fg-tertiary: #676c7a;
+  --fg-placeholder: #5a5f6c;
   --fg-inverse: #f6f7f2;
 
   --line-hairline: #d4d1c8;
@@ -311,5 +313,5 @@
   --shadow-hard-sm: 2px 2px 0 #111216;
   --shadow-hard-accent: 3px 3px 0 #111216;
   --shadow-hard-violet: 3px 3px 0 #111216;
-  color-scheme: light;
+  color-scheme: only light;
 }

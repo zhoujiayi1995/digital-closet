@@ -49,5 +49,5 @@ try {
     </React.StrictMode>,
   )
 } catch (err) {
-  if (root) root.textContent = `页面加载失败：${err instanceof Error ? err.message : String(err)}`
+  if (root) root.textContent = '页面暂时打不开，请刷新后再试。'
 }

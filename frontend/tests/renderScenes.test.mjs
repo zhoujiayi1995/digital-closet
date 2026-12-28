@@ -17,6 +17,8 @@ const {
   readUsePortraitPref,
   resolveInitialRenderMode,
   resolveInitialUsePortrait,
+  resolveNextPreviewIdAfterDelete,
+  resolvePreviewRender,
   resolveRenderScenePresets,
   writeRenderModePref,
   writeUsePortraitPref,
@@ -86,8 +88,9 @@ test('usePortrait preference persists per user and falls back to latest model re
   assert.equal(resolveInitialUsePortrait(readUsePortraitPref('user-a'), [{ mode: 'model', used_portrait: true }]), false)
 })
 
-test('AI render sheet keeps equal mode switcher, hides scrollbar, and omits manual scene prompt input', () => {
+test('AI render sheet aligns with CityPickerModal BottomSheet, keeps equal mode switcher, and supports cover/delete UI', () => {
   const src = readFileSync(resolve(process.cwd(), 'src/pages/Canvas/CanvasPage.tsx'), 'utf-8')
+  const primitivesSrc = readFileSync(resolve(process.cwd(), 'src/components/ui/primitives.tsx'), 'utf-8')
   const groupIdx = src.indexOf('aria-label="效果图模式"')
   assert.notEqual(groupIdx, -1, 'expected mode switcher group in CanvasPage.tsx')
   const snippet = src.slice(groupIdx, groupIdx + 900)
@@ -95,9 +98,58 @@ test('AI render sheet keeps equal mode switcher, hides scrollbar, and omits manu
   assert.equal(snippet.includes("mode === 'model' ? 'chip-on' : ''"), true)
   assert.equal(snippet.includes('chip-violet-on'), false)
   assert.equal(src.includes('scene_hint'), false)
-  assert.equal(src.includes('flex-1 overflow-y-auto overscroll-contain no-scrollbar'), true)
+  assert.equal(src.includes('<BottomSheet'), true)
+  assert.equal(src.includes('ariaLabelledBy="ai-render-sheet-title"'), true)
+  assert.equal(src.includes('<div className="label">AI LOOKBOOK</div>'), true)
+  assert.equal(src.includes('flex-auto min-h-0 overflow-y-auto overscroll-contain'), true)
+  assert.equal(src.includes('基于画布中的真实单品生成高保真杂志大片'), false)
   assert.equal(src.includes('filterVisibleRenders'), true)
   assert.equal(src.includes("r.status === 'failed'"), false)
+  assert.equal(src.includes('outfitsApi.deleteAiRender'), true)
+  assert.equal(src.includes('当前封面'), true)
+  assert.equal(src.includes('删除后将恢复拼贴封面，确认？'), true)
+  assert.equal(src.includes('btn-ghost flex-1 min-h-[42px]'), true)
+  assert.equal(src.includes('data-tone="lime"'), true)
+  assert.equal(src.includes('使用我的个人肖像'), true)
+  assert.equal(src.includes('去「我的」上传 →'), true)
+  assert.equal(src.includes('AI 上身将参考个人档案'), false)
+  assert.equal(src.includes('已停用肖像'), false)
+  assert.equal(src.includes('含个人肖像'), false)
+  assert.equal(src.includes('取消勾选则使用通用模特'), false)
+  assert.equal(primitivesSrc.includes('relative isolate ${surfaceClass}'), true)
+})
+
+test('resolvePreviewRender prefers featured cover by default and honors explicit selection', () => {
+  const renders = [
+    { id: 'r3', status: 'succeeded', is_featured: false },
+    { id: 'r2', status: 'succeeded', is_featured: true },
+    { id: 'r1', status: 'succeeded', is_featured: false },
+  ]
+  assert.equal(resolvePreviewRender(renders, null, false)?.id, 'r2')
+  assert.equal(resolvePreviewRender(renders, 'r1', false)?.id, 'r1')
+  assert.equal(resolvePreviewRender(renders, null, true), undefined)
+  assert.equal(resolvePreviewRender(renders, 'r3', true)?.id, 'r3')
+
+  const noFeatured = [
+    { id: 'q1', status: 'processing', is_featured: false },
+    { id: 'r3', status: 'succeeded', is_featured: false },
+    { id: 'r2', status: 'succeeded', is_featured: false },
+  ]
+  assert.equal(resolvePreviewRender(noFeatured, null, false)?.id, 'r3')
+  assert.equal(resolvePreviewRender(noFeatured, 'q1', true), undefined)
+})
+
+test('resolveNextPreviewIdAfterDelete picks adjacent remaining render or null when empty', () => {
+  const renders = [
+    { id: 'r3', status: 'succeeded', is_featured: false },
+    { id: 'r2', status: 'succeeded', is_featured: true },
+    { id: 'r1', status: 'succeeded', is_featured: false },
+  ]
+  assert.equal(resolveNextPreviewIdAfterDelete(renders, 'r2'), 'r1')
+  assert.equal(resolveNextPreviewIdAfterDelete(renders, 'r3'), 'r2')
+  assert.equal(resolveNextPreviewIdAfterDelete(renders, 'r1'), 'r2')
+  assert.equal(resolveNextPreviewIdAfterDelete([{ id: 'only', status: 'succeeded', is_featured: true }], 'only'), null)
+  assert.equal(resolveNextPreviewIdAfterDelete(renders, 'unknown'), 'r2')
 })
 
 test('filterVisibleRenders drops failed records while keeping active and succeeded ones', () => {

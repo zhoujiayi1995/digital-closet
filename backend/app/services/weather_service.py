@@ -97,6 +97,8 @@ class WeatherService:
     async def archive(self, lat: float, lon: float, start: date, end: date) -> dict:
         if end < start:
             raise ValidationFailed("结束日期不能早于开始日期")
+        if (end - start).days >= 366:
+            raise ValidationFailed("历史天气单次最多查询 366 天")
         glat, glon = self.grid(lat, lon)
         rows = await self.session.scalars(
             select(WeatherCache).where(

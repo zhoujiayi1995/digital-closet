@@ -1,3 +1,5 @@
+import { pollInterval } from '../../lib/jobPolling'
+import { LoadError } from '../../components/ui/LoadError'
 import { useClosetDay } from '../../hooks/useClosetDay'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
@@ -6,14 +8,17 @@ import { CalendarDays, Check, Plus, Search, Shuffle, X } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { dictApi, outfitsApi, wearApi } from '../../api'
 import { isJobActive, useAiJobStore } from '../../stores/aiJobStore'
+import { useThemeStore } from '../../stores/themeStore'
 import { AiImageScanOverlay, AiSpinner } from '../../components/ui/AiLoading'
 import { EmptyState, ItemThumb, SectionHead, SkeletonGrid, SortSelect } from '../../components/ui/primitives'
 import { SPRING_SNAPPY, STAGGER_CONTAINER, STAGGER_ITEM } from '../../lib/motion'
+import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
 
 interface OutfitCard {
   id: string
   name: string
   cover_url?: string
+  cover_urls?: ThemedCoverUrls | null
   cover_is_ai?: boolean
   cover_ai_mode?: string | null
   cover_status?: string
@@ -39,6 +44,7 @@ export default function OutfitsPage() {
   const [wornBusy, setWornBusy] = useState<string | null>(null)
   const [wornDone, setWornDone] = useState<string | null>(null)
   const today = useClosetDay()
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
 
   const patchParams = useCallback(
     (patch: Record<string, string | null>) => {
@@ -83,10 +89,10 @@ export default function OutfitsPage() {
     getNextPageParam: (last) => (last.has_more ? last.next_cursor : undefined),
     refetchInterval: (query) => {
       const list = query.state.data?.pages.flatMap((p) => p.items || []) || []
-      const pending = list.some(
+      const pending = list.filter(
         (o: OutfitCard) => o.cover_status === 'pending' || o.cover_status === 'processing',
       )
-      return pending ? 2000 : false
+      return pollInterval(query, pending.map((o: OutfitCard) => o.id).join(','), 2000)
     },
   })
 
@@ -277,7 +283,9 @@ export default function OutfitsPage() {
       </div>
 
       {/* 2列 Lookbook 画册 */}
-      {outfitsQuery.isLoading ? (
+      {outfitsQuery.isError && !outfitsQuery.data ? (
+        <LoadError label="搭配" retry={() => void outfitsQuery.refetch()} />
+      ) : outfitsQuery.isLoading ? (
         <SkeletonGrid count={4} className="grid grid-cols-2 gap-3.5" />
       ) : !outfits.length ? (
         occasion || params.get('q') ? (
@@ -309,7 +317,8 @@ export default function OutfitsPage() {
             className="grid grid-cols-2 gap-3.5"
           >
             {outfits.map((o) => {
-              const rendering = !o.cover_url && (o.cover_status === 'pending' || o.cover_status === 'processing')
+              const coverSrc = resolveThemedCoverUrl(o, effectiveTheme)
+              const rendering = !coverSrc && (o.cover_status === 'pending' || o.cover_status === 'processing')
               const aiRendering = renderingOutfitIds.has(o.id)
               const isDone = wornDone === o.id
               return (
@@ -321,7 +330,7 @@ export default function OutfitsPage() {
                 >
                   <div className="relative p-2 pb-0">
                     <div className="relative rounded-sm overflow-hidden">
-                      <ItemThumb src={o.cover_url} alt={o.name} className="aspect-[3/4]" flat fit="cover" />
+                      <ItemThumb src={coverSrc} alt={o.name} className="aspect-[3/4]" flat fit="cover" />
                       {rendering && <AiImageScanOverlay compact label="生成封面中" tone="acid" />}
                     </div>
                     {o.item_count != null && (

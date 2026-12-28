@@ -2,7 +2,7 @@ export const CANVAS_WIDTH = 1080
 export const CANVAS_HEIGHT = 1440
 
 export type BackdropTone = 'dark' | 'light'
-export type BackdropGroup = 'grid' | 'concrete' | 'neon' | 'metal' | 'matte'
+export type BackdropGroup = 'grid' | 'blush' | 'neon' | 'pearl' | 'matte'
 
 export interface BackdropGroupMeta {
   group: BackdropGroup
@@ -29,9 +29,9 @@ export const DEFAULT_LIGHT_BACKDROP = 'grid_light'
 
 export const BACKDROP_GROUPS: BackdropGroupMeta[] = [
   { group: 'grid', label: '切割垫', code: 'GRID', darkKey: 'grid_dark', lightKey: 'grid_light' },
-  { group: 'concrete', label: '水泥棚', code: 'CONCRETE', darkKey: 'concrete_dark', lightKey: 'concrete_light' },
+  { group: 'blush', label: '柔雾霞', code: 'BLUSH', darkKey: 'blush_dark', lightKey: 'blush_light' },
   { group: 'neon', label: '霓虹墙', code: 'NEON', darkKey: 'neon_dark', lightKey: 'neon_light' },
-  { group: 'metal', label: '金属板', code: 'METAL', darkKey: 'metal_dark', lightKey: 'metal_light' },
+  { group: 'pearl', label: '贝母光', code: 'PEARL', darkKey: 'pearl_dark', lightKey: 'pearl_light' },
   { group: 'matte', label: '极简棚', code: 'MATTE', darkKey: 'matte_dark', lightKey: 'matte_light' },
 ]
 
@@ -61,28 +61,26 @@ export const BACKDROPS: BackdropInfo[] = [
     swatchBackgroundSize: '100% 100%, 7px 7px, 7px 7px, 100% 100%',
   },
   {
-    key: 'concrete_dark',
-    group: 'concrete',
+    key: 'blush_dark',
+    group: 'blush',
     tone: 'dark',
-    label: '暗黑水泥',
-    shortLabel: '水泥棚',
-    fallbackHex: '#1D2027',
-    url: '/backdrops/concrete_dark.webp',
+    label: '莓雾微光',
+    shortLabel: '柔雾霞',
+    fallbackHex: '#1E1722',
+    url: '/backdrops/blush_dark.webp',
     swatchBackground:
-      'radial-gradient(circle at 28% 24%, rgba(145,156,178,0.38) 0%, transparent 58%), radial-gradient(circle at 76% 78%, rgba(12,14,19,0.72) 0%, transparent 62%), url(/backdrops/concrete_dark.webp)',
-    swatchBackgroundSize: '100% 100%, 100% 100%, cover',
+      'radial-gradient(circle at 22% 20%, rgba(214,94,148,0.58) 0%, transparent 60%), radial-gradient(circle at 82% 82%, rgba(154,104,228,0.50) 0%, transparent 62%), radial-gradient(circle at 76% 24%, rgba(226,136,168,0.32) 0%, transparent 54%), linear-gradient(155deg, #2b1f33 0%, #17121e 100%)',
   },
   {
-    key: 'concrete_light',
-    group: 'concrete',
+    key: 'blush_light',
+    group: 'blush',
     tone: 'light',
-    label: '潮灰水泥',
-    shortLabel: '水泥棚',
-    fallbackHex: '#D6D9DF',
-    url: '/backdrops/concrete_light.webp',
+    label: '桃雾日光',
+    shortLabel: '柔雾霞',
+    fallbackHex: '#F3E7E6',
+    url: '/backdrops/blush_light.webp',
     swatchBackground:
-      'radial-gradient(circle at 26% 24%, rgba(255,255,255,0.45) 0%, transparent 56%), radial-gradient(circle at 78% 82%, rgba(132,140,156,0.38) 0%, transparent 62%), url(/backdrops/concrete_light.webp)',
-    swatchBackgroundSize: '100% 100%, 100% 100%, cover',
+      'radial-gradient(circle at 20% 18%, rgba(252,188,168,0.78) 0%, transparent 60%), radial-gradient(circle at 84% 38%, rgba(246,178,208,0.72) 0%, transparent 62%), radial-gradient(circle at 24% 86%, rgba(218,192,242,0.68) 0%, transparent 60%), linear-gradient(155deg, #fbf4f2 0%, #f0dfe6 100%)',
   },
   {
     key: 'neon_dark',
@@ -107,26 +105,26 @@ export const BACKDROPS: BackdropInfo[] = [
       'radial-gradient(circle at 14% 16%, rgba(176,242,18,0.92) 0%, transparent 54%), radial-gradient(circle at 86% 18%, rgba(0,198,232,0.74) 0%, transparent 54%), radial-gradient(circle at 16% 86%, rgba(147,51,234,0.58) 0%, transparent 54%), radial-gradient(circle at 86% 86%, rgba(255,42,133,0.62) 0%, transparent 54%)',
   },
   {
-    key: 'metal_dark',
-    group: 'metal',
+    key: 'pearl_dark',
+    group: 'pearl',
     tone: 'dark',
-    label: '枪灰拉丝',
-    shortLabel: '金属板',
-    fallbackHex: '#1B202A',
-    url: '/backdrops/metal_dark.webp',
+    label: '黑蝶贝光',
+    shortLabel: '贝母光',
+    fallbackHex: '#191B26',
+    url: '/backdrops/pearl_dark.webp',
     swatchBackground:
-      'linear-gradient(132deg, #12161e 0%, #242c3b 34%, #58657f 50%, #232a38 66%, #12151d 100%)',
+      'linear-gradient(124deg, #131520 0%, #24223a 28%, #5e4c73 42%, #8e8eb4 50%, #446f85 59%, #1f2436 74%, #12141e 100%)',
   },
   {
-    key: 'metal_light',
-    group: 'metal',
+    key: 'pearl_light',
+    group: 'pearl',
     tone: 'light',
-    label: '哑光银箔',
-    shortLabel: '金属板',
-    fallbackHex: '#D4D9E2',
-    url: '/backdrops/metal_light.webp',
+    label: '贝母柔光',
+    shortLabel: '贝母光',
+    fallbackHex: '#EFEBF3',
+    url: '/backdrops/pearl_light.webp',
     swatchBackground:
-      'linear-gradient(132deg, #b8c0ce 0%, #dce1ea 34%, #ffffff 50%, #d3d9e3 68%, #b3bccb 100%)',
+      'linear-gradient(124deg, #e0d8eb 0%, #f5dce8 29%, #ffffff 48%, #d6eff4 66%, #e1d7ec 100%)',
   },
   {
     key: 'matte_dark',
@@ -156,11 +154,112 @@ export const BACKDROP_BY_KEY: Record<string, BackdropInfo> = Object.fromEntries(
 
 export const LEGACY_BACKDROP_MAP: Record<string, string> = {
   kinari: 'grid_light',
-  ash: 'concrete_light',
-  sand: 'metal_light',
+  ash: 'blush_light',
+  sand: 'pearl_light',
   linen: 'neon_light',
-  mist: 'metal_light',
+  mist: 'pearl_light',
   white: 'matte_light',
+  concrete_dark: 'blush_dark',
+  concrete_light: 'blush_light',
+  metal_dark: 'pearl_dark',
+  metal_light: 'pearl_light',
+}
+
+const CANVAS_BACKDROP_STORAGE_PREFIX = 'canvas-backdrop-pref:'
+
+export function readSessionUserId(): string | null {
+  if (typeof sessionStorage === 'undefined') return null
+  try {
+    return sessionStorage.getItem('session_user_id')
+  } catch {
+    return null
+  }
+}
+
+export function readCanvasBackdropPref(userId?: string | null): string | null {
+  if (!userId || typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(`${CANVAS_BACKDROP_STORAGE_PREFIX}${userId}`)
+    if (!raw) return null
+    return BACKDROP_BY_KEY[raw] || LEGACY_BACKDROP_MAP[raw] ? resolveBackdropKey(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export function writeCanvasBackdropPref(userId: string | null | undefined, key: string): void {
+  if (!userId || typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(`${CANVAS_BACKDROP_STORAGE_PREFIX}${userId}`, resolveBackdropKey(key))
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+export function resolveInitialCanvasBackdrop(
+  localPref?: string | null,
+  serverPref?: string | null,
+  tone?: BackdropTone,
+): string {
+  const targetTone = tone ?? getActiveThemeTone()
+  const raw = localPref || serverPref
+  if (raw) return syncBackdropToTheme(raw, targetTone)
+  return getDefaultBackdropForTheme(targetTone)
+}
+
+export interface BackdropSyncQueue {
+  enqueue: (key: string, isValid?: () => boolean) => Promise<void>
+  isBusy: () => boolean
+  reset: () => void
+}
+
+export function createBackdropSyncQueue(
+  persist: (key: string) => Promise<unknown>,
+): BackdropSyncQueue {
+  let pending: { key: string; isValid?: () => boolean } | null = null
+  let inFlight = false
+  let generation = 0
+  let activePromise: Promise<void> | null = null
+
+  async function drain(gen: number) {
+    try {
+      while (pending !== null && gen === generation) {
+        const current = pending
+        pending = null
+        if (current.isValid && !current.isValid()) return
+        try {
+          await persist(current.key)
+        } catch {
+          /* local cache already saved; ignore transient network errors */
+        }
+      }
+    } finally {
+      if (gen === generation) {
+        inFlight = false
+        activePromise = null
+      }
+    }
+  }
+
+  return {
+    enqueue(key, isValid) {
+      pending = { key, isValid }
+      if (inFlight && activePromise) return activePromise
+      inFlight = true
+      const gen = generation
+      activePromise = drain(gen)
+      return activePromise
+    },
+    isBusy() {
+      return inFlight || pending !== null
+    },
+    reset() {
+      generation++
+      pending = null
+      inFlight = false
+      activePromise = null
+    },
+  }
 }
 
 export function getActiveThemeTone(): BackdropTone {
@@ -249,10 +348,32 @@ const DEFAULT_ASPECT_BY_SLOT: Record<string, number> = {
   intimate: 0.85,
 }
 
-const LIGHT_COLOR_KEYS = new Set(['white', 'off_white', 'cream', 'ivory', 'beige', 'light_gray'])
-const DARK_COLOR_KEYS = new Set(['black', 'charcoal', 'navy', 'dark_gray', 'dark_brown', 'burgundy'])
-const EARTH_COLOR_KEYS = new Set(['khaki', 'camel', 'brown', 'tan', 'olive', 'army_green', 'dark_green', 'coffee', 'rust', 'burgundy'])
-const COOL_FRESH_KEYS = new Set(['blue', 'light_blue', 'sky_blue', 'mint', 'cyan', 'lavender', 'silver', 'white'])
+const SOFT_WARM_KEYS = new Set([
+  'pink',
+  'light_pink',
+  'rose',
+  'coral',
+  'wine',
+  'burgundy',
+  'beige',
+  'camel',
+  'cream',
+  'ivory',
+  'off_white',
+  'khaki',
+])
+const COOL_PEARL_KEYS = new Set([
+  'blue',
+  'light_blue',
+  'sky_blue',
+  'mint',
+  'cyan',
+  'lavender',
+  'light_purple',
+  'purple',
+  'silver',
+  'white',
+])
 const PATTERN_KEYS = new Set(['multicolor', 'stripe', 'plaid', 'floral', 'print'])
 const NEUTRAL_KEYS = new Set(['black', 'white', 'off_white', 'gray', 'light_gray', 'dark_gray', 'charcoal', 'beige', 'khaki', 'navy'])
 
@@ -285,9 +406,9 @@ export function selectBackdropForOutfit(
 ): string {
   const groupScores: Record<BackdropGroup, number> = {
     grid: 1.1,
-    concrete: 0.9,
+    blush: 0.9,
     neon: 0.7,
-    metal: 0.6,
+    pearl: 0.7,
     matte: 0.5,
   }
 
@@ -295,11 +416,9 @@ export function selectBackdropForOutfit(
   const seasonSet = new Set((seasons || []).map((s) => s.toLowerCase()))
   const matCounts: Record<string, number> = {}
   const tags = new Set<string>()
-  const mainColors: string[] = []
   const allColors: string[] = []
 
   for (const it of items) {
-    const slot = it.slot || 'top'
     for (const o of it.occasions || []) occSet.add(o.toLowerCase())
     for (const s of it.seasons || []) seasonSet.add(s.toLowerCase())
     if (it.material) {
@@ -312,79 +431,98 @@ export function selectBackdropForOutfit(
     }
     const rawColor = typeof it.primary_color === 'string' ? it.primary_color : it.primary_color?.key
     if (rawColor) {
-      const c = rawColor.toLowerCase()
-      allColors.push(c)
-      if (slot === 'top' || slot === 'outer' || slot === 'onepiece' || slot === 'bottom') {
-        mainColors.push(c)
-      }
+      allColors.push(rawColor.toLowerCase())
     }
   }
 
   // 1. Style family affinity
-  if (occSet.has('commute') || occSet.has('formal')) {
-    groupScores.concrete += 1.5
+  if (occSet.has('date')) {
+    groupScores.blush += 2.0
+    groupScores.matte += 0.4
+  }
+  if (occSet.has('vacation')) {
+    groupScores.blush += 1.2
+    groupScores.grid += 0.6
+    groupScores.neon += 0.5
+  }
+  if (occSet.has('home')) {
+    groupScores.blush += 0.8
     groupScores.matte += 0.9
+  }
+  if (occSet.has('formal')) {
+    groupScores.pearl += 1.8
+    groupScores.matte += 0.7
+  }
+  if (occSet.has('commute')) {
+    groupScores.pearl += 1.4
+    groupScores.matte += 0.8
   }
   if (occSet.has('party')) {
     groupScores.neon += 2.0
+    groupScores.pearl += 0.8
   }
   if (occSet.has('sport')) {
-    groupScores.metal += 2.1
-    groupScores.grid += 0.6
-  }
-  if (occSet.has('home') || occSet.has('date')) {
-    groupScores.matte += 1.1
-    groupScores.grid += 0.8
-  }
-  if (occSet.has('vacation')) {
-    groupScores.grid += 1.0
-    groupScores.neon += 0.7
+    groupScores.grid += 1.8
   }
 
   if (tags.has('街头') || tags.has('潮酷') || tags.has('嘻哈')) {
     groupScores.neon += 2.2
     groupScores.grid += 0.6
   }
-  if (tags.has('复古') || tags.has('工装') || tags.has('通勤') || tags.has('中性')) {
-    groupScores.concrete += 1.8
+  if (tags.has('甜美') || tags.has('温柔') || tags.has('法式') || tags.has('少女') || tags.has('复古') || tags.has('学院')) {
+    groupScores.blush += 2.0
   }
-  if (tags.has('运动') || tags.has('户外') || tags.has('机能')) {
-    groupScores.metal += 1.9
+  if (
+    tags.has('优雅') ||
+    tags.has('轻奢') ||
+    tags.has('气质') ||
+    tags.has('清冷') ||
+    tags.has('通勤') ||
+    tags.has('甜酷') ||
+    tags.has('千禧') ||
+    tags.has('Y2K')
+  ) {
+    groupScores.pearl += 1.9
   }
-  if (tags.has('简约') || tags.has('优雅')) {
-    groupScores.matte += 1.5
-    groupScores.grid += 0.6
+  if (tags.has('运动') || tags.has('户外') || tags.has('机能') || tags.has('工装') || tags.has('中性')) {
+    groupScores.grid += 1.6
+  }
+  if (tags.has('简约')) {
+    groupScores.matte += 1.6
+    groupScores.grid += 0.5
   }
 
-  if (matCounts.leather || matCounts.suede || matCounts.denim) {
-    groupScores.concrete += 1.5
+  if (matCounts.knit || matCounts.cashmere || matCounts.linen || matCounts.suede || matCounts.wool) {
+    groupScores.blush += 1.2
+    groupScores.matte += 0.4
   }
-  if (matCounts.nylon || matCounts.polyester) {
-    groupScores.metal += 1.3
+  if (matCounts.silk || matCounts.viscose || matCounts.leather) {
+    groupScores.pearl += 1.3
   }
-  if (matCounts.wool || matCounts.cashmere || matCounts.knit || matCounts.silk) {
-    groupScores.matte += 1.1
-    groupScores.concrete += 0.5
+  if (matCounts.denim || matCounts.nylon || matCounts.polyester) {
+    groupScores.grid += 1.1
   }
 
   if (seasonSet.has('summer') && !seasonSet.has('winter')) {
-    groupScores.metal += 1.1
-    groupScores.grid += 0.5
+    groupScores.pearl += 1.0
+    groupScores.grid += 0.4
   }
-  if (seasonSet.has('winter') || seasonSet.has('autumn')) {
-    groupScores.concrete += 0.6
+  if (seasonSet.has('spring') || seasonSet.has('autumn')) {
+    groupScores.blush += 0.6
   }
 
-  const earthHits = allColors.filter((c) => EARTH_COLOR_KEYS.has(c)).length
-  if (earthHits >= 1) groupScores.concrete += 0.7 * Math.min(earthHits, 2)
-  const coolHits = allColors.filter((c) => COOL_FRESH_KEYS.has(c)).length
-  if (coolHits >= 2 && earthHits === 0) groupScores.metal += 0.9
+  const softWarmHits = allColors.filter((c) => SOFT_WARM_KEYS.has(c)).length
+  if (softWarmHits >= 1) groupScores.blush += 0.7 * Math.min(softWarmHits, 2)
+  const coolPearlHits = allColors.filter((c) => COOL_PEARL_KEYS.has(c)).length
+  if (coolPearlHits >= 2 && softWarmHits === 0) groupScores.pearl += 0.9
 
   const patternHits = allColors.filter((c) => PATTERN_KEYS.has(c)).length
   const distinctChromatic = new Set(allColors.filter((c) => !NEUTRAL_KEYS.has(c))).size
   if (patternHits >= 1 || distinctChromatic >= 3) {
-    groupScores.matte += 2.6
+    groupScores.matte += 2.8
     groupScores.neon -= 1.0
+    groupScores.blush -= 0.4
+    groupScores.pearl -= 0.4
   }
 
   let bestGroup: BackdropGroup = 'grid'
@@ -579,4 +717,18 @@ function normalizeLayoutBounds(layers: PlacedLayoutLayer[]): PlacedLayoutLayer[]
     width: Math.round(Math.max(60, l.width * scale) * 10) / 10,
     height: Math.round(Math.max(60, l.height * scale) * 10) / 10,
   }))
+}
+
+export interface ThemedCoverUrls {
+  dark?: string | null
+  light?: string | null
+}
+
+export function resolveThemedCoverUrl(
+  cover: { cover_url?: string | null; cover_urls?: ThemedCoverUrls | null } | null | undefined,
+  theme: BackdropTone,
+): string | undefined {
+  if (!cover) return undefined
+  const themed = cover.cover_urls?.[theme]
+  return themed || cover.cover_url || undefined
 }

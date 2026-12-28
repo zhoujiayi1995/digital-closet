@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ChevronUp,
   Info,
+  KeyRound,
   Lock,
   LogOut,
   MapPin,
@@ -26,16 +27,33 @@ import {
 import { assistantApi, authApi, dictApi, meApi, notesApi, type AiQuotaItem } from '../../api'
 import { extractApiError } from '../../lib/apiError'
 import { WardrobeNotesDrawer } from '../../components/assistant/WardrobeNotesDrawer'
+import { ChangePasswordSheet } from '../../components/settings/ChangePasswordSheet'
 import { CityPickerModal } from '../../components/settings/CityPickerModal'
+import { PortraitCropSheet } from '../../components/settings/PortraitCropSheet'
 import { AiSpinner } from '../../components/ui/AiLoading'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { Panel, SectionHead } from '../../components/ui/primitives'
 import { useAdvisorSheet } from '../../hooks/useAdvisorSheet'
 import { DAILY_SUGGESTIONS_QUERY_KEY } from '../../hooks/useDailySuggestions'
 import { useMe } from '../../hooks/useMe'
-import { currentSession } from '../../api/client'
-import { compressImage } from '../../lib/image'
-import { useThemeStore } from '../../stores/themeStore'
+import { clearUserDataState, currentSession, queryClient as appQueryClient } from '../../api/client'
+import { createThemeSyncQueue, type ThemeMode, useThemeStore } from '../../stores/themeStore'
 import { useUploadStore } from '../../stores/uploadStore'
+
+const themeSyncQueue = createThemeSyncQueue(
+  (mode: ThemeMode) => meApi.patchSettings({ theme_mode: mode }),
+  {
+    onSynced: async () => {
+      useThemeStore.getState().setSyncError('')
+      await appQueryClient.invalidateQueries({ queryKey: ['me'] })
+    },
+    onError: (err) => {
+      useThemeStore
+        .getState()
+        .setSyncError(extractApiError(err, '主题仅在本地生效，同步到账户失败，请稍后重试'))
+    },
+  },
+)
 
 const GENDER_OPTIONS = [
   { key: 'female', label: '女性' },
@@ -179,6 +197,18 @@ export default function MePage() {
   const [portraitBusy, setPortraitBusy] = useState<'upload' | 'delete' | null>(null)
   const [portraitError, setPortraitError] = useState('')
   const [portraitNotice, setPortraitNotice] = useState('')
+  const [pendingPortraitFile, setPendingPortraitFile] = useState<File | null>(null)
+  const [portraitCropKey, setPortraitCropKey] = useState(0)
+  const [portraitValidationRequired, setPortraitValidationRequired] = useState(false)
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false)
+  const [passwordNotice, setPasswordNotice] = useState('')
+  const uploading = useUploadStore((s) => s.active)
+  const [clearDataConfirmOpen, setClearDataConfirmOpen] = useState(false)
+  const [clearDataBusy, setClearDataBusy] = useState(false)
+  const [clearDataError, setClearDataError] = useState('')
+  const [dataNotice, setDataNotice] = useState('')
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+  const [logoutBusy, setLogoutBusy] = useState(false)
 
   const profile = me?.profile
   const savedNickname = profile?.nickname ?? ''
@@ -211,6 +241,18 @@ export default function MePage() {
   }, [portraitNotice])
 
   useEffect(() => {
+    if (!passwordNotice) return
+    const t = window.setTimeout(() => setPasswordNotice(''), 4000)
+    return () => window.clearTimeout(t)
+  }, [passwordNotice])
+
+  useEffect(() => {
+    if (!dataNotice) return
+    const t = window.setTimeout(() => setDataNotice(''), 4000)
+    return () => window.clearTimeout(t)
+  }, [dataNotice])
+
+  useEffect(() => {
     if (!portraitPreviewOpen) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPortraitPreviewOpen(false)
@@ -225,13 +267,6 @@ export default function MePage() {
     | null
     | undefined
   const hasPortrait = Boolean(profile?.portrait_image_id && (portraitUrls?.medium || portraitUrls?.thumb))
-
-  const metricLine = [
-    profile?.height_cm ? `${profile.height_cm} CM` : null,
-    profile?.weight_kg ? `${profile.weight_kg} KG` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ')
 
   // 自动保存：输入框失焦 / 切换身形倾向 / 回车时触发，仅在有改动时请求
   async function saveProfile(overrideGender?: GenderPref) {
@@ -344,29 +379,40 @@ export default function MePage() {
     setPortraitError('')
     setPortraitNotice('')
     const stillCurrent = currentSession()
+    let validationEnabled = Boolean(capsQ.data?.portrait_validation_enabled)
+    try {
+      const caps = await queryClient.fetchQuery({
+        queryKey: ['ai-capabilities'],
+        queryFn: dictApi.aiCapabilities,
+      })
+      if (!stillCurrent()) return
+      validationEnabled = Boolean(caps.portrait_validation_enabled)
+    } catch {
+      // Keep cached capability state if refresh fails.
+    }
+    if (validationEnabled && !me?.settings?.ai_enabled) {
+      setPortraitError('肖像校验需要云端 AI，请先在下方开启。')
+      return
+    }
+    setPortraitValidationRequired(validationEnabled)
+    setPendingPortraitFile(file)
+    setPortraitCropKey((k) => k + 1)
+  }
+
+  async function handleConfirmPortraitUpload(uploadFile: File) {
+    if (portraitBusy) return
+    setPortraitError('')
+    setPortraitNotice('')
+    const stillCurrent = currentSession()
     setPortraitBusy('upload')
     try {
-      const caps = await queryClient.fetchQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
-      if (caps.portrait_validation_enabled) {
-        if (!me?.settings?.ai_enabled) {
-          setPortraitError('肖像校验需要云端 AI，请先在下方开启。')
-          return
-        }
-        if (!window.confirm('上传前会将这张照片发送给第三方视觉服务，校验是否为清晰的单人肖像。继续上传？')) return
-      }
-      let uploadFile = file
-      try {
-        uploadFile = await compressImage(file, 1600, 0.88)
-      } catch {
-        uploadFile = file
-      }
-      if (!stillCurrent()) return
       await meApi.uploadPortrait(uploadFile)
+      if (!stillCurrent()) return
       await queryClient.invalidateQueries({ queryKey: ['me'] })
       await refetch()
+      if (!stillCurrent()) return
+      setPendingPortraitFile(null)
       setPortraitNotice('肖像已保存')
-    } catch (err) {
-      setPortraitError(extractApiError(err, '图片无效或上传失败，请上传清晰的单人正面肖像照'))
     } finally {
       setPortraitBusy(null)
     }
@@ -386,6 +432,42 @@ export default function MePage() {
       setPortraitError(extractApiError(err, '移除肖像失败，请稍后重试'))
     } finally {
       setPortraitBusy(null)
+    }
+  }
+
+  async function handleConfirmClearData() {
+    if (clearDataBusy || uploading) return
+    const stillCurrent = currentSession()
+    setClearDataBusy(true)
+    setClearDataError('')
+    try {
+      await meApi.clearData()
+      if (!stillCurrent()) return
+      clearUserDataState()
+      await refetch()
+      if (!stillCurrent()) return
+      setClearDataConfirmOpen(false)
+      setDataNotice('已清空全部衣橱与使用数据')
+    } catch (err) {
+      if (stillCurrent()) {
+        setClearDataError(extractApiError(err, '清空数据失败，请稍后重试'))
+      }
+    } finally {
+      if (stillCurrent()) setClearDataBusy(false)
+    }
+  }
+
+  async function handleConfirmLogout() {
+    if (logoutBusy) return
+    setLogoutBusy(true)
+    try {
+      await authApi.logout()
+    } catch {
+      // authApi.logout() always clears the local session in finally()
+    } finally {
+      setLogoutBusy(false)
+      setLogoutConfirmOpen(false)
+      navigate('/login', { replace: true })
     }
   }
 
@@ -467,17 +549,12 @@ export default function MePage() {
               </button>
             </div>
 
-            <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
-              {summary && (
-                <>
-                  <span className="sticker-badge sticker-badge-acid tabular">{summary.total_outfits || 0} 套</span>
-                  <span className="sticker-badge sticker-badge-dark tabular">{summary.active_items || 0} 件</span>
-                </>
-              )}
-              {metricLine && (
-                <span className="text-[11px] font-mono font-bold text-fg-secondary tabular pl-0.5">{metricLine}</span>
-              )}
-            </div>
+            {summary && (
+              <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+                <span className="sticker-badge sticker-badge-acid tabular">{summary.total_outfits || 0} 套</span>
+                <span className="sticker-badge sticker-badge-dark tabular">{summary.active_items || 0} 件</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -680,7 +757,7 @@ export default function MePage() {
                 </div>
               </div>
 
-              <div className={hasPortrait ? 'opacity-55' : ''}>
+              <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="label">模特形象</span>
                 </div>
@@ -992,10 +1069,7 @@ export default function MePage() {
                 className={`chip flex-col py-2.5 min-h-[58px] gap-1 text-caption ${theme.mode === m.key ? 'chip-on' : ''}`}
                 onClick={() => {
                   theme.setMode(m.key)
-                  meApi
-                    .patchSettings({ theme_mode: m.key })
-                    .then(() => queryClient.invalidateQueries({ queryKey: ['me'] }))
-                    .catch(() => {})
+                  void themeSyncQueue.enqueue(m.key, currentSession())
                 }}
               >
                 <Icon size={16} strokeWidth={2} />
@@ -1004,6 +1078,21 @@ export default function MePage() {
             )
           })}
         </div>
+        {theme.syncError && (
+          <div role="alert" className="mt-3 flex items-center justify-between gap-2 text-caption text-danger">
+            <span>{theme.syncError}</span>
+            <button
+              type="button"
+              className="btn-text text-caption shrink-0"
+              onClick={() => {
+                theme.setSyncError('')
+                void themeSyncQueue.enqueue(theme.mode, currentSession())
+              }}
+            >
+              重试同步
+            </button>
+          </div>
+        )}
       </Panel>
 
       {/* 常驻城市 */}
@@ -1035,6 +1124,18 @@ export default function MePage() {
           void queryClient.invalidateQueries({ queryKey: ['suitable'] })
           void queryClient.invalidateQueries({ queryKey: ['items', 'today-pick'] })
         }}
+      />
+
+      <PortraitCropSheet
+        file={pendingPortraitFile}
+        cropKey={portraitCropKey}
+        portraitValidationEnabled={portraitValidationRequired}
+        onClose={() => setPendingPortraitFile(null)}
+        onSelectFile={(nextFile) => {
+          setPendingPortraitFile(nextFile)
+          setPortraitCropKey((k) => k + 1)
+        }}
+        onConfirmUpload={handleConfirmPortraitUpload}
       />
 
       {/* 肖像大图预览弹窗 */}
@@ -1114,23 +1215,118 @@ export default function MePage() {
         <ChevronRight size={18} strokeWidth={2} className="text-fg-tertiary shrink-0" />
       </button>
 
-      {/* 登出 */}
-      <div className="pt-2">
+      {/* 修改密码 */}
+      <button
+        type="button"
+        onClick={() => setChangePasswordOpen(true)}
+        className="w-full sticker-card card-flat p-4 flex items-center justify-between gap-3 text-left pressable"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
+            <KeyRound size={18} strokeWidth={2.2} />
+          </span>
+          <div className="min-w-0">
+            <div className="text-body font-bold">修改密码</div>
+            <div className="text-caption text-fg-tertiary">更新登录密码并下线其他设备</div>
+          </div>
+        </div>
+        <ChevronRight size={18} strokeWidth={2} className="text-fg-tertiary shrink-0" />
+      </button>
+
+      {passwordNotice && (
+        <div
+          role="status"
+          className="bg-[color-mix(in_srgb,var(--semantic-success)_12%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--semantic-success)_45%,transparent)] rounded-md px-3.5 py-2.5 text-caption font-bold text-fg flex items-center gap-2"
+        >
+          <Check size={15} strokeWidth={2.5} className="text-success shrink-0" aria-hidden="true" />
+          <span>{passwordNotice}</span>
+        </div>
+      )}
+
+      <ChangePasswordSheet
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        onSuccess={() => setPasswordNotice('密码已更新，其他设备需重新登录')}
+      />
+
+      {dataNotice && (
+        <div
+          role="status"
+          className="bg-[color-mix(in_srgb,var(--semantic-success)_12%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--semantic-success)_45%,transparent)] rounded-md px-3.5 py-2.5 text-caption font-bold text-fg flex items-center gap-2"
+        >
+          <Check size={15} strokeWidth={2.5} className="text-success shrink-0" aria-hidden="true" />
+          <span>{dataNotice}</span>
+        </div>
+      )}
+
+      {/* 清空数据与登出 */}
+      <div className="pt-2 space-y-2.5">
         <button
           type="button"
           className="btn-danger w-full min-h-[44px]"
-          onClick={async () => {
-            try {
-              await authApi.logout()
-            } finally {
-              navigate('/login', { replace: true })
-            }
+          disabled={clearDataBusy || logoutBusy}
+          onClick={() => {
+            setClearDataError('')
+            setClearDataConfirmOpen(true)
           }}
+        >
+          <Trash2 size={16} strokeWidth={2} />
+          清空数据
+        </button>
+        <button
+          type="button"
+          className="btn-danger w-full min-h-[44px]"
+          disabled={clearDataBusy || logoutBusy}
+          onClick={() => setLogoutConfirmOpen(true)}
         >
           <LogOut size={16} strokeWidth={2} />
           退出登录
         </button>
       </div>
+
+      <ConfirmDialog
+        open={clearDataConfirmOpen}
+        onOpenChange={(next) => {
+          if (!next) setClearDataError('')
+          setClearDataConfirmOpen(next)
+        }}
+        eyebrow="CLEAR DATA"
+        title="确认清空所有衣橱数据？"
+        description="将永久删除你的全部单品、搭配与 AI 效果图、穿着记录、标签、穿搭笔记及衣橱顾问对话记录，且无法恢复。"
+        error={clearDataError}
+        confirmLabel="确认清空"
+        busyLabel="正在清空..."
+        busy={clearDataBusy}
+        confirmDisabled={uploading}
+        tone="danger"
+        onConfirm={handleConfirmClearData}
+      >
+        <div className="rounded-xl bg-sunken border border-line px-3 py-2.5 text-caption text-fg-secondary leading-relaxed">
+          账号登录状态、个人资料（昵称、肖像、身形、城市）与偏好设置将被保留。
+        </div>
+        {uploading && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[color-mix(in_srgb,var(--semantic-danger)_45%,transparent)] bg-[color-mix(in_srgb,var(--semantic-danger)_10%,transparent)] px-3 py-2 text-caption font-bold text-danger flex items-start gap-2"
+          >
+            <AlertCircle size={15} strokeWidth={2.2} className="shrink-0 mt-0.5" aria-hidden="true" />
+            <span>当前有单品正在上传，请等待上传完成后再清空数据。</span>
+          </div>
+        )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        onOpenChange={setLogoutConfirmOpen}
+        eyebrow="SIGN OUT"
+        title="确认退出登录？"
+        description="退出后当前设备将清除本地会话，再次使用需要重新登录。"
+        confirmLabel="确认退出"
+        busyLabel="正在退出..."
+        busy={logoutBusy}
+        tone="danger"
+        onConfirm={handleConfirmLogout}
+      />
     </div>
   )
 }

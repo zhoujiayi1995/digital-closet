@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import { getDefaultBackdropForTheme } from '../lib/outfitLayout'
+import {
+  readCanvasBackdropPref,
+  readSessionUserId,
+  resolveInitialCanvasBackdrop,
+  syncBackdropToTheme,
+  type BackdropTone,
+} from '../lib/outfitLayout'
 
 export interface CanvasLayer {
   clientId: string
@@ -25,6 +31,8 @@ interface CanvasState {
   outfitId?: string
   name: string
   background: string
+  preferredBackground: string | null
+  backgroundCustomized: boolean
   occasions: string[]
   seasons: string[]
   layers: CanvasLayer[]
@@ -33,6 +41,9 @@ interface CanvasState {
   history: CanvasLayer[][]
   future: CanvasLayer[][]
   setMeta: (p: MetaPatch, markDirty?: boolean) => void
+  rememberPreferredBackground: (background: string) => void
+  applyPreferredBackground: (background: string, tone?: BackdropTone) => void
+  syncBackgroundTone: (tone: BackdropTone) => void
   setLayers: (layers: CanvasLayer[], pushHistory?: boolean) => void
   updateLayer: (clientId: string, patch: Partial<CanvasLayer>) => void
   moveLayer: (clientId: string, dir: 'up' | 'down' | 'top' | 'bottom') => void
@@ -41,21 +52,37 @@ interface CanvasState {
   select: (id: string | null) => void
   undo: () => void
   redo: () => void
-  reset: () => void
+  reset: (preferredBackground?: string | null) => void
+  resetForSession: () => void
 }
 
 export function canRenderOutfit(state: Pick<CanvasState, 'dirty' | 'outfitId'>, outfitId: string) {
   return state.outfitId === outfitId && !state.dirty
 }
 
-function createEmptyState(): Pick<
+function createEmptyState(preferredBackground?: string | null): Pick<
   CanvasState,
-  'outfitId' | 'name' | 'background' | 'occasions' | 'seasons' | 'layers' | 'selectedId' | 'dirty' | 'history' | 'future'
+  | 'outfitId'
+  | 'name'
+  | 'background'
+  | 'preferredBackground'
+  | 'backgroundCustomized'
+  | 'occasions'
+  | 'seasons'
+  | 'layers'
+  | 'selectedId'
+  | 'dirty'
+  | 'history'
+  | 'future'
 > {
+  const localPref = readCanvasBackdropPref(readSessionUserId())
+  const effectivePref = preferredBackground ?? localPref ?? null
   return {
     outfitId: undefined,
     name: '',
-    background: getDefaultBackdropForTheme(),
+    background: resolveInitialCanvasBackdrop(effectivePref),
+    preferredBackground: effectivePref,
+    backgroundCustomized: false,
     occasions: [],
     seasons: [],
     layers: [],
@@ -72,7 +99,29 @@ function reindex(layers: CanvasLayer[]): CanvasLayer[] {
 
 export const useCanvasStore = create<CanvasState>((set, get) => ({
   ...createEmptyState(),
-  setMeta: (p, markDirty = true) => set((state) => ({ ...p, dirty: markDirty ? true : state.dirty })),
+  setMeta: (p, markDirty = true) =>
+    set((state) => ({
+      ...p,
+      backgroundCustomized: p.background !== undefined ? true : state.backgroundCustomized,
+      dirty: markDirty ? true : state.dirty,
+    })),
+  rememberPreferredBackground: (background) => set({ preferredBackground: background }),
+  applyPreferredBackground: (background, tone) =>
+    set((state) => {
+      if (state.outfitId || state.backgroundCustomized) return state
+      const nextPref = syncBackdropToTheme(background, tone)
+      return state.background === nextPref && state.preferredBackground === nextPref
+        ? state
+        : { background: nextPref, preferredBackground: nextPref }
+    }),
+  syncBackgroundTone: (tone) =>
+    set((state) => {
+      const synced = syncBackdropToTheme(state.background, tone)
+      const syncedPref = state.preferredBackground ? syncBackdropToTheme(state.preferredBackground, tone) : null
+      return state.background === synced && state.preferredBackground === syncedPref
+        ? state
+        : { background: synced, preferredBackground: syncedPref }
+    }),
   setLayers: (layers, push = true) => {
     const prev = get().layers
     const normalized = reindex(layers)
@@ -146,5 +195,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const next = future[0]
     set({ layers: next, future: future.slice(1), history: [...history, layers], dirty: true })
   },
-  reset: () => set(createEmptyState()),
+  reset: (preferredBackground) => {
+    const nextPref = preferredBackground ?? get().preferredBackground ?? readCanvasBackdropPref(readSessionUserId())
+    set(createEmptyState(nextPref))
+  },
+  resetForSession: () => set(createEmptyState(null)),
 }))

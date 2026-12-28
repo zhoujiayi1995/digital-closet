@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -220,6 +221,8 @@ async def test_attribute_job_failure_does_not_corrupt_active_item(monkeypatch):
         target_id=item_id,
         payload={},
         attempt=0,
+        max_attempts=3,
+        created_at=datetime.now(UTC),
         progress=0,
         started_at=None,
         finished_at=None,
@@ -234,7 +237,7 @@ async def test_attribute_job_failure_does_not_corrupt_active_item(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, model, pk):
+        async def get(self, model, pk, **kwargs):
             if model.__name__ == "UserSettings":
                 return SimpleNamespace(ai_enabled=True)
             if model.__name__ == "Job":

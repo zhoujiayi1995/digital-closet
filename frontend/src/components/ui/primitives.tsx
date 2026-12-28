@@ -145,7 +145,7 @@ export function ItemThumb({
   const imgClass = isCover ? 'object-cover object-top' : 'object-contain garment-cutout-img'
   return (
     <div
-      className={`${surfaceClass} overflow-hidden ${frameClass} ${className}`}
+      className={`relative isolate ${surfaceClass} overflow-hidden ${frameClass} ${className}`}
       data-graffiti-variant={graffitiVariant ?? undefined}
       data-graffiti-density={graffitiVariant !== null ? graffitiDensity : undefined}
     >
@@ -274,11 +274,14 @@ export function SegmentedTabs<T extends string>({
   )
 }
 
-export function MarqueeTicker({ items }: { items: string[] }) {
+export function MarqueeTicker({ items, decorative = false }: { items: string[]; decorative?: boolean }) {
   const joined = items.filter(Boolean)
   if (!joined.length) return null
   return (
-    <div className="marquee-wrap bg-accent text-[#0b0c0f] border-y-2 border-[#0b0c0f] py-1.5 font-mono text-[11px] font-bold tracking-wider uppercase">
+    <div
+      className="marquee-wrap bg-accent text-[#0b0c0f] border-y-2 border-[#0b0c0f] py-1.5 font-mono text-[11px] font-bold tracking-wider uppercase"
+      aria-hidden={decorative || undefined}
+    >
       {[0, 1].map((dup) => (
         <div key={dup} className="marquee-track" aria-hidden={dup === 1}>
           {joined.map((text, idx) => (

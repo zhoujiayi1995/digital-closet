@@ -114,6 +114,7 @@ interface AiJobState {
   toasts: AiJobToast[]
   lastSuggestionId: string | null
   activeRenderSheetOutfitId: string | null
+  resetEpoch: number
   trackJob: (jobId: string, optimistic?: Partial<JobRecord>) => void
   trackJobs: (entries: { id: string; optimistic?: Partial<JobRecord> }[]) => void
   ingestJobs: (jobs: JobRecord[], queriedIds: string[]) => { newlyFinished: JobRecord[]; chainedIds: string[] }
@@ -129,6 +130,7 @@ export const useAiJobStore = create<AiJobState>((set, get) => ({
   toasts: [],
   lastSuggestionId: readSessionString(LAST_SUGGESTION_KEY),
   activeRenderSheetOutfitId: null,
+  resetEpoch: 0,
 
   trackJob: (jobId, optimistic) => {
     if (!jobId) return
@@ -261,6 +263,13 @@ export const useAiJobStore = create<AiJobState>((set, get) => ({
   clearAll: () => {
     writeSessionList(TRACKED_KEY, [])
     writeSessionString(LAST_SUGGESTION_KEY, null)
-    set({ trackedIds: [], jobsById: {}, toasts: [], lastSuggestionId: null, activeRenderSheetOutfitId: null })
+    set((state) => ({
+      trackedIds: [],
+      jobsById: {},
+      toasts: [],
+      lastSuggestionId: null,
+      activeRenderSheetOutfitId: null,
+      resetEpoch: state.resetEpoch + 1,
+    }))
   },
 }))

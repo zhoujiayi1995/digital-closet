@@ -128,6 +128,7 @@ export default function AssistantChat({
   const [noteBusyKey, setNoteBusyKey] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  const expectedReply = useRef<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -155,6 +156,9 @@ export default function AssistantChat({
   useEffect(() => {
     if (!sessionId || sending) return
     if (detailQ.data) {
+      // A stale detail response must not overwrite a reply that just finished streaming.
+      if (expectedReply.current && !detailQ.data.messages?.some((m: ChatMessage) => m.id === expectedReply.current)) return
+      expectedReply.current = null
       setSessionTitle(detailQ.data.session?.title || '衣橱顾问')
       setMessages(detailQ.data.messages || [])
     }
@@ -253,6 +257,7 @@ export default function AssistantChat({
   useEffect(() => {
     return () => {
       abortRef.current?.abort()
+      abortRef.current = null
     }
   }, [])
 
@@ -261,6 +266,8 @@ export default function AssistantChat({
 
   function startNewChat() {
     abortRef.current?.abort()
+    abortRef.current = null
+    expectedReply.current = null
     setSending(false)
     setSessionId(null)
     setSessionTitle('新对话')
@@ -272,7 +279,10 @@ export default function AssistantChat({
 
   function openSession(id: string, title: string) {
     abortRef.current?.abort()
+    abortRef.current = null
+    expectedReply.current = null
     setSending(false)
+    if (id !== sessionId) setMessages([])
     setSessionId(id)
     setSessionTitle(title)
     setAliases({})
@@ -307,7 +317,7 @@ export default function AssistantChat({
   }
 
   async function sendPrompt(overrideText?: string) {
-    if (sending) return
+    if (sending || abortRef.current) return
     const text = (overrideText !== undefined ? overrideText : input).trim()
     if (!text && !attachment) return
     if (!canSend) {
@@ -317,6 +327,10 @@ export default function AssistantChat({
 
     setError('')
     setSending(true)
+    const controller = new AbortController()
+    abortRef.current = controller
+    const sameAccount = currentSession()
+    const ownsRequest = () => abortRef.current === controller && sameAccount()
 
     const currentFocus = [...focusedItems]
     const currentAtt = attachment
@@ -331,11 +345,18 @@ export default function AssistantChat({
     try {
       if (!targetSessionId) {
         const created = await assistantApi.createSession()
+        if (!ownsRequest()) return
+        controller.signal.throwIfAborted()
         targetSessionId = created.id
         setSessionId(created.id)
       }
+      await qc.cancelQueries({ queryKey: ['assistant-session', targetSessionId] })
+      if (!ownsRequest()) return
+      controller.signal.throwIfAborted()
     } catch (err) {
-      setError(extractApiError(err, '创建对话失败'))
+      if (!ownsRequest()) return
+      abortRef.current = null
+      if (!controller.signal.aborted) setError(extractApiError(err, '创建对话失败'))
       setInput(text)
       setFocusedItems(currentFocus)
       setAttachment(currentAtt)
@@ -364,9 +385,6 @@ export default function AssistantChat({
       status_label: '正在连接衣橱顾问...',
     }
     setMessages((prev) => [...prev, optimisticUser, optimisticAi])
-
-    const controller = new AbortController()
-    abortRef.current = controller
 
     let hadError = false
     try {
@@ -430,6 +448,7 @@ export default function AssistantChat({
             )
           },
           onDone: (d) => {
+            expectedReply.current = d.assistant_message_id
             setSessionTitle(d.session_title || sessionTitle)
             setMessages((prev) =>
               prev.map((m) => {
@@ -450,6 +469,7 @@ export default function AssistantChat({
         controller.signal,
       )
     } catch (err: unknown) {
+      if (!ownsRequest()) return
       if ((err as { name?: string })?.name === 'AbortError') {
         setMessages((prev) =>
           prev.map((m) => (m.id === tempAiId ? { ...m, streaming: false, status_label: undefined } : m)),
@@ -459,11 +479,13 @@ export default function AssistantChat({
         setMessages((prev) => prev.filter((m) => m.id !== tempAiId))
       }
     } finally {
-      abortRef.current = null
-      setSending(false)
-      setMessages((prev) =>
-        prev.map((m) => (m.id === tempAiId ? { ...m, streaming: false, status_label: undefined } : m)),
-      )
+      if (ownsRequest()) {
+        abortRef.current = null
+        setSending(false)
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempAiId ? { ...m, streaming: false, status_label: undefined } : m)),
+        )
+      }
     }
   }
 

@@ -17,7 +17,7 @@ const {
   sheetMetrics,
 } = await vite.ssrLoadModule('/src/lib/sheetSnap.ts')
 const { advisorIntentFromParams } = await vite.ssrLoadModule('/src/lib/advisorIntent.ts')
-const { stripMarkdownPlain } = await vite.ssrLoadModule('/src/lib/markdownPlain.ts')
+const { parseAssistantMarkdown } = await vite.ssrLoadModule('/src/lib/assistantMarkdown.ts')
 
 after(async () => {
   await vite.close()
@@ -75,23 +75,63 @@ test('links to the former advisor page keep their item, prompt, photo and sessio
   assert.deepEqual(advisorIntentFromParams(new URLSearchParams()), {})
 })
 
-test('stripMarkdownPlain removes markdown syntax while keeping temperatures and normal text', () => {
-  assert.equal(
-    stripMarkdownPlain('**先看今晚实际情况**：北京今天阴，-9.5℃～-0.9℃...'),
-    '先看今晚实际情况：北京今天阴，-9.5℃～-0.9℃...',
+test('parseAssistantMarkdown renders GFM, CJK emphasis, safe links, and deduplicated item chips', () => {
+  const jacket = { id: '11111111-1111-1111-1111-111111111111', name: '黑色皮夹克' }
+  const scarf = { id: '22222222-2222-2222-2222-222222222222', name: '蓝色羊毛围巾' }
+  const lookup = {
+    byId: new Map([
+      [jacket.id, jacket],
+      [scarf.id, scarf],
+    ]),
+    byAlias: { i01: jacket, i02: scarf },
+  }
+
+  const md = [
+    '###一、今晚建议',
+    '',
+    '**先看今晚实际情况：**北京今天阴，推荐**「黑色皮夹克」**[[i01]]配`蓝色羊毛围巾`[[item:22222222-2222-2222-2222-222222222222]]，忽略不存在的[[i99]]。',
+    '',
+    '> 避免~~「旧款」~~与*太薄*内搭，查看[天气](https://weather.example)、[站内](/items/1)或[坏链接](javascript:alert(1))。',
+    '',
+    '| 部位 | 单品 |',
+    '| --- | ---: |',
+    '| 外套 | 黑色皮夹克[[i01]] |',
+  ].join('\n')
+
+  const blocks = parseAssistantMarkdown(md, lookup)
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ['heading', 'paragraph', 'blockquote', 'table'],
   )
-  assert.equal(
-    stripMarkdownPlain(
-      '### 一、建议\n> 风大\n- **外套**：`黑色皮夹克`[[item:11111111-1111-1111-1111-111111111111]]\n- [围巾](https://x.test) ~~旧款~~ *新款*\n---',
-    ),
-    '一、建议 风大 外套：黑色皮夹克 围巾 旧款 新款',
-  )
-  assert.equal(
-    stripMarkdownPlain('**先看今晚实际情况**：北京今天阴，**建议穿厚羽绒'),
-    '先看今晚实际情况：北京今天阴，建议穿厚羽绒',
-  )
-  assert.equal(
-    stripMarkdownPlain('温差 10~15℃，3 * 4 次，款式 my_coat_01，#OOTD'),
-    '温差 10~15℃，3 * 4 次，款式 my_coat_01，#OOTD',
-  )
+
+  // Heading normalized without space
+  assert.equal(blocks[0].level, 3)
+  assert.deepEqual(blocks[0].children, [{ type: 'text', text: '一、今晚建议' }])
+
+  // CJK bold with inner colon + deduplicated **「黑色皮夹克」**[[i01]] and `蓝色羊毛围巾`[[item:...]] + unknown [[i99]] stripped
+  assert.deepEqual(blocks[1].children, [
+    { type: 'strong', children: [{ type: 'text', text: '先看今晚实际情况：' }] },
+    { type: 'text', text: '北京今天阴，推荐' },
+    { type: 'item_chip', item: jacket },
+    { type: 'text', text: '配' },
+    { type: 'item_chip', item: scarf },
+    { type: 'text', text: '，忽略不存在的。' },
+  ])
+
+  // Blockquote with CJK strikethrough, italic, safe link, and sanitized unsafe link
+  const quotePara = blocks[2].children[0]
+  assert.equal(quotePara.type, 'paragraph')
+  assert.deepEqual(quotePara.children, [
+    { type: 'text', text: '避免' },
+    { type: 'del', children: [{ type: 'text', text: '「旧款」' }] },
+    { type: 'text', text: '与' },
+    { type: 'em', children: [{ type: 'text', text: '太薄' }] },
+    { type: 'text', text: '内搭，查看' },
+    { type: 'link', href: 'https://weather.example', children: [{ type: 'text', text: '天气' }] },
+    { type: 'text', text: '、站内或[坏链接](javascript:alert(1))。' },
+  ])
+
+  // Table with alignment and inline item chip
+  assert.equal(blocks[3].head[0][1].align, 'right')
+  assert.deepEqual(blocks[3].body[0][1].children, [{ type: 'item_chip', item: jacket }])
 })
