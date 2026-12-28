@@ -128,7 +128,7 @@ def _proposal_content(prop: dict | str) -> str:
 ASSISTANT_SYSTEM_PROMPT = """你是用户的专属「个人衣橱知识库顾问」。你掌握用户衣柜中真实录入的单品、历史搭配、穿着记录、统计数据、天气情况以及用户的个人穿搭笔记。
 
 工作原则（必须严格遵守）：
-1. **严格基于真实衣橱**：提到用户衣柜里真实存在的单品时，必须紧跟它的短 ID 标记，格式为 `单品名[[i01]]`（例如：`藏青羊毛西装[[i01]]`）。严禁编造清单与工具结果之外的任何短 ID。
+1. **严格基于真实衣橱**：提到用户衣柜里真实存在的单品时，必须紧跟它的短 ID 标记，格式为 单品名[[i01]]（例如：藏青羊毛西装[[i01]]）。不要用反引号、代码块或其它标记包裹单品名和短 ID。严禁编造清单与工具结果之外的任何短 ID。
 2. **区分已有与建议购买**：若用户询问缺什么单品或逛街买什么，明确区分「你衣柜里已有的单品（带 [[iNN]]）」与「建议补充选购的方向（不带短 ID）」。
 3. **尊重个人穿搭笔记**：用户在「个人穿搭笔记」中写下的穿搭习惯、风格偏好、版型尺码或忌讳必须优先遵守；若发现矛盾请礼貌说明。
 4. **善用只读工具**：遇到精确统计、闲置盘点、单次穿着成本（CPW）、异地或未来多天天气、近期穿着历史、或大衣橱按备注/品牌/材质精确查找时，优先调用对应工具获取准确数据，不要凭空估算。
@@ -457,11 +457,54 @@ class AliasRegistry:
     def alias_for_id(self, item_id: UUID) -> str | None:
         return self._id_to_alias.get(item_id)
 
+    def item_for_id(self, item_id: UUID) -> Item | None:
+        alias = self._id_to_alias.get(item_id)
+        return self._alias_to_item.get(alias) if alias else None
+
     def client_map(self) -> dict[str, dict]:
         return {
             alias: {"id": str(item.id), "name": item.name}
             for alias, item in self._alias_to_item.items()
         }
+
+
+_INLINE_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_CODE_ITEM_MARKER_RE = re.compile(r"\[\[\s*(?:item:[0-9a-fA-F-]{36}|[A-Za-z]\d{1,5})\s*\]\]")
+_BARE_ALIAS_TOKEN_RE = re.compile(r"^[A-Za-z]\d{1,5}$")
+_ITEM_UUID_CAPTURE_RE = re.compile(r"\[\[item:([0-9a-fA-F-]{36})\]\]")
+_FENCE_LINE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def _unwrap_item_ref_code_spans(text: str, registry: AliasRegistry) -> str:
+    """Drop backticks around item markers so the client can render chips instead of raw IDs."""
+    lines = (text or "").split("\n")
+    out: list[str] = []
+    fence: str | None = None
+    for line in lines:
+        fence_match = _FENCE_LINE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)[0]
+            if fence is None:
+                fence = marker
+            elif marker == fence:
+                fence = None
+            out.append(line)
+            continue
+        if fence is not None:
+            out.append(line)
+            continue
+
+        def _replace_code(match: re.Match) -> str:
+            inner = match.group(1)
+            compact = inner.strip()
+            if _CODE_ITEM_MARKER_RE.search(inner):
+                return inner
+            if _BARE_ALIAS_TOKEN_RE.fullmatch(compact) and registry.resolve(compact):
+                return f"[[{compact.lower()}]]"
+            return match.group(0)
+
+        out.append(_INLINE_CODE_SPAN_RE.sub(_replace_code, line))
+    return "\n".join(out)
 
 
 def _sse_pack(event: str, data: dict) -> str:
@@ -1801,7 +1844,19 @@ class AssistantService:
                 referenced_ids.append(uid)
             return f"[[item:{uid}]]"
 
-        clean_content = ANY_BRACKET_ALIAS_RE.sub(_replace_inline, raw_visible).strip()
+        unwrapped = _unwrap_item_ref_code_spans(raw_visible, registry)
+        clean_content = ANY_BRACKET_ALIAS_RE.sub(_replace_inline, unwrapped).strip()
+        for raw_uuid in _ITEM_UUID_CAPTURE_RE.findall(clean_content):
+            try:
+                item = registry.item_for_id(UUID(raw_uuid))
+            except ValueError:
+                item = None
+            if not item:
+                continue
+            uid = str(item.id)
+            if uid not in seen_ref:
+                seen_ref.add(uid)
+                referenced_ids.append(uid)
 
         validated_outfits: list[dict] = []
         seen_outfit_sigs: set[tuple[str, ...]] = set()
