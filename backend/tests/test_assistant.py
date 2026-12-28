@@ -884,7 +884,8 @@ async def test_stream_reply_hides_tool_round_scratch_and_persists_chinese_answer
     cards_ev = next(d for e, d in parsed if e == "cards")
 
     assert provider.calls[0]["thinking"] is True
-    assert "简体中文" in provider.calls[0]["messages"][-1]["content"]
+    assert "请用中文直接回答。" in provider.calls[0]["messages"][-1]["content"]
+    assert "Wait、Let me" not in ASSISTANT_SYSTEM_PROMPT
     followup = provider.calls[1]["messages"]
     assistant_tool_turn = next(m for m in followup if m.get("role") == "assistant" and m.get("tool_calls"))
     assert assistant_tool_turn.get("reasoning_content") == "Need Beijing weather before answering."
