@@ -54,7 +54,7 @@ function SessionsSheetContent({
 }: SessionsSheetContentProps) {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   async function submitRename(id: string) {
     const next = renameDraft.trim()
@@ -69,11 +69,13 @@ function SessionsSheetContent({
     }
   }
 
-  async function confirmDelete(id: string) {
+  async function deleteSession(id: string) {
+    if (deletingId) return
+    setDeletingId(id)
     try {
       await onDeleteSession(id)
     } finally {
-      setConfirmDeleteId(null)
+      setDeletingId(null)
     }
   }
 
@@ -104,7 +106,7 @@ function SessionsSheetContent({
           sessions.map((s) => {
             const active = s.id === activeSessionId
             const isRenaming = renamingId === s.id
-            const isDeleting = confirmDeleteId === s.id
+            const isDeleting = deletingId === s.id
             return (
               <div
                 key={s.id}
@@ -159,7 +161,6 @@ function SessionsSheetContent({
                         onClick={() => {
                           setRenamingId(s.id)
                           setRenameDraft(s.title)
-                          setConfirmDeleteId(null)
                         }}
                       >
                         <Pencil size={13} />
@@ -167,10 +168,11 @@ function SessionsSheetContent({
                       <button
                         type="button"
                         aria-label="删除对话"
-                        className="p-1.5 text-fg-tertiary hover:text-danger"
+                        disabled={Boolean(deletingId)}
+                        className="p-1.5 text-fg-tertiary hover:text-danger disabled:opacity-50"
                         onClick={() => {
-                          setConfirmDeleteId(isDeleting ? null : s.id)
                           setRenamingId(null)
+                          void deleteSession(s.id)
                         }}
                       >
                         <Trash2 size={13} />
@@ -180,24 +182,8 @@ function SessionsSheetContent({
                 )}
 
                 {isDeleting && (
-                  <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-danger font-bold">删除将同时清理本会话参考图</span>
-                    <div className="flex gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        className="btn-ghost min-h-[28px] px-2 text-[11px]"
-                        onClick={() => setConfirmDeleteId(null)}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-danger min-h-[28px] px-2.5 text-[11px]"
-                        onClick={() => void confirmDelete(s.id)}
-                      >
-                        确认删
-                      </button>
-                    </div>
+                  <div className="pt-2 border-t border-line">
+                    <span className="text-[11px] text-fg-tertiary font-bold">删除中...</span>
                   </div>
                 )}
               </div>
