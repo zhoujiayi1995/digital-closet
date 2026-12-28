@@ -144,7 +144,7 @@ export default function AppShell() {
                     aria-haspopup="dialog"
                     aria-expanded={advisor.open}
                     onClick={() => advisor.openAdvisor()}
-                    className="pressable w-16 h-16 rounded-full bg-accent-violet text-accent-violet-ink border-2 border-line-hard shadow-hard flex flex-col items-center justify-center gap-0.5"
+                    className="dock-advisor-glass pressable w-16 h-16 rounded-full text-accent-violet-ink flex flex-col items-center justify-center gap-0.5"
                   >
                     <Sparkles size={20} strokeWidth={2.3} />
                     <span className="text-[10px] font-bold leading-none">顾问</span>
