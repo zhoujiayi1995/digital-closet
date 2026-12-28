@@ -1139,7 +1139,7 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    background: transparent;
+    background: var(--bg-elevated);
     color: var(--accent-alt);
     border: 1.5px solid var(--accent-alt);
     border-radius: var(--radius-md);
@@ -1152,7 +1152,7 @@
   }
 
   .btn-danger:hover:not(:disabled) {
-    background: rgba(255, 77, 77, 0.12);
+    background: color-mix(in srgb, var(--semantic-danger) 16%, var(--bg-elevated));
   }
 
   .btn-danger:disabled {

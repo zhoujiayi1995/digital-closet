@@ -754,7 +754,7 @@ flowchart TB
 | 主按钮 | `.btn-primary` | `--fg-primary` 背景 + `--fg-inverse` 文字，`--radius-md`，最小高 48px |
 | 次按钮 | `.btn-ghost` | 透明背景 + `--line-strong` 边框 + `--fg-primary` 文字，`--radius-md` |
 | 文字按钮 | `.btn-text` | 纯文字 + 下方 1px 下划线，无内边距，hover 转 `--accent` |
-| 危险按钮 | `.btn-danger` | `--accent-alt` 文字 + 同色边框，最小高 44px |
+| 危险按钮 | `.btn-danger` | `--bg-elevated` 实心底 + `--accent-alt` 文字与同色边框，最小高 44px |
 | 图标按钮 | `.btn-icon` | 无边框，44×44 触摸目标，hover 时加 `--bg-sunken` 底 |
 | 禁用 | — | 透明度 0.4，禁止指针事件 |
 
