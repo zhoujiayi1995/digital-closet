@@ -37,6 +37,8 @@ export type BlockNode =
   | { type: 'hr' }
 
 const CLOSET_ITEM_RE = /^\[\[(?:item:([0-9a-fA-F-]{36})|(i\d{2,4}))\]\]/i
+const CLOSET_ITEM_IN_TEXT_RE = /\[\[(?:item:([0-9a-fA-F-]{36})|(i\d{2,4}))\]\]/gi
+const BARE_ALIAS_RE = /^i\d{2,4}$/i
 const SAFE_LINK_RE = /^(?:https?:\/\/|mailto:)/i
 const FENCE_TOGGLE_RE = /^\s*(`{3,}|~{3,})/
 
@@ -187,6 +189,43 @@ function findMatchingClose(tokens: Token[], openIndex: number, closeType: string
   return tokens.length
 }
 
+function lookupClosetItem(
+  lookup: ItemLookup,
+  uuid?: string,
+  alias?: string,
+): ItemLookupEntry | undefined {
+  if (uuid) {
+    return lookup.byId.get(uuid) || lookup.byId.get(uuid.toLowerCase())
+  }
+  if (alias) return lookup.byAlias[alias.toLowerCase()]
+  return undefined
+}
+
+function appendResolvedItem(out: InlineNode[], item: ItemLookupEntry): void {
+  dedupePrecedingItemName(out, item.name)
+  appendInlineNode(out, { type: 'item_chip', item })
+}
+
+/** Render item markers even when the model wrapped them in inline code. */
+function appendItemAwareText(out: InlineNode[], text: string, lookup: ItemLookup): boolean {
+  CLOSET_ITEM_IN_TEXT_RE.lastIndex = 0
+  let last = 0
+  let sawMarker = false
+  let match: RegExpExecArray | null
+  while ((match = CLOSET_ITEM_IN_TEXT_RE.exec(text))) {
+    sawMarker = true
+    const before = text.slice(last, match.index)
+    if (before) appendInlineNode(out, { type: 'text', text: before })
+    const item = lookupClosetItem(lookup, match[1], match[2])
+    if (item) appendResolvedItem(out, item)
+    last = match.index + match[0].length
+  }
+  if (!sawMarker) return false
+  const rest = text.slice(last)
+  if (rest) appendInlineNode(out, { type: 'text', text: rest })
+  return true
+}
+
 function appendInlineNode(out: InlineNode[], node: InlineNode): void {
   if (node.type === 'text') {
     if (!node.text) return
@@ -209,10 +248,18 @@ function parseInlineTokens(tokens: Token[], lookup: ItemLookup): InlineNode[] {
         if (tok.content) appendInlineNode(out, { type: 'text', text: tok.content })
         i += 1
         break
-      case 'code_inline':
-        appendInlineNode(out, { type: 'code_inline', text: tok.content })
+      case 'code_inline': {
+        const code = tok.content || ''
+        const bareAlias = BARE_ALIAS_RE.test(code.trim()) ? code.trim() : ''
+        const aliasItem = bareAlias ? lookup.byAlias[bareAlias.toLowerCase()] : undefined
+        if (aliasItem) {
+          appendResolvedItem(out, aliasItem)
+        } else if (!appendItemAwareText(out, code, lookup)) {
+          appendInlineNode(out, { type: 'code_inline', text: code })
+        }
         i += 1
         break
+      }
       case 'softbreak':
         appendInlineNode(out, { type: 'softbreak' })
         i += 1
@@ -267,11 +314,8 @@ function parseInlineTokens(tokens: Token[], lookup: ItemLookup): InlineNode[] {
       }
       case 'closet_item': {
         const meta = (tok.meta || {}) as { uuid?: string; alias?: string }
-        const item = meta.uuid ? lookup.byId.get(meta.uuid) : meta.alias ? lookup.byAlias[meta.alias] : undefined
-        if (item) {
-          dedupePrecedingItemName(out, item.name)
-          appendInlineNode(out, { type: 'item_chip', item })
-        }
+        const item = lookupClosetItem(lookup, meta.uuid, meta.alias)
+        if (item) appendResolvedItem(out, item)
         i += 1
         break
       }

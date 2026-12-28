@@ -217,7 +217,9 @@ export function AssistantMessageBody({
   const blocks = useMemo(() => {
     const byId = new Map<string, ItemLookupEntry>()
     for (const it of referencedItems || []) {
-      byId.set(it.id, { id: it.id, name: it.name })
+      const entry = { id: it.id, name: it.name }
+      byId.set(it.id, entry)
+      byId.set(it.id.toLowerCase(), entry)
     }
     return parseAssistantMarkdown(content || '', { byId, byAlias: aliases || {} })
   }, [content, referencedItems, aliases])

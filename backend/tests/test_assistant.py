@@ -183,6 +183,47 @@ async def test_validate_and_ground_strips_hallucinations_and_validates_slots():
     assert payload["note_proposals"][0]["status"] == "pending"
 
 
+@pytest.mark.asyncio
+async def test_validate_and_ground_unwraps_backtick_item_refs():
+    svc = AssistantService(
+        session=None,  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=None,  # type: ignore[arg-type]
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=uuid4(),
+    )
+    reg = AliasRegistry()
+    old_shirt = _item("浅灰雪纺衬衫", "shirt_casual", color="gray")
+    new_shirt = _item("浅灰雪纺衬衫", "shirt_casual", color="gray")
+    reg.register_many([old_shirt, new_shirt])
+
+    raw_visible = (
+        "你衣柜里其实有两件同名的浅灰雪纺衬衫——"
+        "`浅灰雪纺衬衫[[i01]]`和新录入的 `浅灰雪纺衬衫[[i02]]`。"
+        "下面默认用 `i02`，`i01` 可以轮换着穿。普通说明 `雪纺` 保持原样。"
+    )
+    clean, payload = await svc._validate_and_ground(
+        raw_visible=raw_visible,
+        actions_data=None,
+        registry=reg,
+        existing_notes=[],
+    )
+
+    assert "`浅灰雪纺衬衫" not in clean
+    assert "[[i01]]" not in clean
+    assert "[[i02]]" not in clean
+    assert f"[[item:{old_shirt.id}]]" in clean
+    assert f"[[item:{new_shirt.id}]]" in clean
+    assert "`i01`" not in clean
+    assert "`i02`" not in clean
+    assert "`雪纺`" in clean
+    assert payload["referenced_item_ids"] == [str(old_shirt.id), str(new_shirt.id)]
+    assert "反引号" in ASSISTANT_SYSTEM_PROMPT
+    assert "`单品名[[i01]]`" not in ASSISTANT_SYSTEM_PROMPT
+
+
 def test_styling_prompt_includes_personal_notes_and_invalidates_cache_key():
     settings = _make_settings()
     provider = OpenAICompatibleProvider(settings)

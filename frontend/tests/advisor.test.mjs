@@ -145,3 +145,40 @@ test('parseAssistantMarkdown renders GFM, CJK emphasis, safe links, and deduplic
   assert.equal(blocks[3].head[0][1].align, 'right')
   assert.deepEqual(blocks[3].body[0][1].children, [{ type: 'item_chip', item: jacket }])
 })
+
+test('parseAssistantMarkdown turns backtick-wrapped item markers into chips', () => {
+  const oldShirt = { id: '01a2ad5d-7e45-7967-901c-7dce9adc57d5', name: '浅灰雪纺衬衫' }
+  const newShirt = { id: '01a2ad5d-7d91-7202-8d38-4ca17f496134', name: '浅灰雪纺衬衫' }
+  const lookup = {
+    byId: new Map([
+      [oldShirt.id, oldShirt],
+      [newShirt.id, newShirt],
+    ]),
+    byAlias: { i01: oldShirt, i04: newShirt },
+  }
+
+  const md =
+    '两件同名——`浅灰雪纺衬衫[[item:01a2ad5d-7e45-7967-901c-7dce9adc57d5]]`和新录入的 `浅灰雪纺衬衫[[i04]]`。默认用 `i04`，`i01` 可以轮换。普通代码 `雪纺` 保持原样。'
+  const blocks = parseAssistantMarkdown(md, lookup)
+
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].type, 'paragraph')
+  assert.deepEqual(blocks[0].children, [
+    { type: 'text', text: '两件同名——' },
+    { type: 'item_chip', item: oldShirt },
+    { type: 'text', text: '和新录入的 ' },
+    { type: 'item_chip', item: newShirt },
+    { type: 'text', text: '。默认用 ' },
+    { type: 'item_chip', item: newShirt },
+    { type: 'text', text: '，' },
+    { type: 'item_chip', item: oldShirt },
+    { type: 'text', text: ' 可以轮换。普通代码 ' },
+    { type: 'code_inline', text: '雪纺' },
+    { type: 'text', text: ' 保持原样。' },
+  ])
+  const visible = blocks[0].children
+    .flatMap((node) => (node.type === 'text' || node.type === 'code_inline' ? [node.text] : []))
+    .join('')
+  assert.equal(visible.includes('01a2ad5d-7e45-7967-901c-7dce9adc57d5'), false)
+  assert.equal(visible.includes('[[item:'), false)
+})
