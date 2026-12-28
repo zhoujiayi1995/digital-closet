@@ -32,6 +32,13 @@ export const PAGE_TRANSITION = {
   transition: { duration: 0.22, ease: [0.16, 1, 0.3, 1] as const },
 }
 
+export const TAB_TRANSITION = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0, transition: { duration: 0.08 } },
+  transition: { duration: 0.14 },
+}
+
 export const STAGGER_CONTAINER: Variants = {
   hidden: { opacity: 0 },
   show: {
@@ -44,11 +51,6 @@ export const STAGGER_CONTAINER: Variants = {
 }
 
 export const STAGGER_ITEM: Variants = {
-  hidden: { opacity: 0, y: 12, scale: 0.97 },
-  show: {
-    opacity: 1,
-    y: 0,
-    scale: 1,
-    transition: SPRING_CARD,
-  },
+  hidden: { opacity: 0 },
+  show: { opacity: 1, transition: TAB_TRANSITION.transition },
 }

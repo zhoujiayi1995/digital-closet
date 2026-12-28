@@ -169,7 +169,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
           </li>
         ))}
       </ol>
-      <motion.div key={phase} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} aria-live="polite">
+      <motion.div key={phase} initial={{ opacity: 0 }} animate={{ opacity: 1 }} aria-live="polite">
         {!total && !pending && <FirstOutfitExample />}
         <h2 className="display-title text-h2">{step.title}</h2>
         <p className="text-body-sm text-fg-secondary mt-1.5">{step.hint}</p>
@@ -183,7 +183,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
         <div className="flex items-center justify-center gap-3 py-3 rounded-xl bg-sunken" aria-live="polite">
           {pool.isError ? <button className="btn-text" onClick={() => void pool.refetch()}>预览加载失败，重试</button>
             : look.length ? look.map((item) => (
-              <motion.div key={item.id} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} className={showRecordedLook ? 'w-24 text-center' : 'w-16 text-center'}>
+              <motion.div key={item.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={showRecordedLook ? 'w-24 text-center' : 'w-16 text-center'}>
                 <ItemThumb src={item.image_urls?.thumb} alt={item.name} className="aspect-square" flat />
                 <div className="text-caption truncate mt-1">{item.name}</div>
               </motion.div>

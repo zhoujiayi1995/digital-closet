@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { dictApi } from '../../api'
-import { Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { Layers, Shirt, Sparkles, Sun, UserRound, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Suspense, useEffect, useRef } from 'react'
@@ -8,7 +8,7 @@ import { useAdvisorSheet } from '../../hooks/useAdvisorSheet'
 import { usePrewarmDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useMe } from '../../hooks/useMe'
 import { useGlobalJobMonitor } from '../../hooks/useGlobalJobMonitor'
-import { PAGE_TRANSITION, SPRING_SNAPPY } from '../../lib/motion'
+import { PAGE_TRANSITION, SPRING_SNAPPY, TAB_TRANSITION } from '../../lib/motion'
 import { useAiJobStore } from '../../stores/aiJobStore'
 import { isThemeMode, useThemeStore } from '../../stores/themeStore'
 import { AmbientBackdrop, resolveBackdropVariant } from './AmbientBackdrop'
@@ -48,6 +48,9 @@ export default function AppShell() {
   const { data, isError, refetch, isFetching } = useMe()
   const navigate = useNavigate()
   const location = useLocation()
+  // 保留切换前的页面内容，直到淡出完成。
+  const outlet = useOutlet()
+  const isTabPage = TABS.some((tab) => tab.to === location.pathname)
   const isCanvas = location.pathname === '/canvas'
   const advisor = useAdvisorSheet()
   const activeTab = resolveActiveTab(location.pathname)
@@ -86,6 +89,28 @@ export default function AppShell() {
     )
   }
 
+  const page = (
+    <motion.main
+      key={location.pathname}
+      {...(isTabPage ? TAB_TRANSITION : PAGE_TRANSITION)}
+      className={`relative ${
+        isCanvas
+          ? 'pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))]'
+          : 'pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))]'
+      }`}
+    >
+      {monitor.needsRefresh && (
+        <div role="status" className="relative px-4 py-2 text-body-sm">
+          任务状态更新超时
+          <button className="btn-ghost" disabled={monitor.isFetching} onClick={() => void monitor.refetch()}>
+            刷新状态
+          </button>
+        </div>
+      )}
+      {outlet}
+    </motion.main>
+  )
+
   return (
     <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
       <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
@@ -95,30 +120,10 @@ export default function AppShell() {
           className="pwa-status-shield fixed top-0 left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-full max-w-[430px] pointer-events-none"
         />
 
-        <motion.main
-          key={location.pathname}
-          initial={PAGE_TRANSITION.initial}
-          animate={PAGE_TRANSITION.animate}
-          transition={PAGE_TRANSITION.transition}
-          className={`relative ${
-            isCanvas
-              ? 'pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))]'
-              : 'pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))]'
-          }`}
-        >
-          {monitor.needsRefresh && (
-            <div role="status" className="relative px-4 py-2 text-body-sm">
-              任务状态更新超时
-              <button className="btn-ghost" disabled={monitor.isFetching} onClick={() => void monitor.refetch()}>
-                刷新状态
-              </button>
-            </div>
-          )}
-          {/* 懒加载页面时保持底栏可见，避免顾问按钮再次播放入场动画。 */}
-          <Suspense fallback={null}>
-            <Outlet />
-          </Suspense>
-        </motion.main>
+        {/* 懒加载和淡入淡出只影响正文，底栏保持挂载。 */}
+        <Suspense fallback={null}>
+          {isTabPage ? <AnimatePresence mode="wait">{page}</AnimatePresence> : page}
+        </Suspense>
 
         <AiJobDock isCanvas={isCanvas} />
 
