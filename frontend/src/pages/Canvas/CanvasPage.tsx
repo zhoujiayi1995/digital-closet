@@ -100,6 +100,7 @@ export default function CanvasPage() {
   const [bgImages, setBgImages] = useState<Record<string, HTMLImageElement>>({})
   const [guides, setGuides] = useState<{ v: boolean; h: boolean }>({ v: false, h: false })
   const [dragOutside, setDragOutside] = useState(false)
+  const [toolbarStuck, setToolbarStuck] = useState(false)
   const [bgToast, setBgToast] = useState<string | null>(null)
   const bgToastTimerRef = useRef<number | null>(null)
 
@@ -146,7 +147,14 @@ export default function CanvasPage() {
   }, [aiRenderParam, params, setParams])
 
   useEffect(() => {
+    const syncStuck = () => {
+      const next = window.scrollY > 4
+      setToolbarStuck((prev) => (prev === next ? prev : next))
+    }
+    syncStuck()
+    window.addEventListener('scroll', syncStuck, { passive: true })
     return () => {
+      window.removeEventListener('scroll', syncStuck)
       if (bgToastTimerRef.current) window.clearTimeout(bgToastTimerRef.current)
     }
   }, [])
@@ -532,7 +540,10 @@ export default function CanvasPage() {
   return (
     <div className="px-4 pt-5 pb-6 min-h-[calc(100dvh-env(safe-area-inset-top)-max(16px,env(safe-area-inset-bottom)))] flex flex-col space-y-3.5">
       {/* 顶部栏（对齐主界面简洁返回 + 操作按钮风格） */}
-      <header className="canvas-toolbar flex items-center justify-between gap-2 shrink-0">
+      <header
+        data-stuck={toolbarStuck ? 'true' : undefined}
+        className="canvas-toolbar flex items-center justify-between gap-2 shrink-0"
+      >
         <button
           type="button"
           className="btn-icon min-w-[38px] min-h-[38px] shrink-0"

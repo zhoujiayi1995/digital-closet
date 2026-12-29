@@ -103,9 +103,14 @@ test('all bottom sheets, drawers, lightboxes, and dialogs respect top and bottom
   assert.match(read('src/components/wardrobe/UploadCloudDialog.tsx'), /safe-dialog/)
 })
 
-test('standalone canvas toolbar joins flush beneath status shield and clears AiJobDock', () => {
+test('standalone canvas toolbar stays transparent at page top and clears AiJobDock', () => {
   const css = read('src/styles/globals.css')
-  assert.match(css, /@media\s*\(display-mode:\s*standalone\)\s*\{[\s\S]*?\.canvas-toolbar\s*\{[\s\S]*?margin:\s*-20px -16px -6px;[\s\S]*?padding:\s*12px 16px 8px;/)
+  assert.match(
+    css,
+    /@media\s*\(display-mode:\s*standalone\)\s*\{[\s\S]*?\.canvas-toolbar\s*\{[\s\S]*?margin:\s*-20px -16px -6px;[\s\S]*?padding:\s*12px 16px 8px;[\s\S]*?background:\s*transparent;/,
+  )
+  assert.match(css, /\.canvas-toolbar\[data-stuck='true'\]\s*\{[\s\S]*?backdrop-filter:\s*blur\(12px\);/)
   assert.match(css, /html:has\(\.canvas-toolbar\)\s*\{\s*scroll-padding-top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*62px\);/)
+  assert.match(read('src/pages/Canvas/CanvasPage.tsx'), /data-stuck=\{toolbarStuck \? 'true' : undefined\}/)
   assert.match(read('src/components/ui/AiJobDock.tsx'), /top-\[calc\(66px\+env\(safe-area-inset-top\)\)\]/)
 })

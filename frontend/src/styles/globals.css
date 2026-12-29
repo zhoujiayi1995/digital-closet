@@ -108,7 +108,7 @@
     background: rgba(17, 18, 22, 0.9);
   }
 
-  /* 主屏 App 恢复滚动位置或向下编辑时，画布操作栏也要避开状态栏。 */
+  /* 主屏 App 向下编辑时，画布操作栏吸顶避开状态栏；位于页首时保持透明，完整透出网格与霓虹背景。 */
   @media (display-mode: standalone) {
     .canvas-toolbar {
       position: sticky;
@@ -116,7 +116,12 @@
       z-index: 30;
       margin: -20px -16px -6px;
       padding: 12px 16px 8px;
-      background: color-mix(in srgb, var(--bg-base) 90%, transparent);
+      background: transparent;
+      transition: background-color var(--duration-fast) var(--ease-standard);
+    }
+
+    .canvas-toolbar[data-stuck='true'] {
+      background: color-mix(in srgb, var(--bg-base) 82%, transparent);
       -webkit-backdrop-filter: blur(12px);
       backdrop-filter: blur(12px);
     }
