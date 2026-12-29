@@ -5,6 +5,8 @@ import { SPRING_SNAPPY } from '../../lib/motion'
 import { resolveGraffitiVariant, type GraffitiPlateDensity } from '../../lib/graffitiPlate'
 import { GarmentGraffitiBackdrop } from './GarmentGraffitiBackdrop'
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
 export function SectionHead({
   en,
   zh,
@@ -119,6 +121,7 @@ export function ItemThumb({
   fit = 'contain',
   graffitiSeed,
   graffitiDensity = 'card',
+  priority = false,
 }: {
   src?: string
   alt: string
@@ -128,7 +131,9 @@ export function ItemThumb({
   fit?: 'contain' | 'cover'
   graffitiSeed?: string
   graffitiDensity?: GraffitiPlateDensity
+  priority?: boolean
 }) {
+  const imgRef = useRef<HTMLImageElement | null>(null)
   const [loaded, setLoaded] = useState(false)
   const frameClass = borderless
     ? ''
@@ -143,6 +148,20 @@ export function ItemThumb({
       ? 'garment-plate-graffiti'
       : 'garment-plate'
   const imgClass = isCover ? 'object-cover object-top' : 'object-contain garment-cutout-img'
+
+  useIsomorphicLayoutEffect(() => {
+    if (!src) {
+      setLoaded(false)
+      return
+    }
+    const el = imgRef.current
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true)
+    } else {
+      setLoaded(false)
+    }
+  }, [src])
+
   return (
     <div
       className={`relative isolate ${surfaceClass} overflow-hidden ${frameClass} ${className}`}
@@ -153,13 +172,24 @@ export function ItemThumb({
         <GarmentGraffitiBackdrop variant={graffitiVariant} density={graffitiDensity} />
       )}
       {src ? (
-        <img
-          src={src}
-          alt={alt}
-          loading="lazy"
-          onLoad={() => setLoaded(true)}
-          className={`relative z-[1] w-full h-full ${imgClass} img-fade ${loaded ? 'is-loaded' : ''}`}
-        />
+        <>
+          <img
+            ref={imgRef}
+            src={src}
+            alt={alt}
+            loading={priority ? 'eager' : 'lazy'}
+            decoding="async"
+            onLoad={() => setLoaded(true)}
+            onError={() => setLoaded(true)}
+            className={`relative z-[1] w-full h-full ${imgClass} img-fade ${loaded ? 'is-loaded' : ''}`}
+          />
+          {!loaded && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 z-[2] pointer-events-none home-shimmer"
+            />
+          )}
+        </>
       ) : (
         <div className="relative z-[1] w-full h-full min-h-[64px]" />
       )}

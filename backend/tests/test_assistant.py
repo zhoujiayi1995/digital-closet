@@ -404,12 +404,14 @@ class _ToolThenAnswerProvider(StylingProvider):
         temperature: float = 0.6,
         timeout_seconds: float | None = None,
         thinking: bool = False,
+        thinking_depth: str | None = None,
     ) -> AsyncIterator[dict]:
         self.calls.append({
             "messages": list(messages),
             "has_tools": bool(tools),
             "use_vision": use_vision,
             "thinking": thinking,
+            "thinking_depth": thinking_depth,
         })
         if self.reject_tools and tools:
             raise ToolsUnsupportedError("tools not supported")
@@ -1023,11 +1025,13 @@ class _ScratchThenAnswerProvider(StylingProvider):
         temperature: float = 0.6,
         timeout_seconds: float | None = None,
         thinking: bool = False,
+        thinking_depth: str | None = None,
     ) -> AsyncIterator[dict]:
         self.calls.append({
             "messages": [dict(m) for m in messages],
             "has_tools": bool(tools),
             "thinking": thinking,
+            "thinking_depth": thinking_depth,
         })
         if tools and len(self.calls) == 1:
             yield {"type": "reasoning", "text": "Need Beijing weather before answering."}
@@ -1122,7 +1126,7 @@ async def test_stream_reply_hides_tool_round_scratch_and_persists_chinese_answer
     deltas = "".join(d.get("text") or "" for e, d in parsed if e == "delta")
     cards_ev = next(d for e, d in parsed if e == "cards")
 
-    assert provider.calls[0]["thinking"] is True
+    assert provider.calls[0]["thinking_depth"] == "high"
     assert "请只用中文内容输出约定的 JSON 对象" in provider.calls[0]["messages"][-1]["content"]
     assert "Wait、Let me" not in ASSISTANT_SYSTEM_PROMPT
     followup = provider.calls[1]["messages"]
@@ -1172,4 +1176,189 @@ async def test_chat_stream_keeps_reasoning_out_of_visible_deltas(monkeypatch):
     assert [e["type"] for e in events if e["type"] in {"delta", "reasoning"}] == ["reasoning", "delta"]
     assert events[0]["text"] == "Think in English first."
     assert events[1]["text"] == "北京今天适合穿厚毛衣。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("depth", ["off", "low", "high", "max"])
+async def test_chat_stream_thinking_depth_payloads(monkeypatch, depth):
+    import httpx
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content.decode())
+        body = 'data: {"choices":[{"delta":{"content":"好的。"}}]}\ndata: [DONE]\n'
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(handler), **kw),
+    )
+    provider = OpenAICompatibleProvider(_make_settings())
+    events = [
+        evt
+        async for evt in provider.chat_stream(
+            [{"role": "user", "content": "今天穿什么"}],
+            thinking_depth=depth,
+        )
+    ]
+    assert any(e["type"] == "delta" and e["text"] == "好的。" for e in events)
+    if depth == "off":
+        assert captured["payload"]["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in captured["payload"]
+    else:
+        assert captured["payload"]["thinking"] == {"type": "enabled"}
+        assert captured["payload"]["reasoning_effort"] == depth
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("depth", ["off", "max"])
+async def test_chat_stream_retries_without_thinking_when_upstream_rejects(monkeypatch, depth):
+    import httpx
+
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode())
+        payloads.append(payload)
+        if len(payloads) == 1:
+            return httpx.Response(400, json={"error": {"message": "unsupported parameter: thinking"}})
+        body = 'data: {"choices":[{"delta":{"content":"降级成功。"}}]}\ndata: [DONE]\n'
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(*a, transport=httpx.MockTransport(handler), **kw),
+    )
+    provider = OpenAICompatibleProvider(_make_settings())
+    events = [
+        evt
+        async for evt in provider.chat_stream(
+            [{"role": "user", "content": "今天穿什么"}],
+            thinking_depth=depth,
+        )
+    ]
+    assert len(payloads) == 2
+    assert "thinking" in payloads[0]
+    assert "thinking" not in payloads[1]
+    assert "reasoning_effort" not in payloads[1]
+    assert any(e["type"] == "delta" and e["text"] == "降级成功。" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_prepare_message_resolves_and_validates_thinking_depth():
+    from app.core.errors import ValidationFailed
+
+    user_id = uuid4()
+    session_id = uuid4()
+    chat_session = SimpleNamespace(id=session_id, user_id=user_id, title="新对话")
+
+    class _PrepSession:
+        def __init__(self, saved_depth: str | None) -> None:
+            self.saved_depth = saved_depth
+
+        async def get(self, model, pk):
+            if model.__name__ == "AssistantSession" and pk == session_id:
+                return chat_session
+            if model.__name__ == "UserSettings":
+                if self.saved_depth is None:
+                    return SimpleNamespace(ai_enabled=True)
+                return SimpleNamespace(ai_enabled=True, assistant_thinking_depth=self.saved_depth)
+            return None
+
+    # Falls back to high when user_settings has no explicit value
+    svc_default = AssistantService(
+        session=_PrepSession(None),  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=_ToolThenAnswerProvider(),
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=user_id,
+    )
+    prepared_default = await svc_default.prepare_message(session_id, {"content": "今天穿什么"})
+    assert prepared_default["thinking_depth"] == "high"
+
+    # Uses saved preference when body omits thinking_depth
+    svc_saved = AssistantService(
+        session=_PrepSession("low"),  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=_ToolThenAnswerProvider(),
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=user_id,
+    )
+    prepared_saved = await svc_saved.prepare_message(session_id, {"content": "今天穿什么"})
+    assert prepared_saved["thinking_depth"] == "low"
+
+    # Explicit request overrides saved preference
+    prepared_override = await svc_saved.prepare_message(
+        session_id, {"content": "今天穿什么", "thinking_depth": "max"}
+    )
+    assert prepared_override["thinking_depth"] == "max"
+
+    # Rejects unknown or non-string depth
+    for bad_depth in ("medium", "ultra", "", 123):
+        with pytest.raises(ValidationFailed):
+            await svc_saved.prepare_message(
+                session_id, {"content": "今天穿什么", "thinking_depth": bad_depth}
+            )
+
+
+@pytest.mark.asyncio
+async def test_stream_reply_forwards_explicit_thinking_depth(monkeypatch):
+    top = _item("米色厚毛衣", "shirt_casual", color="beige")
+    bottom = _item("黑色直筒裤", "trousers_suit", color="black")
+    fake_db = _FakeSession()
+    provider = _ScratchThenAnswerProvider()
+    svc = AssistantService(
+        session=fake_db,  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=provider,
+        images=None,  # type: ignore[arg-type]
+        weather=None,  # type: ignore[arg-type]
+        jobs=None,
+        user_id=uuid4(),
+    )
+
+    async def _fake_catalog():
+        return [top, bottom]
+
+    async def _fake_history(sid, *, exclude_id):
+        return []
+
+    async def _fake_display(ids):
+        return {it.id: it for it in (top, bottom) if it.id in ids}
+
+    async def _fake_tool(name, args, profile, registry):
+        return {"城市": "北京", "日期": [{"天气": "晴", "最低温": -4}]}
+
+    async def _fake_notes(self, limit=None):
+        return []
+
+    monkeypatch.setattr(svc, "_load_catalog_items", _fake_catalog)
+    monkeypatch.setattr(svc, "_load_recent_history", _fake_history)
+    monkeypatch.setattr(svc, "_load_display_items", _fake_display)
+    monkeypatch.setattr(svc, "_execute_tool", _fake_tool)
+    monkeypatch.setattr(WardrobeNoteService, "notes_for_prompt", _fake_notes)
+
+    chat_session = SimpleNamespace(id=uuid4(), title="新对话", message_count=0, last_message_at=None)
+    _ = [
+        chunk
+        async for chunk in svc.stream_reply(
+            {
+                "session": chat_session,
+                "content": "结合北京今天的天气怎么穿",
+                "focused_ids": [],
+                "attachment_asset": None,
+                "thinking_depth": "off",
+            }
+        )
+    ]
+    assert provider.calls and all(call["thinking_depth"] == "off" for call in provider.calls)
 

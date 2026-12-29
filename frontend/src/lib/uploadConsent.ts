@@ -29,7 +29,6 @@ export function hasAnyCloudAi(caps?: AiCapabilities | null): boolean {
   if (!caps) return false
   return Boolean(
     hasCloudUploadAi(caps) ||
-    caps.styling_enabled ||
     caps.assistant_enabled ||
     caps.outfit_ai_render_enabled,
   )
@@ -47,7 +46,6 @@ export function describeCloudAiSummary(caps?: AiCapabilities | null): string {
         ? '自动识别品类与属性'
         : ''
   const extras: string[] = []
-  if (caps?.styling_enabled) extras.push('AI 搭配')
   if (caps?.assistant_enabled) extras.push('衣橱顾问')
   if (!extras.length && caps?.outfit_ai_render_enabled) extras.push('搭配效果图生成')
   const extraPart = extras.length ? `解锁${extras.join('与')}` : ''
@@ -67,8 +65,8 @@ export function describeUploadDialogAi(caps?: AiCapabilities | null): string {
       ? '自动抠图去背景'
       : '识别衣物属性'
   const extras: string[] = []
-  if (caps?.styling_enabled) extras.push('AI 搭配')
   if (caps?.assistant_enabled) extras.push('衣橱顾问')
+  if (!extras.length && caps?.outfit_ai_render_enabled) extras.push('搭配效果图生成')
   const extraSuffix = extras.length ? `，同时解锁${extras.join('与')}` : ''
   return `开启云端 AI 会将本次照片发送给第三方服务，用于${uploadPart}${extraSuffix}。仅存入衣橱则保留原图，不发往第三方；随时可在「我的」修改。`
 }

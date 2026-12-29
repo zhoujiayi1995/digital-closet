@@ -393,7 +393,7 @@ function WardrobeContent() {
               className="grow shrink-0 min-h-[44px] px-3 flex items-center gap-2 text-left rounded-l-[inherit]"
               onClick={() => navigate('/buy-check')}
             >
-              <ShoppingBag size={15} strokeWidth={2.3} className="text-accent-fg shrink-0" aria-hidden />
+              <ShoppingBag size={15} strokeWidth={2.3} className="wardrobe-tool-icon" aria-hidden />
               <span className="text-body-sm font-bold shrink-0">想买这件？</span>
               <span className="hidden min-[420px]:inline text-caption text-fg-tertiary">先查撞款</span>
             </button>
@@ -402,7 +402,7 @@ function WardrobeContent() {
               className="shrink-0 min-h-[44px] px-3 flex items-center gap-2 text-left rounded-r-[inherit]"
               onClick={() => navigate('/stats')}
             >
-              <BarChart3 size={15} strokeWidth={2.3} className="text-accent-fg shrink-0" aria-hidden />
+              <BarChart3 size={15} strokeWidth={2.3} className="wardrobe-tool-icon" aria-hidden />
               <span className="text-body-sm font-bold tabular shrink-0">
                 利用率 {formatWardrobeUtilizationBadge(stats.data)}
               </span>
@@ -560,7 +560,7 @@ function WardrobeContent() {
       {statusFilter === 'stored' && (
         <div className="mb-3 px-3 py-2 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2 text-caption">
           <span className="text-fg-secondary">
-            正在查看<strong className="text-fg mx-1">已换季收纳</strong>的单品（不参与搭配推荐）
+            正在查看<strong className="text-fg mx-1">已换季收纳</strong>的单品（不参与今日推荐与试搭）
           </span>
           <button
             type="button"

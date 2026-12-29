@@ -164,128 +164,6 @@ export function AiStageBanner({
   )
 }
 
-const STYLING_STEPS = [
-  { minProgress: 0, label: '整理衣橱单品与天气温差' },
-  { minProgress: 25, label: 'AI 顾问正在组合配色与层次' },
-  { minProgress: 58, label: '校验部位完整度与风格偏好' },
-  { minProgress: 85, label: '撰写推荐理由并写入方案' },
-]
-
-export function AiStylingLoadingStage({
-  progress,
-  status,
-  queuePosition,
-  startedAt,
-}: {
-  progress?: number
-  status?: string
-  queuePosition?: number
-  startedAt?: string | null
-}) {
-  const elapsed = useElapsedSeconds(true, startedAt)
-  const effectiveProgress = Math.max(progress || 0, Math.min(82, 12 + elapsed * 4))
-
-  let activeStepIdx = 0
-  for (let i = STYLING_STEPS.length - 1; i >= 0; i--) {
-    if (effectiveProgress >= STYLING_STEPS[i].minProgress) {
-      activeStepIdx = i
-      break
-    }
-  }
-
-  const stageTitle =
-    status === 'queued' && (queuePosition || 0) > 0
-      ? `前方还有 ${queuePosition} 个任务，正在排队中...`
-      : STYLING_STEPS[activeStepIdx].label
-
-  return (
-    <div className="space-y-4" role="status" aria-live="polite">
-      <div className="sticker-card border-accent-violet p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-8 h-8 rounded-lg bg-accent-violet text-accent-violet-ink border-2 border-[#0b0c0f] shadow-[2px_2px_0_#000] flex items-center justify-center shrink-0">
-              <AiSpinner size={16} />
-            </span>
-            <div className="min-w-0">
-              <div className="text-body-sm font-extrabold text-fg truncate">{stageTitle}</div>
-              <div className="text-[11px] text-fg-tertiary mt-0.5">
-                后台异步生成中，切去其他页面也不会中断
-              </div>
-            </div>
-          </div>
-          <span className="sticker-badge sticker-badge-violet tabular shrink-0">
-            {elapsed > 0 ? `${elapsed}s` : 'AI'}
-          </span>
-        </div>
-
-        {/* Progress track */}
-        <div className="h-2 rounded-full bg-sunken border border-line-strong overflow-hidden">
-          <div
-            className="h-full rounded-full bg-accent-violet ai-progress-indeterminate transition-all duration-500"
-            style={{ width: `${Math.max(12, Math.min(96, effectiveProgress))}%` }}
-          />
-        </div>
-
-        {/* Step dots */}
-        <div className="grid grid-cols-4 gap-1.5 pt-0.5">
-          {STYLING_STEPS.map((st, idx) => {
-            const done = idx < activeStepIdx
-            const current = idx === activeStepIdx
-            return (
-              <div key={st.label} className="space-y-1">
-                <div
-                  className={`h-1 rounded-full transition-colors ${
-                    done ? 'bg-accent' : current ? 'bg-accent-violet animate-pulse' : 'bg-sunken'
-                  }`}
-                />
-                <div
-                  className={`text-[10px] font-bold truncate ${
-                    current ? 'text-fg' : done ? 'text-accent-fg' : 'text-fg-tertiary'
-                  }`}
-                >
-                  {['召回', '搭配', '校验', '收尾'][idx]}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      </div>
-
-      {/* 3 shimmering outfit skeleton cards */}
-      {[0, 1, 2].map((idx) => (
-        <div key={idx} className="sticker-card p-4 space-y-3 ai-shimmer">
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-2 flex-1">
-              <div className="h-5 w-32 rounded-md bg-sunken" />
-              <div className="h-3.5 w-full rounded bg-sunken" />
-              <div className="h-3.5 w-3/4 rounded bg-sunken" />
-            </div>
-            <div className="flex gap-1.5 shrink-0">
-              <div className="w-8 h-8 rounded-md bg-sunken" />
-              <div className="w-8 h-8 rounded-md bg-sunken" />
-            </div>
-          </div>
-
-          <div className="flex gap-2.5 overflow-hidden">
-            {[0, 1, 2, 3].map((slotIdx) => (
-              <div key={slotIdx} className="w-[76px] shrink-0 space-y-1.5">
-                <div className="aspect-[3/4] rounded-sm bg-sunken border border-line" />
-                <div className="h-2.5 w-14 rounded bg-sunken" />
-              </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 pt-1">
-            <div className="h-10 rounded-md bg-sunken" />
-            <div className="h-10 rounded-md bg-sunken" />
-            <div className="h-10 rounded-md bg-sunken" />
-          </div>
-        </div>
-      ))}
-    </div>
-  )
-}
-
 export function AiRenderPreviewStage({
   mode,
   usedPortrait = false,
@@ -293,6 +171,7 @@ export function AiRenderPreviewStage({
   status,
   queuePosition,
   startedAt,
+  borderless = false,
 }: {
   mode: 'flatlay' | 'model'
   usedPortrait?: boolean
@@ -300,6 +179,7 @@ export function AiRenderPreviewStage({
   status?: string
   queuePosition?: number
   startedAt?: string | null
+  borderless?: boolean
 }) {
   const elapsed = useElapsedSeconds(true, startedAt)
   const effectiveProgress = Math.max(progress || 0, Math.min(88, 10 + Math.floor(elapsed * 2.2)))
@@ -322,7 +202,9 @@ export function AiRenderPreviewStage({
     <div
       role="status"
       aria-live="polite"
-      className="relative aspect-[3/4] w-full rounded-xl overflow-hidden border-2 border-accent-violet bg-sunken shadow-hard flex flex-col items-center justify-center p-5 text-center"
+      className={`relative aspect-[3/4] w-full overflow-hidden bg-sunken flex flex-col items-center justify-center p-5 text-center ${
+        borderless ? '' : 'rounded-xl border-2 border-accent-violet shadow-hard'
+      }`}
     >
       {/* Subtle grid + scan beam */}
       <div className="absolute inset-0 bg-grid-mat opacity-40" aria-hidden />

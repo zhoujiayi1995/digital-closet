@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronDown, Droplets, Loader2, MapPin, RefreshCw, Sun, Thermometer, Wind } from 'lucide-react'
+import { ChevronDown, Droplets, Loader2, RefreshCw, Sun, Thermometer, Wind } from 'lucide-react'
 import { roundTemp } from '../../lib/temperature'
 import { HazardTicks, SprayCross } from '../layout/GraffitiArt'
 import { Skeleton } from '../ui/primitives'
@@ -24,8 +24,7 @@ export interface WeatherCardProps {
   isLoading: boolean
   isFetching?: boolean
   isError: boolean
-  variant?: 'default' | 'compact'
-  defaultExpanded?: boolean
+  expandable?: boolean
   onRetry: () => void
   onOpenCityPicker?: () => void
 }
@@ -41,14 +40,12 @@ export function WeatherCard({
   isLoading,
   isFetching = false,
   isError,
-  variant = 'default',
-  defaultExpanded = false,
+  expandable = false,
   onRetry,
   onOpenCityPicker,
 }: WeatherCardProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded)
+  const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
-  const isCompact = variant === 'compact'
   const displayCity = data?.location?.name || cityName || ''
 
   if (!hasCity && !isLoading && !data) {
@@ -56,9 +53,8 @@ export function WeatherCard({
       <StatusCard
         glyph="locate"
         tones={SETUP_TONES}
-        compact={isCompact}
         title="开启实时温度穿衣参考"
-        body={isCompact ? '设置常驻城市后按今日体感推荐搭配' : '设置常驻城市，自动匹配穿衣温度带'}
+        body="设置常驻城市，自动匹配穿衣温度带"
         action={
           onOpenCityPicker && (
             <button
@@ -75,7 +71,7 @@ export function WeatherCard({
   }
 
   if (isLoading || (isFetching && !data)) {
-    return <LoadingCard compact={isCompact} city={displayCity} />
+    return <LoadingCard city={displayCity} expandable={expandable} />
   }
 
   if (isError || !data) {
@@ -83,7 +79,6 @@ export function WeatherCard({
       <StatusCard
         glyph="alert"
         tones={ERROR_TONES}
-        compact={isCompact}
         title={displayCity ? `${displayCity} · 天气加载失败` : '天气暂时无法加载'}
         body="天气服务暂时繁忙，可点右侧重试"
         action={
@@ -106,31 +101,50 @@ export function WeatherCard({
   const weatherText = data.current?.weather_text || data.today?.weather_text || ''
   const minApparent = roundTemp(data.today?.apparent_temp_min)
   const maxApparent = roundTemp(data.today?.apparent_temp_max)
-  const liveTemp = data.current?.temperature
   const headline = data.advice?.headline || ''
   const badges = buildWeatherBadges(data)
 
-  if (isCompact) {
-    return (
-      <WeatherSurface tones={tones} className="p-3 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <WeatherEmblem glyph={glyph} tones={tones} size="sm" />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-caption font-bold text-fg-secondary">
-              <span className="text-fg truncate">{displayCity || '当前城市'}</span>
-              {weatherText && <span className="shrink-0">· {weatherText}</span>}
-              {isFetching && <Loader2 size={11} className="animate-spin text-accent-fg shrink-0" aria-hidden="true" />}
-            </div>
-            <div className="flex items-center gap-2.5 mt-1 flex-wrap">
-              <TempRange min={minApparent} max={maxApparent} className="text-[22px]" />
-              <BandSticker band={band} text={bandText} />
-            </div>
+  const summary = (
+    <>
+      <div className="flex items-center gap-2.5 min-w-0">
+        <WeatherEmblem glyph={glyph} tones={tones} />
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-caption font-bold text-fg-secondary">
+            <span className="text-fg truncate">{displayCity || '当前城市'}</span>
+            {weatherText && <span className="shrink-0">· {weatherText}</span>}
+            {isFetching && <Loader2 size={11} className="animate-spin text-accent-fg shrink-0" aria-hidden="true" />}
+          </div>
+          <div className="flex items-center gap-2.5 mt-1 flex-wrap">
+            <TempRange min={minApparent} max={maxApparent} />
+            <BandSticker band={band} text={bandText} />
           </div>
         </div>
-        <div className="flex flex-col items-end gap-1.5 shrink-0">
-          {headline && <SprayHeadline text={headline} />}
-          {badges[0] && <WeatherTag badge={badges[0]} />}
+      </div>
+      {(headline || badges[0] || expandable) && (
+        <div className="flex items-center gap-2 shrink-0">
+          {(headline || badges[0]) && (
+            <div className="flex flex-col items-end gap-1.5">
+              {headline && <SprayHeadline text={headline} />}
+              {badges[0] && <WeatherTag badge={badges[0]} />}
+            </div>
+          )}
+          {expandable && (
+            <ChevronDown
+              size={15}
+              strokeWidth={2.6}
+              className={`text-fg-secondary transition-transform duration-200 shrink-0 ${expanded ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          )}
         </div>
+      )}
+    </>
+  )
+
+  if (!expandable) {
+    return (
+      <WeatherSurface tones={tones} className="p-3 flex items-center justify-between gap-3">
+        {summary}
       </WeatherSurface>
     )
   }
@@ -145,51 +159,9 @@ export function WeatherCard({
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
         aria-controls={detailsId}
-        className="w-full p-3.5 text-left rounded-[inherit]"
+        className="w-full p-3 flex items-center justify-between gap-3 text-left rounded-[inherit]"
       >
-        <div className="flex items-center justify-between gap-3 mb-2">
-          <div className="flex items-center gap-1.5 min-w-0 text-caption font-bold text-fg-secondary">
-            <MapPin size={13} strokeWidth={2.5} className="weather-ink-b shrink-0" aria-hidden="true" />
-            <span className="text-fg truncate">{displayCity || '当前城市'}</span>
-            {weatherText && <span className="shrink-0">· {weatherText}</span>}
-            {typeof liveTemp === 'number' && (
-              <span className="font-mono text-[11px] tabular shrink-0">· {Math.round(liveTemp)}°</span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <BandSticker band={band} text={bandText} />
-            <span className="weather-toggle">
-              <ChevronDown
-                size={16}
-                strokeWidth={2.8}
-                className={`transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              />
-            </span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3.5">
-          <WeatherEmblem glyph={glyph} tones={tones} />
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <TempRange min={minApparent} max={maxApparent} className="text-[clamp(28px,8.8vw,34px)]" />
-              <span className="text-[11px] font-bold text-fg-secondary">体感</span>
-              {isFetching && (
-                <Loader2 size={12} strokeWidth={2.4} className="animate-spin text-accent-fg" aria-hidden="true" />
-              )}
-            </div>
-
-            <div className="flex items-center gap-x-2.5 gap-y-1.5 mt-2 flex-wrap">
-              {headline && <SprayHeadline text={headline} />}
-              {badges.map((badge) => (
-                <WeatherTag key={badge.key} badge={badge} />
-              ))}
-            </div>
-          </div>
-        </div>
+        {summary}
       </button>
 
       <AnimatePresence initial={false}>
@@ -202,7 +174,7 @@ export function WeatherCard({
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             className="overflow-hidden"
           >
-            <div className="px-3.5 pb-3.5 pt-1 space-y-3.5">
+            <div className="px-3 pb-3 pt-1 space-y-3">
               <dl className="weather-ticket">
                 {buildMetrics(data).map(({ icon: Icon, label, value }) => (
                   <div key={label} className="weather-ticket-cell">
@@ -283,9 +255,9 @@ function buildMetrics(data: WeatherCurrentData) {
   ]
 }
 
-function TempRange({ min, max, className = '' }: { min: string; max: string; className?: string }) {
+function TempRange({ min, max }: { min: string; max: string }) {
   return (
-    <span className={`weather-temp ${className}`}>
+    <span className="weather-temp text-[22px]">
       {min}
       <span className="weather-temp-sep">~</span>
       {max}°
@@ -315,22 +287,20 @@ function SprayHeadline({ text }: { text: string }) {
 function StatusCard({
   glyph,
   tones,
-  compact,
   title,
   body,
   action,
 }: {
   glyph: WeatherGlyph
   tones: WeatherTones
-  compact: boolean
   title: string
   body: string
   action: ReactNode
 }) {
   return (
-    <WeatherSurface tones={tones} className={`${compact ? 'p-3' : 'p-3.5'} flex items-center justify-between gap-3`}>
+    <WeatherSurface tones={tones} className="p-3 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
-        <WeatherEmblem glyph={glyph} tones={tones} size="sm" />
+        <WeatherEmblem glyph={glyph} tones={tones} />
         <div className="min-w-0">
           <div className="text-body-sm font-extrabold leading-tight">{title}</div>
           <div className="text-caption text-fg-secondary mt-0.5">{body}</div>
@@ -341,41 +311,40 @@ function StatusCard({
   )
 }
 
-/** Mirrors the loaded layout so the page does not jump when data arrives. */
-function LoadingCard({ compact, city }: { compact: boolean; city: string }) {
+/** Mirrors the loaded layout (both columns) so the page does not jump when data arrives. */
+function LoadingCard({ city, expandable }: { city: string; expandable: boolean }) {
   const message = city ? `${city} · 正在同步天气…` : '正在获取今日天气…'
-  const status = (
-    <div className="flex items-center gap-1.5 min-w-0 text-caption font-bold text-fg-secondary">
-      <Loader2 size={13} strokeWidth={2.4} className="animate-spin text-accent-fg shrink-0" aria-hidden="true" />
-      <span className="truncate">{message}</span>
-    </div>
-  )
 
   return (
     <WeatherSurface
       tones={LOADING_TONES}
-      className={`weather-shimmer ${compact ? 'p-3' : 'p-3.5'}`}
+      className="weather-shimmer p-3"
       role="status"
       aria-live="polite"
       aria-label="正在加载今日天气"
     >
-      {!compact && (
-        <div className="flex items-center justify-between gap-3 mb-2 min-h-[28px]">
-          {status}
-          <Skeleton className="h-[24px] w-[52px] -rotate-3 shrink-0" />
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <WeatherEmblem glyph="partly_cloudy_day" tones={LOADING_TONES} className="opacity-50" />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0 text-caption font-bold text-fg-secondary">
+              <Loader2 size={12} strokeWidth={2.4} className="animate-spin text-accent-fg shrink-0" aria-hidden="true" />
+              <span className="truncate">{message}</span>
+            </div>
+            <div className="flex items-center gap-2 mt-1.5" aria-hidden="true">
+              <Skeleton className="h-[24px] w-[76px] rounded-sm" />
+              <span className="inline-block h-[24px] w-[42px] rounded-[5px] -rotate-4 border-[1.5px] border-line skeleton" />
+            </div>
+          </div>
         </div>
-      )}
-      <div className={`flex items-center ${compact ? 'gap-2.5' : 'gap-3.5'}`}>
-        <WeatherEmblem
-          glyph="partly_cloudy_day"
-          tones={LOADING_TONES}
-          size={compact ? 'sm' : 'md'}
-          className="opacity-50"
-        />
-        <div className="min-w-0 flex-1">
-          {compact && status}
-          <Skeleton className={compact ? 'h-[28px] w-[112px] mt-1' : 'h-[34px] w-[148px]'} />
-          {!compact && <Skeleton className="h-[23px] w-[104px] mt-2" />}
+        <div className="flex items-center gap-2 shrink-0" aria-hidden="true">
+          <div className="flex flex-col items-end gap-1.5">
+            <Skeleton className="h-[23px] w-[72px] rounded-sm" />
+            <Skeleton className="h-[18px] w-[48px] rounded-[5px]" />
+          </div>
+          {expandable && (
+            <ChevronDown size={15} strokeWidth={2.6} className="text-fg-tertiary opacity-40 shrink-0" />
+          )}
         </div>
       </div>
     </WeatherSurface>

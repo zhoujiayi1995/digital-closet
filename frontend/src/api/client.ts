@@ -101,6 +101,10 @@ export function getAccessToken() {
   return accessToken
 }
 
+export function hasSessionHint() {
+  return Boolean(accessToken || sessionUserId)
+}
+
 async function rotateCookie(version: number) {
   const rotate = async () => {
     if (version !== sessionVersion) throw new axios.CanceledError('登录状态已变更')

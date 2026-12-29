@@ -4,7 +4,6 @@ export type AiJobType =
   | 'segmentation'
   | 'attribute_recognition'
   | 'outfit_ai_render'
-  | 'ai_styling'
   | 'outfit_cover_render'
   | string
 
@@ -37,13 +36,11 @@ export interface AiJobToast {
 }
 
 const TRACKED_KEY = 'dc:ai_tracked_jobs'
-const LAST_SUGGESTION_KEY = 'dc:ai_last_suggestion'
 
 export const AI_MODEL_JOB_TYPES = new Set<string>([
   'segmentation',
   'attribute_recognition',
   'outfit_ai_render',
-  'ai_styling',
 ])
 
 export function isJobActive(status?: string | null): boolean {
@@ -74,23 +71,6 @@ function writeSessionList(key: string, list: string[]) {
   }
 }
 
-function readSessionString(key: string): string | null {
-  try {
-    return sessionStorage.getItem(key) || null
-  } catch {
-    return null
-  }
-}
-
-function writeSessionString(key: string, value: string | null) {
-  try {
-    if (value) sessionStorage.setItem(key, value)
-    else sessionStorage.removeItem(key)
-  } catch {
-    // ignore storage errors
-  }
-}
-
 function buildToastMessage(job: JobRecord): string {
   const ok = job.status === 'succeeded'
   if (ok && job.result?.skipped) return '单品或处理设置已变化，已跳过本次任务'
@@ -101,8 +81,6 @@ function buildToastMessage(job: JobRecord): string {
       return ok ? 'AI 属性识别已完成，已自动填充信息' : 'AI 属性识别失败，可稍后重试'
     case 'outfit_ai_render':
       return ok ? 'AI 搭配效果图已渲染完成' : 'AI 效果图生成失败，请稍后重试'
-    case 'ai_styling':
-      return ok ? 'AI 搭配方案已生成，点击查看' : 'AI 搭配生成失败，请稍后重试'
     default:
       return ok ? '后台处理已完成' : '后台处理失败'
   }
@@ -112,14 +90,12 @@ interface AiJobState {
   trackedIds: string[]
   jobsById: Record<string, JobRecord>
   toasts: AiJobToast[]
-  lastSuggestionId: string | null
   activeRenderSheetOutfitId: string | null
   resetEpoch: number
   trackJob: (jobId: string, optimistic?: Partial<JobRecord>) => void
   trackJobs: (entries: { id: string; optimistic?: Partial<JobRecord> }[]) => void
   ingestJobs: (jobs: JobRecord[], queriedIds: string[]) => { newlyFinished: JobRecord[]; chainedIds: string[] }
   dismissToast: (id: string) => void
-  setLastSuggestionId: (id: string | null) => void
   setActiveRenderSheetOutfitId: (outfitId: string | null) => void
   clearAll: () => void
 }
@@ -128,7 +104,6 @@ export const useAiJobStore = create<AiJobState>((set, get) => ({
   trackedIds: readSessionList(TRACKED_KEY),
   jobsById: {},
   toasts: [],
-  lastSuggestionId: readSessionString(LAST_SUGGESTION_KEY),
   activeRenderSheetOutfitId: null,
   resetEpoch: 0,
 
@@ -253,21 +228,14 @@ export const useAiJobStore = create<AiJobState>((set, get) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
     })),
 
-  setLastSuggestionId: (id) => {
-    writeSessionString(LAST_SUGGESTION_KEY, id)
-    set({ lastSuggestionId: id })
-  },
-
   setActiveRenderSheetOutfitId: (outfitId) => set({ activeRenderSheetOutfitId: outfitId }),
 
   clearAll: () => {
     writeSessionList(TRACKED_KEY, [])
-    writeSessionString(LAST_SUGGESTION_KEY, null)
     set((state) => ({
       trackedIds: [],
       jobsById: {},
       toasts: [],
-      lastSuggestionId: null,
       activeRenderSheetOutfitId: null,
       resetEpoch: state.resetEpoch + 1,
     }))

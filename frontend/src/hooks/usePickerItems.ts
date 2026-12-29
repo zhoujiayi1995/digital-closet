@@ -2,11 +2,15 @@ import { useQuery } from '@tanstack/react-query'
 import { itemsApi } from '../api'
 import { pickerPages } from '../lib/pickerPages'
 
-interface PickerItem {
+export interface PickerItem {
   id: string
   name: string
   brand?: string
   status: string
+  wear_count?: number
+  last_worn_at?: string | null
+  created_at?: string | null
+  warmth_level?: number | null
   category?: { id: number; name_zh: string; slot: string }
   image_urls?: { thumb?: string; medium?: string }
   image_dimensions?: { w?: number; h?: number }

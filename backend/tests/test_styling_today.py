@@ -91,9 +91,32 @@ async def test_longest_unworn_item_leads_and_result_is_stable_for_the_day():
     assert first["status"] == "ok"
     assert first["outfits"][0]["anchor"]["name"] == "沉睡针织"
     assert "120 天没穿" in first["outfits"][0]["reason"]
+    for outfit in first["outfits"]:
+        assert "体感" not in outfit["reason"]
+        assert "°C" not in outfit["reason"]
+        assert "温度" not in outfit["reason"]
     assert [o["key"] for o in first["outfits"]] == [o["key"] for o in second["outfits"]]
     keys = [o["key"] for o in first["outfits"]]
     assert len(keys) == len(set(keys)) > 1
+
+
+@pytest.mark.asyncio
+async def test_today_reason_omits_weather_for_never_worn_and_recent_anchors():
+    never_worn_items = [
+        _item("新品卫衣", "hoodie", wear_count=0, color="white"),
+        _worn("常穿长裤", "trousers_casual", 1, color="black"),
+    ]
+    res_new = await _service(never_worn_items).today(TODAY)
+    assert res_new["outfits"][0]["reason"] == "「新品卫衣」还没穿过，可以试试这套。"
+
+    recent_only = [
+        _worn("白衬衫", "shirt_casual", 1, color="white"),
+        _worn("黑长裤", "trousers_casual", 2, color="black"),
+    ]
+    res_recent = await _service(recent_only).today(TODAY)
+    assert "体感" not in res_recent["outfits"][0]["reason"]
+    assert "温度" not in res_recent["outfits"][0]["reason"]
+    assert "「" in res_recent["outfits"][0]["reason"]
 
 
 @pytest.mark.asyncio

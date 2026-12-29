@@ -50,6 +50,10 @@ export interface BottomSheetProps {
   initialSnap?: SheetSnap
   /** Close on Escape when this sheet is the topmost active sheet. */
   closeOnEscape?: boolean
+  /** Visual surface accent for the sheet frame. */
+  tone?: 'default' | 'violet'
+  /** Hide the built-in top grab bar when the child header integrates its own handle. */
+  hideHandle?: boolean
   children: (controls: BottomSheetRenderProps) => ReactNode
 }
 
@@ -93,6 +97,8 @@ function SheetBody({
   zClassName = 'z-50',
   initialSnap = 'half',
   closeOnEscape = true,
+  tone = 'default',
+  hideHandle = false,
   onExited,
   children,
 }: SheetBodyProps) {
@@ -279,16 +285,19 @@ function SheetBody({
           aria-modal="true"
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
+          data-tone={tone !== 'default' ? tone : undefined}
           tabIndex={-1}
           style={sizing === 'auto' ? { maxHeight: autoMaxHeight, y } : { height, y }}
           className="sheet-surface pointer-events-auto w-full max-w-[430px] bg-base text-fg border-t-2 sm:border-x-2 border-line-hard rounded-t-[22px] flex flex-col overflow-hidden outline-none"
         >
-          <motion.div
-            {...drag}
-            className="shrink-0 h-5 bg-elevated flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
-          >
-            <span className="w-10 h-1 rounded-full bg-line-strong" aria-hidden="true" />
-          </motion.div>
+          {!hideHandle && (
+            <motion.div
+              {...drag}
+              className="shrink-0 h-5 bg-elevated flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
+            >
+              <span className="w-10 h-1 rounded-full bg-line-strong" aria-hidden="true" />
+            </motion.div>
+          )}
           {children({
             drag,
             expanded: sizing === 'snap' && snap === 'full',

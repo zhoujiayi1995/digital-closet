@@ -65,7 +65,6 @@ export function useGlobalJobMonitor(enabled: boolean) {
     let invOutfits = false
     const itemIds = new Set<string>()
     const outfitIds = new Set<string>()
-    const suggestionIds = new Set<string>()
 
     for (const j of newlyFinished) {
       if (j.job_type === 'segmentation' || j.job_type === 'attribute_recognition') {
@@ -76,8 +75,6 @@ export function useGlobalJobMonitor(enabled: boolean) {
         if (j.target_id) outfitIds.add(j.target_id)
       } else if (j.job_type === 'outfit_cover_render') {
         invOutfits = true
-      } else if (j.job_type === 'ai_styling') {
-        if (j.target_id) suggestionIds.add(j.target_id)
       }
     }
 
@@ -96,9 +93,6 @@ export function useGlobalJobMonitor(enabled: boolean) {
     }
     for (const oid of outfitIds) {
       void qc.invalidateQueries({ queryKey: ['outfit-renders', oid] })
-    }
-    for (const sid of suggestionIds) {
-      void qc.invalidateQueries({ queryKey: ['styling-suggestion', sid] })
     }
   }, [query.data, ingestJobs, qc])
 

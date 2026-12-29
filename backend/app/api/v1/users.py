@@ -24,10 +24,12 @@ from app.deps import (
     styling_provider_dep,
 )
 from app.domain.enums import (
+    DEFAULT_ASSISTANT_THINKING_DEPTH,
     DEFAULT_CANVAS_BACKGROUND,
     STYLE_LABELS,
     ImageKind,
     resolve_canvas_background,
+    resolve_thinking_depth,
 )
 from app.models.item import ImageAsset
 from app.models.user import User, UserProfile, UserSettings
@@ -59,10 +61,10 @@ class ProfilePatch(BaseModel):
     height_cm: int | None = Field(default=None, ge=80, le=250)
     weight_kg: int | None = Field(default=None, ge=20, le=300)
     style_tags: list[str] | None = None
-    city_name: str | None = None
+    city_name: str | None = Field(default=None, max_length=64)
     latitude: Decimal | None = None
     longitude: Decimal | None = None
-    timezone: str | None = None
+    timezone: str | None = Field(default=None, max_length=64)
     onboarding_completed: bool | None = None
 
     @field_validator("nickname", mode="before")
@@ -72,6 +74,16 @@ class ProfilePatch(BaseModel):
             return None
         if isinstance(value, str):
             return value.strip()
+        return value
+
+    @field_validator("city_name", "timezone", mode="before")
+    @classmethod
+    def _clean_optional_text(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
         return value
 
     @field_validator("style_tags")
@@ -99,6 +111,7 @@ class SettingsPatch(BaseModel):
     daily_ai_enabled: bool | None = None
     upload_cloud_mode: Literal["ask", "always", "never"] | None = None
     render_quality: Literal["standard", "high"] | None = None
+    assistant_thinking_depth: Literal["off", "low", "high", "max"] | None = None
 
 
 async def _active_portrait_asset(session: AsyncSession, profile: UserProfile | None) -> ImageAsset | None:
@@ -209,6 +222,12 @@ async def me(
                 if user_settings
                 else "standard"
             ),
+            "assistant_thinking_depth": resolve_thinking_depth(
+                getattr(user_settings, "assistant_thinking_depth", None)
+                if user_settings
+                else None,
+                default=DEFAULT_ASSISTANT_THINKING_DEPTH,
+            ),
         },
         "stats_summary": {
             "total_items": stats["wardrobe"]["total_items"],
@@ -247,7 +266,7 @@ async def ai_quota(
         (
             "chat",
             "对话模型",
-            "衣橱顾问、AI 搭配、识别查重与肖像校验",
+            "衣橱顾问、识别查重与肖像校验",
             f"chat_day:{user.id}",
             int(settings.CHAT_DAILY_LIMIT_PER_USER),
             chat_ready,
@@ -301,9 +320,27 @@ async def patch_profile(
     profile = await session.get(UserProfile, user.id)
     if not profile:
         raise NotFound("PROFILE_NOT_FOUND", "用户档案不存在")
-    for key, value in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    if (
+        "city_name" in updates
+        and updates["city_name"] is None
+        and "latitude" not in updates
+        and "longitude" not in updates
+    ):
+        updates["latitude"] = None
+        updates["longitude"] = None
+        if "timezone" not in updates:
+            updates["timezone"] = None
+    if "latitude" in updates or "longitude" in updates:
+        next_lat = updates["latitude"] if "latitude" in updates else getattr(profile, "latitude", None)
+        next_lon = updates["longitude"] if "longitude" in updates else getattr(profile, "longitude", None)
+        if (next_lat is None) != (next_lon is None):
+            raise ValidationFailed("经纬度必须同时设置或同时清空")
+    for key, value in updates.items():
         setattr(profile, key, value)
     await session.commit()
+    lat = getattr(profile, "latitude", None)
+    lon = getattr(profile, "longitude", None)
     return {
         "ok": True,
         "profile": {
@@ -312,6 +349,10 @@ async def patch_profile(
             "height_cm": profile.height_cm,
             "weight_kg": profile.weight_kg,
             "style_tags": profile.style_tags,
+            "city_name": getattr(profile, "city_name", None),
+            "latitude": float(lat) if lat is not None else None,
+            "longitude": float(lon) if lon is not None else None,
+            "timezone": getattr(profile, "timezone", None),
         },
     }
 

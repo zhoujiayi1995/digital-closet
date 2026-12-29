@@ -29,13 +29,16 @@ from app.core.security import sign_image_url
 from app.domain.categories import CATEGORY_BY_ID, PENDING_CATEGORY_ID, effective_warmth
 from app.domain.colors import COLOR_BY_KEY
 from app.domain.enums import (
+    DEFAULT_ASSISTANT_THINKING_DEPTH,
     MATERIAL_LABELS,
     OCCASION_LABELS,
     SEASON_LABELS,
     SLOT_LABELS,
     STYLE_LABELS,
+    THINKING_DEPTH_VALUES,
     ImageKind,
     ItemStatus,
+    resolve_thinking_depth,
 )
 from app.domain.outfit_rules import (
     compose_outfit_layout,
@@ -50,7 +53,7 @@ from app.models.user import UserProfile
 from app.models.wear_log import WearLog, WearLogItem
 from app.providers.styling.base import StylingProvider, ToolsUnsupportedError
 from app.providers.styling.openai_compatible import _sanitize_text
-from app.services.ai_preferences import require_ai
+from app.services.ai_preferences import assistant_thinking_depth, require_ai
 from app.services.assistant_body import (
     ground_advisor_document,
     legacy_advisor_reply,
@@ -718,6 +721,17 @@ class AssistantService:
         raw_content = str(body.get("content") or "").strip()
         raw_focus = body.get("focused_item_ids") or []
         raw_attachment = body.get("attachment_image_id")
+        raw_thinking_depth = body.get("thinking_depth")
+
+        if raw_thinking_depth is None:
+            thinking_depth = await assistant_thinking_depth(self.session, self.user_id)
+        else:
+            if not isinstance(raw_thinking_depth, str):
+                raise ValidationFailed("思考深度参数无效")
+            cleaned_depth = raw_thinking_depth.strip().lower()
+            if cleaned_depth not in THINKING_DEPTH_VALUES:
+                raise ValidationFailed("思考深度参数无效")
+            thinking_depth = cleaned_depth
 
         if not isinstance(raw_focus, list):
             raise ValidationFailed("focused_item_ids 格式无效")
@@ -764,6 +778,7 @@ class AssistantService:
             "content": content,
             "focused_ids": focused_ids,
             "attachment_asset": attachment_asset,
+            "thinking_depth": thinking_depth,
         }
 
     async def stream_reply(self, prepared: dict) -> AsyncIterator[str]:
@@ -772,6 +787,10 @@ class AssistantService:
         content: str = prepared["content"]
         focused_ids: list[UUID] = prepared["focused_ids"]
         attachment_asset: ImageAsset | None = prepared["attachment_asset"]
+        thinking_depth: str = resolve_thinking_depth(
+            prepared.get("thinking_depth"),
+            default=DEFAULT_ASSISTANT_THINKING_DEPTH,
+        )
 
         # 1. Persist user message immediately so user input is never lost.
         valid_focused: list[Item] = []
@@ -930,7 +949,7 @@ class AssistantService:
                             tools=ASSISTANT_TOOLS if allow_tools_this_round else None,
                             use_vision=bool(vision_b64),
                             temperature=0.6,
-                            thinking=True,
+                            thinking_depth=thinking_depth,
                         ):
                             etype = evt.get("type")
                             if etype == "delta":

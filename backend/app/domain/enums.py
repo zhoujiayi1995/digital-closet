@@ -79,6 +79,35 @@ class OutfitRenderMode(StrEnum):
     MODEL = "model"
 
 
+class ThinkingDepth(StrEnum):
+    OFF = "off"
+    LOW = "low"
+    HIGH = "high"
+    MAX = "max"
+
+
+THINKING_DEPTH_VALUES: tuple[str, ...] = (
+    ThinkingDepth.OFF,
+    ThinkingDepth.LOW,
+    ThinkingDepth.HIGH,
+    ThinkingDepth.MAX,
+)
+DEFAULT_ASSISTANT_THINKING_DEPTH = ThinkingDepth.HIGH
+
+
+def resolve_thinking_depth(
+    value: str | None,
+    *,
+    default: str = DEFAULT_ASSISTANT_THINKING_DEPTH,
+) -> str:
+    cleaned = str(value or "").strip().lower()
+    if cleaned == "none":
+        return ThinkingDepth.OFF
+    if cleaned in THINKING_DEPTH_VALUES:
+        return cleaned
+    return default
+
+
 class Slot(StrEnum):
     TOP = "top"
     BOTTOM = "bottom"

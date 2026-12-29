@@ -20,12 +20,13 @@ import {
 import { useUploadStore } from '../../stores/uploadStore'
 import { AiSpinner } from '../ui/AiLoading'
 import { ItemThumb } from '../ui/primitives'
+import { WearLogEditorSheet, type WearLogEditorDraft } from '../wear/WearLogEditorSheet'
 import { randomStarterLook, resolveStarterLook, type StarterProgress } from '../../lib/starterKit'
 
-export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = true, pending = 0 }: {
+export function StarterGuide({ progress, onUpload, onRecorded, showRecordedLook = true, pending = 0 }: {
   progress: StarterProgress
   onUpload: () => void
-  onWear?: () => void
+  onRecorded?: (message: string) => Promise<void> | void
   showRecordedLook?: boolean
   pending?: number
 }) {
@@ -43,6 +44,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
   const [enablingAi, setEnablingAi] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [pickedIds, setPickedIds] = useState<string[] | null>(null)
+  const [adjustDraft, setAdjustDraft] = useState<WearLogEditorDraft | null>(null)
   const { phase, total, missing, target, combinations, hasDress } = progress
   const showAiOptIn = Boolean(
     me &&
@@ -61,9 +63,15 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
     const next = randomStarterLook(poolItems, look.map((item) => item.id))
     setPickedIds(next.length ? next.map((item) => item.id) : null)
   }
-  const recommend = () => navigate('/styling?mode=ai', { state: { guideFrom: from } })
   const mix = () => navigate('/styling', { state: { guideFrom: from } })
-  const adjust = onWear ?? (() => navigate('/?pick=items'))
+  const adjust = () => {
+    setAdjustDraft({
+      mode: 'customize',
+      wornDate: today,
+      logType: 'actual',
+      initialItems: look,
+    })
+  }
 
   async function record() {
     if (!look.length || saving) return
@@ -79,12 +87,14 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
     }
   }
 
-  async function finish() {
+  async function finish(goHome = false) {
+    if (saving) return
     setSaving(true)
     setError('')
     try {
       await meApi.patchProfile({ onboarding_completed: true })
       await refetch()
+      if (goHome && from !== '/') navigate('/')
     } catch {
       setError('引导设置未保存，请重试')
     } finally {
@@ -131,16 +141,16 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
       id: 'grow', label: '换搭', icon: swap ? Shuffle : Camera,
       title: swap ? '试试新组合' : '第一套穿搭已记录',
       hint: swap
-        ? '已有 ' + combinations + ' 种基础组合，再加 ' + (target - total) + ' 件可按场合推荐。'
+        ? '已有 ' + combinations + ' 种基础组合，再加 ' + (target - total) + ' 件开启每日穿搭推荐。'
         : (hasDress ? '再添一件连体装，或一套上装和下装' : '再添一件上装或下装') + '，就能换着搭。',
       action: swap ? '换一套看看' : '继续添加',
       run: swap ? shuffleLook : onUpload,
     },
     {
       id: 'explore', label: '推荐', icon: Layers,
-      title: '选个场合，试试搭配推荐',
-      hint: '已录入 ' + total + ' 件。选好日期和场合，就能用自己的衣服生成搭配。',
-      action: '挑一套搭配', run: recommend,
+      title: '衣橱就绪，开启今日推荐',
+      hint: '已录入 ' + total + ' 件。完成入门后，首页每天会按天气和场合为你挑好穿搭。',
+      action: '开启今日推荐', run: () => finish(true),
     },
   ]
   const stepIndex = steps.findIndex((s) => s.id === (pending ? 'collect' : phase))
@@ -199,7 +209,7 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
         <div className="flex justify-around text-caption">
           <button className="btn-text" onClick={adjust}>调整单品</button>
           {swap && <button type="button" className="btn-text" onClick={shuffleLook}>换一套</button>}
-          {total >= target && <button className="btn-text" onClick={recommend}>按场合推荐</button>}
+          {total >= target && <button type="button" className="btn-text" onClick={() => void finish(true)}>开启今日推荐</button>}
         </div>
       )}
       {!pending && phase === 'grow' && (
@@ -207,6 +217,11 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
           {swap && <button className="btn-text" onClick={onUpload}>继续添加</button>}
           <button className="btn-text" onClick={mix}>快速试搭</button>
           <button className="btn-text" onClick={() => setCollapsed(true)}>稍后再说</button>
+        </div>
+      )}
+      {!pending && phase === 'explore' && (
+        <div className="flex justify-around text-caption">
+          <button className="btn-text" onClick={mix}>去灵感试搭</button>
         </div>
       )}
       {showAiOptIn && (
@@ -249,11 +264,19 @@ export function StarterGuide({ progress, onUpload, onWear, showRecordedLook = tr
           <Sparkles size={14} strokeWidth={2.2} className="text-accent-violet shrink-0" aria-hidden />
           <span>
             <strong className="text-fg">已开启云端 AI</strong> ·{' '}
-            {hasCloudUploadAi(caps) ? '上传将自动抠图并识别品类' : '已解锁 AI 搭配与顾问'}
+            {hasCloudUploadAi(caps) ? '上传将自动抠图并识别品类' : '已解锁 AI 衣橱顾问'}
           </span>
         </div>
       )}
       {error && <p role="alert" className="text-danger text-caption">{error}</p>}
+      <WearLogEditorSheet
+        draft={adjustDraft}
+        onClose={() => setAdjustDraft(null)}
+        onSaved={async (msg) => {
+          setPickedIds(null)
+          await onRecorded?.(msg)
+        }}
+      />
     </section>
   )
 }

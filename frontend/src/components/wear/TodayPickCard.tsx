@@ -1,15 +1,17 @@
 import { extractApiError } from '../../lib/apiError'
-import { useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Check, RefreshCw } from 'lucide-react'
-import { stylingApi, wearApi } from '../../api'
+import { Check, Loader2, Pencil, RefreshCw, Shirt } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { wearApi } from '../../api'
+import { collectOutfitPreloadUrls, todayPickQueryOptions } from '../../lib/homeQuery'
 import { SLOT_BY_KEY, type SlotDef } from '../../lib/slots'
-import { formatTempRange } from '../../lib/temperature'
 import type { PlacedLayoutLayer } from '../../lib/outfitLayout'
+import { useThemeStore } from '../../stores/themeStore'
+import { TodayPickSkeleton } from '../home/HomeSkeletons'
 import { OutfitCollagePreview, type CollageItemLike } from '../outfit/OutfitCollagePreview'
-import { Skeleton, SortSelect } from '../ui/primitives'
-import { BandSticker } from '../weather/BandSticker'
+import { SortSelect } from '../ui/primitives'
 
 interface TodayOutfit {
   key: string
@@ -37,20 +39,23 @@ const OCCASIONS = [
 ]
 
 const NOTE_TEXT: Record<string, string> = {
-  missing_outer: '今天需要外套，衣橱里还没有厚度合适的',
-  warmth_stretched: '其中有单品的厚薄和今天的温度略有偏差',
+  missing_outer: '衣橱里暂缺合适厚薄的外套',
+  warmth_stretched: '部分单品厚薄略有偏差',
 }
 
 export function TodayPickCard({
   date,
   onAdopted,
+  onCustomize,
   onSetCity,
 }: {
   date: string
   onSetCity: () => void
+  onCustomize?: (draft: { items: CollageItemLike[]; occasions: string[] }) => void
   onAdopted: (message: string) => Promise<void> | void
 }) {
   const navigate = useNavigate()
+  const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const [occasion, setOccasion] = useState<string | undefined>()
   const [index, setIndex] = useState(0)
   const [saving, setSaving] = useState(false)
@@ -60,13 +65,47 @@ export function TodayPickCard({
 
   // Lives under ['items'] so every wardrobe change refreshes the recommendation.
   const pick = useQuery<TodayPick>({
-    queryKey: ['items', 'today-pick', date, occasion],
-    queryFn: () => stylingApi.today(date, occasion),
+    ...todayPickQueryOptions(date, occasion),
+    placeholderData: keepPreviousData,
   })
+  const hadCachedPickRef = useRef(Boolean(pick.data))
   const data = pick.data
+  const isSwitchingOccasion = pick.isPlaceholderData
   const needsStarter = data?.status === 'not_enough_items'
 
-  if (pick.isLoading) return <Skeleton className="h-[300px] w-full rounded-xl" />
+  // Preload alternate outfits during idle time so tapping "换一套" swaps instantaneously.
+  useEffect(() => {
+    if (!data || data.status !== 'ok' || data.outfits.length <= 1) return
+    const urls = collectOutfitPreloadUrls(data.outfits, index, effectiveTheme, [data.occasion])
+    if (!urls.length) return
+    let cancelled = false
+    const preload = () => {
+      if (cancelled) return
+      for (const url of urls) {
+        const img = new Image()
+        img.decoding = 'async'
+        img.src = url
+      }
+    }
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+      cancelIdleCallback?: (id: number) => void
+    }
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(preload, { timeout: 600 })
+      return () => {
+        cancelled = true
+        win.cancelIdleCallback?.(idleId)
+      }
+    }
+    const timer = window.setTimeout(preload, 120)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [data, index, effectiveTheme])
+
+  if (pick.isLoading) return <TodayPickSkeleton />
   if (pick.isError || !data) {
     return (
       <Message
@@ -109,10 +148,11 @@ export function TodayPickCard({
     )
   }
 
+  const activeOccasion = occasion ?? data.occasion
   const occasionSelect = (
     <SortSelect
       ariaLabel="今天的场合"
-      value={data.occasion}
+      value={activeOccasion}
       onChange={(value) => {
         setOccasion(value)
         setIndex(0)
@@ -122,17 +162,13 @@ export function TodayPickCard({
       align="right"
     />
   )
-  const temp = data.weather
-    ? formatTempRange(data.weather.apparent_temp_min, data.weather.apparent_temp_max)
-    : ''
-
   if (!data.outfits.length) {
     return (
       <Message
-        title={`衣橱里凑不出适合 ${temp} 的一套`}
+        title="衣橱里暂时凑不出一套"
         body={
           data.missing_slots.length
-            ? `没有适合今天温度的${slotNames(data.missing_slots)}。如果已经有了，检查一下厚薄设置`
+            ? `还缺合适厚薄的${slotNames(data.missing_slots)}，可检查一下厚薄设置`
             : '检查一下单品的部位和厚薄设置'
         }
         action="看看衣橱"
@@ -142,9 +178,10 @@ export function TodayPickCard({
   }
 
   const outfit = data.outfits[index % data.outfits.length]
+  const busy = saving || isSwitchingOccasion
 
   async function adopt() {
-    if (savingRef.current) return
+    if (savingRef.current || isSwitchingOccasion) return
     savingRef.current = true
     setSaving(true)
     setError('')
@@ -165,25 +202,58 @@ export function TodayPickCard({
   }
 
   return (
-    <article className="sticker-card p-3.5 space-y-3">
+    <motion.article
+      initial={hadCachedPickRef.current ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+      aria-busy={isSwitchingOccasion || undefined}
+      className="sticker-card p-3.5 space-y-3"
+    >
       <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-caption font-bold text-fg-secondary">
-          <span className="whitespace-nowrap">按今天</span>
-          <BandSticker band={data.weather?.temperature_band} text={data.weather?.temperature_band_text} />
-          <span className="hidden min-[360px]:inline">挑的</span>
+        <div className="min-w-0 flex items-center gap-2">
+          <span className="sticker-badge sticker-badge-acid -rotate-2 shrink-0">
+            <Shirt size={12} strokeWidth={2.5} aria-hidden />
+            <span>今日推荐</span>
+          </span>
+          {data.outfits.length > 1 && (
+            <span
+              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-sunken border border-line-strong font-mono text-[11px] font-bold tabular shrink-0"
+              aria-label={`第 ${(index % data.outfits.length) + 1} 套，共 ${data.outfits.length} 套`}
+            >
+              <span className="text-fg font-extrabold">{(index % data.outfits.length) + 1}</span>
+              <span className="text-fg-secondary">/</span>
+              <span className="text-fg-secondary">{data.outfits.length}</span>
+            </span>
+          )}
+          {isSwitchingOccasion && (
+            <Loader2
+              size={13}
+              strokeWidth={2.4}
+              className="animate-spin text-accent-fg shrink-0"
+              aria-label="正在切换场合推荐"
+            />
+          )}
         </div>
         {occasionSelect}
       </div>
       <div className="flex gap-3.5">
         <OutfitCollagePreview
-          key={outfit.key}
+          key={`collage-${outfit.key}`}
           items={outfit.items}
           background={outfit.suggested_background}
           layers={outfit.suggested_layers}
           occasions={[data.occasion]}
+          priority
+          refreshing={isSwitchingOccasion}
           className="w-[46%] shrink-0 self-start"
         />
-        <div className="min-w-0 flex-1 space-y-2.5">
+        <motion.div
+          key={`copy-${outfit.key}`}
+          initial={hadCachedPickRef.current && index === 0 ? false : { opacity: 0.45 }}
+          animate={{ opacity: isSwitchingOccasion ? 0.55 : 1 }}
+          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+          className="min-w-0 flex-1 space-y-2.5"
+        >
           <p className="text-body-sm font-bold leading-snug">{outfit.reason}</p>
           <ul className="space-y-1">
             {outfit.items.map((i) => (
@@ -205,29 +275,46 @@ export function TodayPickCard({
               </p>
             ) : null,
           )}
-        </div>
+        </motion.div>
       </div>
       {error && (
         <p role="alert" className="text-caption font-bold text-danger">
           {error}
         </p>
       )}
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="flex items-center gap-2">
         <button
           type="button"
-          className="btn-ghost min-h-[44px]"
-          disabled={saving || data.outfits.length < 2}
+          className="btn-ghost min-h-[44px] px-3 shrink-0"
+          aria-label={data.outfits.length < 2 ? '只有这一套，暂无其他推荐' : '换一套推荐'}
+          disabled={busy || data.outfits.length < 2}
           onClick={() => setIndex((i) => (i + 1) % data.outfits.length)}
         >
-          <RefreshCw size={15} strokeWidth={2.2} />
-          {data.outfits.length < 2 ? '只有这一套' : '换一套'}
+          <RefreshCw size={15} strokeWidth={2.2} aria-hidden />
+          <span>换一套</span>
         </button>
-        <button type="button" className="btn-primary min-h-[44px]" disabled={saving} onClick={() => void adopt()}>
-          <Check size={16} strokeWidth={2.5} />
-          {saving ? '记录中' : '就穿这套'}
+        {onCustomize && (
+          <button
+            type="button"
+            className="btn-ghost min-h-[44px] px-3 shrink-0"
+            disabled={busy}
+            onClick={() => onCustomize({ items: outfit.items, occasions: [data.occasion] })}
+          >
+            <Pencil size={15} strokeWidth={2.2} aria-hidden />
+            <span>微调</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn-primary flex-1 min-h-[44px] px-3"
+          disabled={busy}
+          onClick={() => void adopt()}
+        >
+          <Check size={16} strokeWidth={2.5} aria-hidden />
+          <span>{saving ? '记录中' : '就穿这套'}</span>
         </button>
       </div>
-    </article>
+    </motion.article>
   )
 }
 

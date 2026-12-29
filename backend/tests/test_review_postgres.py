@@ -1093,6 +1093,58 @@ async def test_cloud_defaults_and_disabled_background_cannot_resume_silently(db)
         assert not settings.daily_ai_enabled
 
 
+@pytest.mark.parametrize("state", ["unsaved", "matching", "edited", "deleted", "missing"])
+async def test_advisor_wear_records_card_items_and_only_links_matching_outfit(db, state):
+    from app.models.outfit import OutfitLayer
+    from app.models.wear_log import WearLog
+    from app.services.wear_log_service import WearLogService
+
+    sessions, cfg, uid, shirt = db
+    pants, replacement = uuid4(), uuid4()
+    async with sessions() as session:
+        session.add_all([
+            Item(id=pants, user_id=uid, category_id=211, status="active", name="长裤"),
+            Item(id=replacement, user_id=uid, category_id=111, status="active", name="黑衬衫"),
+        ])
+        await session.flush()
+        outfit = Outfit(
+            user_id=uid, name="画册搭配",
+            layers=[
+                OutfitLayer(item_id=iid, z_index=z, pos_x=0, pos_y=0, width=100, height=100)
+                for z, iid in enumerate([shirt, pants])
+            ],
+        )
+        session.add(outfit)
+        await session.commit()
+        body = {
+            "worn_date": "2020-06-12", "log_type": "actual",
+            "item_ids": [str(pants), str(shirt)], "occasions": ["commute"],
+        }
+        if state != "unsaved":
+            body["matching_outfit_id"] = str(uuid4() if state == "missing" else outfit.id)
+        if state == "edited":
+            outfit.layers[0].item_id = replacement
+        if state == "deleted":
+            outfit.deleted_at = datetime.now(UTC)
+        await session.commit()
+
+        svc = WearLogService(session, cfg, None, uid)
+        result = await svc.create(body)
+        log = await session.get(WearLog, UUID(result["id"]))
+        assert {row.item_id for row in log.items} == {shirt, pants}
+        assert log.occasions == ["commute"]
+        assert log.outfit_id == (outfit.id if state == "matching" else None)
+        expected = (1, date(2020, 6, 12)) if state == "matching" else (0, None)
+        assert (outfit.wear_count, outfit.last_worn_at) == expected
+        for iid in (shirt, pants):
+            item = await session.get(Item, iid)
+            assert (item.wear_count, item.last_worn_at) == (1, date(2020, 6, 12))
+        assert (await session.get(Item, replacement)).wear_count == 0
+        with pytest.raises(AppError) as dup:
+            await svc.create(body)
+        assert dup.value.code == "DUPLICATE_WEAR_LOG"
+
+
 async def test_outfit_last_worn_reverts_on_deletion(db):
     from app.models.outfit import OutfitLayer
     from app.services.wear_log_service import WearLogService
@@ -2001,3 +2053,70 @@ async def test_clear_user_data_wipes_all_records_preserves_account_portrait_and_
                 "images": 0,
             },
         }
+
+
+async def test_wear_log_update_syncs_items_and_detaches_outfit(db):
+    from app.models.outfit import OutfitLayer
+    from app.services.wear_log_service import WearLogService
+
+    sessions, cfg, uid, iid = db
+    pants_id = uuid4()
+    shoes_id = uuid4()
+    async with sessions() as session:
+        session.add_all(
+            [
+                Item(id=pants_id, user_id=uid, category_id=211, status="active", name="工装裤"),
+                Item(id=shoes_id, user_id=uid, category_id=511, status="active", name="德训鞋"),
+            ]
+        )
+        outfit = Outfit(
+            user_id=uid,
+            name="通勤基础",
+            layers=[
+                OutfitLayer(item_id=iid, z_index=0, pos_x=0, pos_y=0, width=100, height=100),
+                OutfitLayer(item_id=pants_id, z_index=1, pos_x=0, pos_y=0, width=100, height=100),
+            ],
+        )
+        session.add(outfit)
+        await session.commit()
+
+        svc = WearLogService(session, cfg, None, uid)
+        earlier = await svc.create({"worn_date": "2020-06-10", "log_type": "actual", "outfit_id": str(outfit.id)})
+        latest = await svc.create({"worn_date": "2020-06-12", "log_type": "actual", "outfit_id": str(outfit.id)})
+        assert (outfit.wear_count, outfit.last_worn_at) == (2, date(2020, 6, 12))
+
+        # No-op edit keeps outfit link intact and succeeds without duplicate error
+        noop = await svc.update(UUID(latest["id"]), {"item_ids": [str(pants_id), str(iid)]})
+        assert noop["outfit_id"] == str(outfit.id)
+
+        # Replacing pants with shoes detaches outfit_id and updates every affected item + outfit
+        edited = await svc.update(UUID(latest["id"]), {"item_ids": [str(iid), str(shoes_id)]})
+        assert edited["outfit_id"] is None
+        assert {it["id"] for it in edited["items"]} == {str(iid), str(shoes_id)}
+
+        top_item = await session.get(Item, iid)
+        pants_item = await session.get(Item, pants_id)
+        shoes_item = await session.get(Item, shoes_id)
+        assert (top_item.wear_count, top_item.last_worn_at) == (2, date(2020, 6, 12))
+        assert (pants_item.wear_count, pants_item.last_worn_at) == (1, date(2020, 6, 10))
+        assert (shoes_item.wear_count, shoes_item.last_worn_at) == (1, date(2020, 6, 12))
+        assert (outfit.wear_count, outfit.last_worn_at) == (1, date(2020, 6, 10))
+        assert len(outfit.layers) == 2
+
+        # Duplicate check against another actual log on the same day still triggers unless forced
+        second_same_day = await svc.create({"worn_date": "2020-06-12", "log_type": "actual", "item_ids": [str(pants_id)]})
+        with pytest.raises(AppError) as dup:
+            await svc.update(UUID(second_same_day["id"]), {"item_ids": [str(iid), str(shoes_id)]})
+        assert dup.value.code == "DUPLICATE_WEAR_LOG"
+
+        # Editing a planned log never changes actual counts
+        assert (pants_item.wear_count, pants_item.last_worn_at) == (2, date(2020, 6, 12))
+        plan = await svc.create({"worn_date": "2020-06-20", "log_type": "planned", "item_ids": [str(iid)]})
+        await svc.update(UUID(plan["id"]), {"item_ids": [str(iid), str(pants_id)]})
+        assert (pants_item.wear_count, pants_item.last_worn_at) == (2, date(2020, 6, 12))
+
+        # Cleanup check: suggestions/calendar brief exposes slot
+        cal = await svc.calendar(date(2020, 6, 12), date(2020, 6, 12))
+        edited_brief = next(l for l in cal["days"][0]["logs"] if l["id"] == latest["id"])
+        assert {it["slot"] for it in edited_brief["items"]} == {"top", "shoes"}
+        assert earlier["id"] != latest["id"]

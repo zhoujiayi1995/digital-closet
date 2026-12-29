@@ -93,10 +93,12 @@ test('AI render sheet aligns with CityPickerModal BottomSheet, keeps equal mode 
   const primitivesSrc = readFileSync(resolve(process.cwd(), 'src/components/ui/primitives.tsx'), 'utf-8')
   const groupIdx = src.indexOf('aria-label="效果图模式"')
   assert.notEqual(groupIdx, -1, 'expected mode switcher group in CanvasPage.tsx')
-  const snippet = src.slice(groupIdx, groupIdx + 900)
-  assert.equal(snippet.includes("mode === 'flatlay' ? 'chip-on' : ''"), true)
-  assert.equal(snippet.includes("mode === 'model' ? 'chip-on' : ''"), true)
-  assert.equal(snippet.includes('chip-violet-on'), false)
+  const controls = src.slice(groupIdx, src.indexOf('className="btn-violet w-full"', groupIdx))
+  assert.equal(controls.includes("mode === 'flatlay' ? 'chip-violet-on' : ''"), true)
+  assert.equal(controls.includes("mode === 'model' ? 'chip-violet-on' : ''"), true)
+  assert.equal(controls.includes("!activePreset ? 'chip-violet-on' : ''"), true)
+  assert.equal(controls.includes("selected ? 'chip-violet-on' : ''"), true)
+  assert.equal(controls.match(/className="settings-switch"\s+data-tone="violet"/g)?.length, 2)
   assert.equal(src.includes('scene_hint'), false)
   assert.equal(src.includes('<BottomSheet'), true)
   assert.equal(src.includes('ariaLabelledBy="ai-render-sheet-title"'), true)
@@ -116,6 +118,13 @@ test('AI render sheet aligns with CityPickerModal BottomSheet, keeps equal mode 
   assert.equal(src.includes('已停用肖像'), false)
   assert.equal(src.includes('含个人肖像'), false)
   assert.equal(src.includes('取消勾选则使用通用模特'), false)
+  assert.equal(src.includes('本人上身'), false)
+  assert.equal(src.includes('border-accent-violet'), true)
+  assert.equal(src.includes('data-tone="violet"'), true)
+  assert.equal(src.includes('aria-label="已生成效果图切换"'), true)
+  assert.equal(src.includes('已生成记录 ('), false)
+  assert.equal(src.includes('点缩略图预览并切换封面'), false)
+  assert.equal(src.includes('color-mix(in_srgb,var(--accent-violet)_55%'), false)
   assert.equal(primitivesSrc.includes('relative isolate ${surfaceClass}'), true)
 })
 
@@ -227,11 +236,11 @@ test('outfit render toasts stay visible on canvas when render sheet is closed an
   assert.equal(shouldSuppressJobToast(toast, '/outfits', '', 'outfit-1'), false)
 
   assert.equal(
-    shouldSuppressJobToast({ jobType: 'ai_styling', targetId: 'sug-1' }, '/styling', '', null),
+    shouldSuppressJobToast({ jobType: 'segmentation', targetId: 'item-1' }, '/wardrobe', '', null),
     true,
   )
   assert.equal(
-    shouldSuppressJobToast({ jobType: 'ai_styling', targetId: 'sug-1' }, '/outfits', '', null),
+    shouldSuppressJobToast({ jobType: 'segmentation', targetId: 'item-1' }, '/outfits', '', null),
     false,
   )
 

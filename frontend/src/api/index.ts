@@ -6,6 +6,7 @@ import api, {
   refreshAccessToken,
   updateAccessToken,
 } from './client'
+import type { ThinkingDepth } from '../lib/thinkingDepth'
 
 export const authApi = {
   register: (body: { email: string; password: string; nickname?: string }) =>
@@ -163,6 +164,8 @@ async function writeWear(send: (force: boolean) => Promise<{ data: unknown }>, f
 
 export const wearApi = {
   create: (body: object, force = false) => writeWear((again) => api.post(`/wear-logs?force=${again}`, body), force),
+  update: (id: string, body: object, force = false) =>
+    writeWear((again) => api.patch(`/wear-logs/${id}?force=${again}`, body), force),
   confirm: (id: string) => writeWear((again) => api.post(`/wear-logs/${id}/confirm?force=${again}`)),
   remove: (id: string) => writeWear(() => api.delete(`/wear-logs/${id}`)),
   suggestions: (date: string) => api.get('/wear-logs/suggestions', { params: { date } }).then((r) => r.data),
@@ -179,11 +182,6 @@ export const statsApi = {
 export const stylingApi = {
   today: (date: string, occasion?: string) =>
     api.get('/styling/today', { params: { date, occasion } }).then((r) => r.data),
-  suggest: (body: object) => api.post('/styling/suggest', body).then((r) => r.data),
-  get: (id: string) => api.get(`/styling/suggestions/${id}`).then((r) => r.data),
-  adopt: (sid: string, oid: string, body: object) =>
-    api.post(`/styling/suggestions/${sid}/outfits/${oid}/adopt`, body).then((r) => r.data),
-  feedback: (body: object) => api.post('/styling/feedback', body).then((r) => r.data),
 }
 
 export const jobsApi = {
@@ -319,7 +317,12 @@ export const assistantApi = {
     api.post(`/assistant/messages/${messageId}/notes/${proposalIndex}/dismiss`).then((r) => r.data),
   streamMessage: async (
     sessionId: string,
-    body: { content: string; focused_item_ids?: string[]; attachment_image_id?: string | null },
+    body: {
+      content: string
+      focused_item_ids?: string[]
+      attachment_image_id?: string | null
+      thinking_depth?: ThinkingDepth
+    },
     handlers: AssistantStreamHandlers,
     signal?: AbortSignal,
   ) => {

@@ -11,7 +11,16 @@ import httpx
 import structlog
 
 from app.config import Settings
-from app.domain.enums import MATERIAL_LABELS, OCCASION_LABELS, SEASON_LABELS, SLOT_LABELS, STYLE_LABELS
+from app.domain.enums import (
+    DEFAULT_ASSISTANT_THINKING_DEPTH,
+    MATERIAL_LABELS,
+    OCCASION_LABELS,
+    SEASON_LABELS,
+    SLOT_LABELS,
+    STYLE_LABELS,
+    ThinkingDepth,
+    resolve_thinking_depth,
+)
 from app.providers.styling.base import StylingProvider, StylingRequest, StylingResult, ToolsUnsupportedError
 
 logger = structlog.get_logger(__name__)
@@ -318,6 +327,7 @@ class OpenAICompatibleProvider(StylingProvider):
         temperature: float = 0.6,
         timeout_seconds: float | None = None,
         thinking: bool = False,
+        thinking_depth: str | None = None,
     ) -> AsyncIterator[dict]:
         base_url = self.settings.effective_vision_base_url if use_vision else self.settings.STYLING_BASE_URL
         api_key = self.settings.effective_vision_api_key if use_vision else self.settings.STYLING_API_KEY
@@ -325,12 +335,32 @@ class OpenAICompatibleProvider(StylingProvider):
         if not api_key:
             raise RuntimeError("STYLING_API_KEY missing")
 
+        effective_depth: str | None
+        if thinking_depth is not None:
+            effective_depth = resolve_thinking_depth(
+                thinking_depth,
+                default=DEFAULT_ASSISTANT_THINKING_DEPTH,
+            )
+        elif thinking:
+            effective_depth = ThinkingDepth.LOW
+        else:
+            effective_depth = None
+
+        default_total = max(60, self.settings.STYLING_TIMEOUT)
+        read_timeout = 90.0
+        if effective_depth == ThinkingDepth.HIGH:
+            default_total = max(120, default_total)
+            read_timeout = 120.0
+        elif effective_depth == ThinkingDepth.MAX:
+            default_total = max(180, default_total)
+            read_timeout = 180.0
+
         url = base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {api_key}"}
         timeout = httpx.Timeout(
-            float(timeout_seconds if timeout_seconds is not None else max(60, self.settings.STYLING_TIMEOUT)),
+            float(timeout_seconds if timeout_seconds is not None else default_total),
             connect=15.0,
-            read=90.0,
+            read=read_timeout,
         )
 
         payload: dict = {
@@ -343,9 +373,7 @@ class OpenAICompatibleProvider(StylingProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
-        if thinking:
-            payload["thinking"] = {"type": "enabled"}
-            payload["reasoning_effort"] = "low"
+        has_thinking = _apply_thinking_payload(payload, effective_depth)
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             async for evt in self._stream_once(
@@ -355,7 +383,7 @@ class OpenAICompatibleProvider(StylingProvider):
                 payload,
                 model_name,
                 allow_retry_stream_opts=True,
-                allow_retry_thinking=thinking,
+                allow_retry_thinking=has_thinking,
             ):
                 yield evt
 
@@ -390,7 +418,7 @@ class OpenAICompatibleProvider(StylingProvider):
                     ):
                         yield evt
                     return
-                if allow_retry_thinking and payload.get("thinking") and any(
+                if allow_retry_thinking and ("thinking" in payload or "reasoning_effort" in payload) and any(
                     tok in body_lower for tok in ("thinking", "reasoning_effort", "reasoning")
                 ):
                     retry_payload = {
@@ -618,6 +646,19 @@ class OpenAICompatibleProvider(StylingProvider):
         data = _extract_json(raw) or {}
         outfits = data.get("outfits")
         return list(outfits) if isinstance(outfits, list) else []
+
+
+def _apply_thinking_payload(payload: dict, thinking_depth: str | None) -> bool:
+    if thinking_depth is None:
+        return False
+    depth = resolve_thinking_depth(thinking_depth, default=DEFAULT_ASSISTANT_THINKING_DEPTH)
+    if depth == ThinkingDepth.OFF:
+        payload["thinking"] = {"type": "disabled"}
+        payload.pop("reasoning_effort", None)
+        return True
+    payload["thinking"] = {"type": "enabled"}
+    payload["reasoning_effort"] = depth
+    return True
 
 
 def _sanitize_text(text: str, max_len: int) -> str:

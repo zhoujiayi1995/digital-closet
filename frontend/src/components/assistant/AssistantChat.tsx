@@ -1,27 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { createPortal } from 'react-dom'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { motion } from 'framer-motion'
 import {
   AlertCircle,
   BookOpen,
+  Brain,
   Check,
+  ChevronDown,
   History,
   ImagePlus,
   Palette,
-  Plus,
   RefreshCw,
   Save,
   SendHorizontal,
   Shirt,
   Sparkles,
   Square,
+  SquarePen,
   Wrench,
   X,
 } from 'lucide-react'
-import { assistantApi, dictApi, itemsApi, notesApi } from '../../api'
+import { assistantApi, dictApi, itemsApi, meApi, wearApi } from '../../api'
 import { currentSession } from '../../api/client'
+import { useClosetDay } from '../../hooks/useClosetDay'
 import { useMe } from '../../hooks/useMe'
 import { useDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useCanvasStore } from '../../stores/canvasStore'
@@ -29,6 +33,13 @@ import type { AdvisorAttachment, AdvisorIntent } from '../../lib/advisorIntent'
 import { extractApiError } from '../../lib/apiError'
 import { compressImage } from '../../lib/image'
 import { resolveBackdropKey, type PlacedLayoutLayer } from '../../lib/outfitLayout'
+import {
+  DEFAULT_ASSISTANT_THINKING_DEPTH,
+  THINKING_DEPTH_OPTIONS,
+  resolveThinkingDepth,
+  thinkingDepthOption,
+  type ThinkingDepth,
+} from '../../lib/thinkingDepth'
 import { AiSpinner } from '../ui/AiLoading'
 import { ItemThumb, Skeleton } from '../ui/primitives'
 import { OutfitCollagePreview, type CollageItemLike } from '../outfit/OutfitCollagePreview'
@@ -105,6 +116,7 @@ export default function AssistantChat({
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { data: me } = useMe()
+  const today = useClosetDay()
   const resetCanvas = useCanvasStore((s) => s.reset)
   const setCanvasMeta = useCanvasStore((s) => s.setMeta)
   const addCanvasLayer = useCanvasStore((s) => s.addLayer)
@@ -123,19 +135,23 @@ export default function AssistantChat({
   const [sessionsOpen, setSessionsOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false)
+  const [pendingThinkingDepth, setPendingThinkingDepth] = useState<ThinkingDepth | null>(null)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
   const [savingOutfitKey, setSavingOutfitKey] = useState<string | null>(null)
+  const [wearingOutfitKey, setWearingOutfitKey] = useState<string | null>(null)
+  const [wornOutfitKeys, setWornOutfitKeys] = useState<string[]>([])
   const [noteBusyKey, setNoteBusyKey] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
   const expectedReply = useRef<string | null>(null)
+  const thinkingSyncSeq = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const handledIntentRef = useRef<AdvisorIntent | null>(null)
 
   const capsQ = useQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
-  const notesQ = useQuery({ queryKey: ['wardrobe-notes'], queryFn: () => notesApi.list() })
   const daily = useDailySuggestions({ enabled: true })
   const sessionsQ = useQuery({
     queryKey: ['assistant-sessions'],
@@ -151,6 +167,17 @@ export default function AssistantChat({
   const assistantConfigured = Boolean(capsQ.data?.assistant_enabled)
   const visionEnabled = Boolean(aiEnabled && capsQ.data?.assistant_vision_enabled)
   const canSend = aiEnabled && assistantConfigured
+  const savedThinkingDepth = resolveThinkingDepth(
+    me?.settings?.assistant_thinking_depth,
+    DEFAULT_ASSISTANT_THINKING_DEPTH,
+  )
+  const thinkingDepth = pendingThinkingDepth ?? savedThinkingDepth
+  const activeDepthOption = thinkingDepthOption(thinkingDepth)
+
+  useEffect(() => {
+    thinkingSyncSeq.current += 1
+    setPendingThinkingDepth(null)
+  }, [me?.id])
 
   // Hydrate messages when switching to an existing session
   useEffect(() => {
@@ -206,6 +233,7 @@ export default function AssistantChat({
     setSessionsOpen(false)
     setNotesOpen(false)
     setPickerOpen(false)
+    setThinkingMenuOpen(false)
     setLightboxUrl(null)
   }, [open])
 
@@ -215,12 +243,13 @@ export default function AssistantChat({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
       if (lightboxUrl) setLightboxUrl(null)
+      else if (thinkingMenuOpen) setThinkingMenuOpen(false)
       else if (pickerOpen) setPickerOpen(false)
       else if (!notesOpen && !sessionsOpen) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, lightboxUrl, pickerOpen, notesOpen, sessionsOpen, onClose])
+  }, [open, lightboxUrl, thinkingMenuOpen, pickerOpen, notesOpen, sessionsOpen, onClose])
 
   // Auto-scroll when messages update
   useEffect(() => {
@@ -262,7 +291,7 @@ export default function AssistantChat({
   }, [])
 
   const sessions = (sessionsQ.data?.items || []) as AssistantSessionSummary[]
-  const notesCount = notesQ.data?.total ?? 0
+  const canStartNewChat = Boolean(sessionId || messages.length > 0 || sending)
 
   function startNewChat() {
     abortRef.current?.abort()
@@ -314,6 +343,35 @@ export default function AssistantChat({
     }
   }
 
+  function handleSelectThinkingDepth(raw: string) {
+    const next = resolveThinkingDepth(raw, thinkingDepth)
+    if (next === thinkingDepth) return
+    setPendingThinkingDepth(next)
+    const seq = ++thinkingSyncSeq.current
+    const stillCurrent = currentSession()
+    void meApi
+      .patchSettings({ assistant_thinking_depth: next })
+      .then(() => {
+        if (!stillCurrent() || thinkingSyncSeq.current !== seq) return
+        let updatedCache = false
+        qc.setQueryData(['me'], (prev: Record<string, any> | undefined) => {
+          if (!prev) return prev
+          updatedCache = true
+          return {
+            ...prev,
+            settings: {
+              ...(prev.settings || {}),
+              assistant_thinking_depth: next,
+            },
+          }
+        })
+        if (updatedCache) setPendingThinkingDepth(null)
+      })
+      .catch(() => {
+        // Keep the user's chosen depth locally for the next turn without blocking chat.
+      })
+  }
+
   async function sendPrompt(overrideText?: string) {
     if (sending || abortRef.current) return
     const text = (overrideText !== undefined ? overrideText : input).trim()
@@ -324,6 +382,7 @@ export default function AssistantChat({
     }
 
     setError('')
+    setThinkingMenuOpen(false)
     setSending(true)
     const controller = new AbortController()
     abortRef.current = controller
@@ -392,6 +451,7 @@ export default function AssistantChat({
           content: promptContent,
           focused_item_ids: currentFocus.map((f) => f.id),
           attachment_image_id: currentAtt?.image_id || null,
+          thinking_depth: thinkingDepth,
         },
         {
           onStatus: (d) => {
@@ -543,6 +603,28 @@ export default function AssistantChat({
     }
   }
 
+  async function wearSuggestedOutfit(messageId: string, outfit: SuggestedOutfitCard) {
+    const key = `${messageId}:${outfit.index}`
+    if (wearingOutfitKey || wornOutfitKeys.includes(key)) return
+    setWearingOutfitKey(key)
+    setError('')
+    try {
+      await wearApi.create({
+        worn_date: today,
+        log_type: 'actual',
+        item_ids: outfit.items.map((item) => item.id),
+        occasions: outfit.occasions || [],
+        matching_outfit_id: outfit.adopted_outfit_id ?? undefined,
+      })
+      setWornOutfitKeys((prev) => (prev.includes(key) ? prev : [...prev, key]))
+      setNotice(`已记入今日穿搭「${outfit.title}」`)
+    } catch (err) {
+      setError(extractApiError(err, '记录今日穿搭失败'))
+    } finally {
+      setWearingOutfitKey(null)
+    }
+  }
+
   async function acceptProposal(
     messageId: string,
     proposal: NoteProposalCard,
@@ -624,63 +706,87 @@ export default function AssistantChat({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* 标题栏同时是弹窗的拖动区域 */}
+      {/* 一体化电光紫顾问顶帽：含拖拽手柄、标题兼历史切换器与统一操作栏 */}
       <motion.header
         {...drag}
-        className="px-3 pb-2.5 bg-elevated border-b-2 border-line-hard flex items-center justify-between gap-2 shrink-0 touch-none select-none"
+        className="advisor-sheet-header px-3 pt-2 pb-2.5 border-b-2 border-line-hard shrink-0 touch-none select-none"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-sunken border border-line-strong text-[11px] font-bold text-fg hover:border-fg transition-colors shrink-0"
-            aria-label="历史对话"
-            onClick={() => setSessionsOpen(true)}
-          >
-            <History size={13} strokeWidth={2.3} className="text-fg-secondary shrink-0" />
-            <span>历史</span>
-            {sessions.length > 0 && (
-              <span className="max-[359px]:hidden px-1 rounded bg-elevated border border-line text-fg-secondary font-mono text-[10px] tabular">
-                {sessions.length}
-              </span>
-            )}
-          </button>
-          <div className="min-w-0">
-            <h1 className="display-title text-[16px] leading-tight truncate">{sessionTitle}</h1>
-          </div>
+        <div className="flex justify-center pb-2 cursor-grab active:cursor-grabbing" aria-hidden="true">
+          <span className="advisor-sheet-handle w-10 h-1 rounded-full" />
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            aria-label="个人穿搭笔记"
-            onClick={() => setNotesOpen(true)}
-            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-sunken border border-line-strong text-[11px] font-bold text-fg hover:border-accent-violet transition-colors"
-          >
-            <BookOpen size={13} strokeWidth={2.2} className="text-accent-violet" />
-            <span className="max-[359px]:hidden">笔记</span>
-            {notesCount > 0 && (
-              <span className="px-1 rounded bg-accent-violet text-accent-violet-ink font-mono text-[10px] tabular">
-                {notesCount}
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="m-0 flex-1 min-w-0 flex items-center">
+            <button
+              type="button"
+              className="advisor-session-trigger group flex items-center gap-2 w-full min-w-0 rounded-[10px] px-1.5 py-0.5 -ml-1.5 text-left"
+              aria-label={`历史对话，当前：${sessionTitle}`}
+              aria-haspopup="dialog"
+              aria-expanded={sessionsOpen}
+              title={sessionTitle}
+              onClick={() => setSessionsOpen(true)}
+            >
+              <span
+                className={`advisor-header-stamp w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0 ${
+                  sending ? 'advisor-header-stamp-live' : ''
+                }`}
+                aria-hidden="true"
+              >
+                <Sparkles size={15} strokeWidth={2.3} />
               </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className="btn-primary w-[36px] h-[36px] min-w-[36px] min-h-[36px] px-0 shadow-none"
-            aria-label="新对话"
-            title="新建对话"
-            onClick={startNewChat}
-          >
-            <Plus size={17} strokeWidth={2.6} />
-          </button>
-          <button
-            type="button"
-            className="btn-icon min-w-[36px] min-h-[36px]"
-            aria-label="关闭顾问"
-            onClick={onClose}
-          >
-            <X size={17} strokeWidth={2.2} />
-          </button>
+              <span className="flex-1 min-w-0 flex flex-col">
+                <span className="flex items-center gap-1 min-w-0">
+                  <span className="display-title text-[15px] leading-[1.2] text-fg truncate">
+                    {sessionTitle}
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    strokeWidth={2.4}
+                    aria-hidden="true"
+                    className={`shrink-0 text-fg-tertiary group-hover:text-fg transition-transform duration-200 ${
+                      sessionsOpen ? 'rotate-180 text-accent-violet' : ''
+                    }`}
+                  />
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[10px] leading-[1.2] text-fg-tertiary mt-0.5">
+                  <History size={10} strokeWidth={2.3} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">历史对话</span>
+                </span>
+              </span>
+            </button>
+          </h1>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="个人穿搭笔记"
+              aria-haspopup="dialog"
+              aria-expanded={notesOpen}
+              onClick={() => setNotesOpen(true)}
+              className="advisor-header-btn advisor-header-notes inline-flex items-center gap-1.5 h-[36px] px-2.5 text-[12px] font-bold"
+            >
+              <BookOpen size={14} strokeWidth={2.2} className="text-accent-violet shrink-0" aria-hidden="true" />
+              <span className="max-[339px]:hidden leading-none">笔记</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canStartNewChat}
+              className="advisor-header-btn w-[36px] h-[36px] shrink-0"
+              aria-label="新对话"
+              title={canStartNewChat ? '新建对话' : '当前已是新对话'}
+              onClick={startNewChat}
+            >
+              <SquarePen size={15} strokeWidth={2.1} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="advisor-header-btn w-[36px] h-[36px] shrink-0"
+              aria-label="关闭顾问"
+              onClick={onClose}
+            >
+              <X size={16} strokeWidth={2.2} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </motion.header>
 
@@ -956,6 +1062,8 @@ export default function AssistantChat({
                     {m.suggested_outfits.map((o) => {
                       const saveKey = `${m.id}:${o.index}`
                       const isSaving = savingOutfitKey === saveKey
+                      const isWearing = wearingOutfitKey === saveKey
+                      const isWorn = wornOutfitKeys.includes(saveKey)
                       return (
                         <article key={saveKey} className="sticker-card p-3 space-y-2.5">
                           <div className="flex gap-3">
@@ -982,35 +1090,44 @@ export default function AssistantChat({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-3 gap-1.5">
                             <button
                               type="button"
-                              className="btn-primary min-h-[38px] text-caption"
+                              className="btn-ghost min-h-[38px] px-2 text-caption"
                               onClick={() => pushOutfitToCanvas(o)}
                             >
-                              <Palette size={14} strokeWidth={2.2} />
-                              去画布微调
+                              <Palette size={13} strokeWidth={2.2} className="text-accent-fg shrink-0" />
+                              进画布
                             </button>
                             {o.adopted_outfit_id ? (
                               <button
                                 type="button"
-                                className="btn-violet min-h-[38px] text-caption"
+                                className="btn-violet min-h-[38px] px-2 text-caption"
                                 onClick={() => navigate(`/canvas?outfit=${o.adopted_outfit_id}`)}
                               >
-                                <Check size={14} strokeWidth={2.5} />
-                                已存 · 去查看
+                                <Check size={13} strokeWidth={2.5} className="shrink-0" />
+                                已存
                               </button>
                             ) : (
                               <button
                                 type="button"
                                 disabled={isSaving}
-                                className="btn-ghost min-h-[38px] text-caption"
+                                className="btn-ghost min-h-[38px] px-2 text-caption"
                                 onClick={() => void saveSuggestedOutfit(m.id, o)}
                               >
-                                {isSaving ? <AiSpinner size={12} /> : <Save size={14} strokeWidth={2.1} />}
-                                {isSaving ? '保存中...' : '保存为搭配'}
+                                {isSaving ? <AiSpinner size={12} /> : <Save size={13} strokeWidth={2.1} className="shrink-0" />}
+                                {isSaving ? '保存中' : '存画册'}
                               </button>
                             )}
+                            <button
+                              type="button"
+                              disabled={Boolean(wearingOutfitKey) || isWorn}
+                              className={`${isWorn ? 'btn-ghost text-accent-fg' : 'btn-primary'} min-h-[38px] px-2 text-caption`}
+                              onClick={() => void wearSuggestedOutfit(m.id, o)}
+                            >
+                              {isWearing ? <AiSpinner size={12} /> : <Check size={13} strokeWidth={2.5} className="shrink-0" />}
+                              {isWearing ? '记录中' : isWorn ? '已穿' : '今天穿'}
+                            </button>
                           </div>
                         </article>
                       )
@@ -1158,6 +1275,96 @@ export default function AssistantChat({
                   </button>
                 </>
               )}
+
+              <DropdownMenu.Root
+                modal={false}
+                open={thinkingMenuOpen}
+                onOpenChange={(next) => {
+                  if (sending || !canSend) {
+                    setThinkingMenuOpen(false)
+                    return
+                  }
+                  setThinkingMenuOpen(next)
+                }}
+              >
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    disabled={!canSend || sending}
+                    aria-label={`思考深度：${activeDepthOption.label}`}
+                    title={`思考深度：${activeDepthOption.label}（${activeDepthOption.hint}）`}
+                    className={`inline-flex items-center gap-1 h-[34px] px-2.5 rounded-[9px] border text-caption font-bold transition-colors shrink-0 disabled:opacity-45 ${
+                      thinkingMenuOpen
+                        ? 'bg-accent-violet-weak border-accent-violet text-fg'
+                        : 'bg-elevated border-line-strong text-fg-secondary hover:text-fg'
+                    }`}
+                  >
+                    <Brain
+                      size={14}
+                      strokeWidth={2.2}
+                      className={`shrink-0 ${thinkingDepth === 'off' ? 'text-fg-tertiary' : 'text-accent-violet'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="max-[379px]:hidden">思考</span>
+                    <span>{activeDepthOption.label}</span>
+                    <ChevronDown
+                      size={12}
+                      strokeWidth={2.3}
+                      className={`shrink-0 text-fg-tertiary transition-transform ${thinkingMenuOpen ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </DropdownMenu.Trigger>
+
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    side="top"
+                    align="start"
+                    sideOffset={8}
+                    collisionPadding={12}
+                    className="z-[60] min-w-[212px] overlay-surface rounded-2xl p-1.5 outline-none"
+                  >
+                    <div className="px-2.5 pt-1 pb-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-fg-tertiary">
+                      思考深度
+                    </div>
+                    <DropdownMenu.RadioGroup
+                      value={thinkingDepth}
+                      onValueChange={handleSelectThinkingDepth}
+                    >
+                      {THINKING_DEPTH_OPTIONS.map((opt) => {
+                        const selected = thinkingDepth === opt.key
+                        return (
+                          <DropdownMenu.RadioItem
+                            key={opt.key}
+                            value={opt.key}
+                            className={`flex items-start justify-between gap-2.5 px-2.5 py-2 rounded-xl cursor-pointer select-none outline-none transition-colors data-[highlighted]:bg-sunken ${
+                              selected ? 'bg-accent-violet-weak' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div
+                                className={`text-caption font-bold leading-tight ${
+                                  selected ? 'text-fg' : 'text-fg-secondary'
+                                }`}
+                              >
+                                {opt.label}
+                              </div>
+                              <div className="text-[11px] text-fg-tertiary leading-snug mt-0.5">
+                                {opt.hint}
+                              </div>
+                            </div>
+                            <span className="w-4 h-4 mt-0.5 flex items-center justify-center shrink-0">
+                              <DropdownMenu.ItemIndicator>
+                                <Check size={14} strokeWidth={2.6} className="text-accent-violet" />
+                              </DropdownMenu.ItemIndicator>
+                            </span>
+                          </DropdownMenu.RadioItem>
+                        )
+                      })}
+                    </DropdownMenu.RadioGroup>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
             </div>
 
             {sending ? (
@@ -1238,8 +1445,21 @@ function NoteProposalCardItem({
   onAccept: (overrides?: { content?: string }) => void
   onDismiss: () => void
 }) {
-  const [editing, setEditing] = useState(false)
   const [content, setContent] = useState(proposal.content)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+
+  // 旧版浏览器不支持 field-sizing，按换行后的实际高度展开笔记。
+  useLayoutEffect(() => {
+    const field = noteRef.current
+    if (!field || CSS.supports('field-sizing', 'content')) return
+    const fitContent = () => {
+      field.style.height = 'auto'
+      field.style.height = `${field.scrollHeight}px`
+    }
+    fitContent()
+    window.addEventListener('resize', fitContent)
+    return () => window.removeEventListener('resize', fitContent)
+  }, [proposal.status, content])
 
   if (proposal.status === 'accepted') {
     return (
@@ -1254,38 +1474,25 @@ function NoteProposalCardItem({
 
   return (
     <div className="sticker-card p-3.5 border-accent-violet space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-accent-violet">
-          <BookOpen size={13} strokeWidth={2.3} />
+      <label className="block space-y-2.5 text-[16px]">
+        <span className="flex items-center gap-1.5 font-bold text-accent-violet">
+          <BookOpen size={17} strokeWidth={2.3} className="shrink-0" aria-hidden />
           要记入你的「个人穿搭笔记」吗？
         </span>
-        <button
-          type="button"
-          className="text-[11px] font-bold text-fg-tertiary hover:text-fg"
-          onClick={() => setEditing((v) => !v)}
-        >
-          {editing ? '完成编辑' : '微调内容'}
-        </button>
-      </div>
-
-      {editing ? (
-        <div className="space-y-1">
-          <textarea
-            rows={2}
-            maxLength={200}
-            className="input py-1.5 text-caption resize-none"
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-          />
-          <div className="text-right font-mono text-[10px] text-fg-tertiary tabular">
-            {content.length}/200
-          </div>
-        </div>
-      ) : (
-        <p className="text-caption text-fg-secondary leading-relaxed whitespace-pre-wrap break-words">
-          {content}
-        </p>
-      )}
+        <textarea
+          ref={noteRef}
+          aria-label="编辑个人穿搭笔记"
+          rows={1}
+          maxLength={200}
+          readOnly={busy}
+          className="block w-full resize-none overflow-hidden rounded-md border-0 bg-sunken ring-1 ring-inset ring-line-strong px-2.5 py-2 text-fg leading-relaxed [field-sizing:content]"
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+        />
+        <span className="block text-right font-mono text-[10px] text-fg-tertiary tabular">
+          {content.length}/200
+        </span>
+      </label>
 
       <div className="flex items-center gap-2">
         <button

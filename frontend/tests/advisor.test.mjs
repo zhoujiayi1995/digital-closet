@@ -23,6 +23,12 @@ const {
 } = await vite.ssrLoadModule('/src/lib/sheetSnap.ts')
 const { advisorIntentFromParams } = await vite.ssrLoadModule('/src/lib/advisorIntent.ts')
 const { bodyToBlocks } = await vite.ssrLoadModule('/src/lib/assistantBody.ts')
+const {
+  DEFAULT_ASSISTANT_THINKING_DEPTH,
+  THINKING_DEPTH_OPTIONS,
+  resolveThinkingDepth,
+  thinkingDepthOption,
+} = await vite.ssrLoadModule('/src/lib/thinkingDepth.ts')
 
 const { AssistantMessageBody } = await vite.ssrLoadModule('/src/components/assistant/AssistantMessageBody.tsx')
 
@@ -179,4 +185,83 @@ test('history links live items while rendering deleted item snapshots as plain t
   assert.equal(html.match(/<button/g)?.length, 1)
   assert.match(html, /<span>白衬衫<\/span>.*<\/button>配黑西裤。/)
   assert.ok(!html.includes(shirt.id))
+})
+
+test('thinkingDepth helpers expose four native levels and default to high', () => {
+  assert.equal(DEFAULT_ASSISTANT_THINKING_DEPTH, 'high')
+  assert.deepEqual(
+    THINKING_DEPTH_OPTIONS.map((o) => [o.key, o.label]),
+    [
+      ['off', '关闭'],
+      ['low', '低'],
+      ['high', '高'],
+      ['max', '最高'],
+    ],
+  )
+  assert.equal(resolveThinkingDepth('off'), 'off')
+  assert.equal(resolveThinkingDepth('none'), 'off')
+  assert.equal(resolveThinkingDepth('LOW'), 'low')
+  assert.equal(resolveThinkingDepth('max'), 'max')
+  assert.equal(resolveThinkingDepth('medium'), 'high')
+  assert.equal(resolveThinkingDepth(undefined), 'high')
+  assert.equal(thinkingDepthOption('max').label, '最高')
+})
+
+test('AssistantChat places the thinking depth dropdown next to 参考图 and sends thinking_depth', () => {
+  const src = readFileSync(resolve(process.cwd(), 'src/components/assistant/AssistantChat.tsx'), 'utf-8')
+  const refIdx = src.indexOf('<span>参考图</span>')
+  const menuIdx = src.indexOf('<DropdownMenu.Root')
+  assert.ok(refIdx > 0 && menuIdx > refIdx, 'thinking depth dropdown must follow the 参考图 button')
+  assert.ok(src.includes('modal={false}'), 'dropdown should avoid body scroll-lock conflict with BottomSheet')
+  assert.ok(src.includes('<DropdownMenu.Portal>'), 'dropdown menu must portal outside the transformed sheet')
+  assert.ok(src.includes('side="top"'), 'dropdown menu should open upward above the composer')
+  assert.ok(src.includes('thinking_depth: thinkingDepth'), 'streamMessage must send selected thinking_depth')
+  assert.ok(
+    src.includes('assistant_thinking_depth: next'),
+    'selecting a thinking depth should persist assistant_thinking_depth',
+  )
+})
+
+test('StylingPage is mix-only and AssistantChat outfit cards support wear-today logging', () => {
+  const stylingSrc = readFileSync(resolve(process.cwd(), 'src/pages/Styling/StylingPage.tsx'), 'utf-8')
+  assert.equal(stylingSrc.includes('搭配推荐'), false)
+  assert.equal(stylingSrc.includes('SegmentedTabs'), false)
+  assert.equal(stylingSrc.includes('AiStylingPanel'), false)
+  assert.ok(stylingSrc.includes('灵感试搭'))
+
+  const chatSrc = readFileSync(resolve(process.cwd(), 'src/components/assistant/AssistantChat.tsx'), 'utf-8')
+  assert.ok(chatSrc.includes('wearSuggestedOutfit'))
+  const wear = chatSrc.slice(chatSrc.indexOf('async function wearSuggestedOutfit'), chatSrc.indexOf('async function acceptProposal'))
+  assert.match(wear, /item_ids:\s*outfit\.items\.map\(/)
+  assert.match(wear, /occasions:\s*outfit\.occasions/)
+  assert.match(wear, /matching_outfit_id:\s*outfit\.adopted_outfit_id/)
+  assert.doesNotMatch(wear, /\boutfit_id:/, 'saved outfits may have changed since the suggestion')
+  assert.ok(chatSrc.includes('今天穿'))
+  assert.ok(chatSrc.includes('进画布'))
+  assert.ok(chatSrc.includes('存画册'))
+})
+
+test('AdvisorSheet and AssistantChat render a unified violet header without a competing primary button', () => {
+  const sheetSrc = readFileSync(resolve(process.cwd(), 'src/components/assistant/AdvisorSheet.tsx'), 'utf-8')
+  assert.ok(sheetSrc.includes('tone="violet"'), 'AdvisorSheet should apply violet tone to BottomSheet')
+  assert.ok(sheetSrc.includes('hideHandle'), 'AdvisorSheet should integrate grab handle inside the header')
+
+  const chatSrc = readFileSync(resolve(process.cwd(), 'src/components/assistant/AssistantChat.tsx'), 'utf-8')
+  const headerStart = chatSrc.indexOf('<motion.header')
+  const headerEnd = chatSrc.indexOf('</motion.header>')
+  assert.ok(headerStart > 0 && headerEnd > headerStart)
+  const header = chatSrc.slice(headerStart, headerEnd)
+
+  assert.ok(header.includes('advisor-sheet-header'), 'header should use unified violet top cap class')
+  assert.ok(header.includes('advisor-session-trigger'), 'title and history switcher should merge into one left control')
+  assert.match(header, /<h1[^>]*flex-1 min-w-0/, 'title heading should claim available width to prevent button shrink collapse')
+  assert.match(header, /advisor-session-trigger[^"]*w-full min-w-0/, 'session switcher button should fill heading width cleanly')
+  assert.ok(header.includes('aria-haspopup="dialog"'), 'session trigger should announce dialog popup')
+  assert.ok(header.includes('历史对话'), 'header should keep history entry label')
+  assert.ok(header.includes('笔记'), 'header should preserve text label for wardrobe notes')
+  assert.equal(header.includes('sessions.length'), false, 'header must not display history session count')
+  assert.equal(header.includes('notesCount'), false, 'header must not display wardrobe notes count')
+  assert.ok(header.includes('SquarePen'), 'new chat action should use SquarePen icon')
+  assert.ok(header.includes('disabled={!canStartNewChat}'), 'new chat should disable when already on a clean chat')
+  assert.equal(header.includes('btn-primary'), false, 'header must not use btn-primary and compete with Send')
 })

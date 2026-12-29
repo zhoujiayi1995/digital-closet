@@ -13,9 +13,6 @@ import { AiEqualizer, useElapsedSeconds } from './AiLoading'
 import { SPRING_SNAPPY } from '../../lib/motion'
 
 export function isJobOnCurrentRoute(job: JobRecord, pathname: string, search: string): boolean {
-  if (job.job_type === 'ai_styling') {
-    return pathname.startsWith('/styling')
-  }
   if (job.job_type === 'outfit_ai_render') {
     const sp = new URLSearchParams(search)
     return pathname === '/canvas' && Boolean(job.target_id && sp.get('outfit') === job.target_id)
@@ -59,8 +56,6 @@ export function shouldSuppressJobToast(
 
 function targetRouteForJob(jobType: string, targetId?: string | null): string {
   switch (jobType) {
-    case 'ai_styling':
-      return targetId ? `/styling?mode=ai&suggestion=${targetId}` : '/styling?mode=ai'
     case 'outfit_ai_render':
       return targetId ? `/canvas?outfit=${targetId}&ai_render=1` : '/outfits'
     case 'attribute_recognition':
@@ -76,15 +71,11 @@ function activeSummary(jobs: JobRecord[]): { label: string; tone: 'acid' | 'viol
   const primary = jobs[0]
   const count = jobs.length
   const maxProgress = Math.max(...jobs.map((j) => j.progress || 0), 10)
-  const hasStyling = jobs.some((j) => j.job_type === 'ai_styling')
   const hasRender = jobs.some((j) => j.job_type === 'outfit_ai_render')
   const hasAttr = jobs.some((j) => j.job_type === 'attribute_recognition')
   const hasSeg = jobs.some((j) => j.job_type === 'segmentation')
 
   if (count === 1) {
-    if (primary.job_type === 'ai_styling') {
-      return { label: 'AI 搭配方案生成中', tone: 'violet', progress: maxProgress, primary }
-    }
     if (primary.job_type === 'outfit_ai_render') {
       return { label: 'AI 搭配效果图渲染中', tone: 'violet', progress: maxProgress, primary }
     }
@@ -98,10 +89,9 @@ function activeSummary(jobs: JobRecord[]): { label: string; tone: 'acid' | 'viol
   if (hasSeg) parts.push('抠图')
   if (hasAttr) parts.push('识别')
   if (hasRender) parts.push('生图')
-  if (hasStyling) parts.push('搭配')
   return {
     label: `后台 ${count} 项 AI 任务（${parts.join('/')}）`,
-    tone: hasStyling || hasRender ? 'violet' : 'acid',
+    tone: hasRender ? 'violet' : 'acid',
     progress: maxProgress,
     primary,
   }

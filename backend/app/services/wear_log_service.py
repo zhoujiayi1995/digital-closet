@@ -111,6 +111,14 @@ class WearLogService:
         log_type = body["log_type"]
         outfit_id = UUID(body["outfit_id"]) if body.get("outfit_id") else None
         item_ids = [UUID(i) for i in body.get("item_ids") or []]
+        matching_outfit_id = None
+        if body.get("matching_outfit_id") is not None:
+            if outfit_id or not item_ids:
+                raise ValidationFailed("关联搭配需要提供单品列表，不能同时指定搭配")
+            try:
+                matching_outfit_id = UUID(str(body["matching_outfit_id"]))
+            except ValueError as exc:
+                raise ValidationFailed("关联搭配参数无效") from exc
         if not outfit_id and not item_ids:
             raise ValidationFailed("请选择搭配或单品")
         if log_type not in ("actual", "planned"):
@@ -123,6 +131,20 @@ class WearLogService:
         items = await self._resolve_items(outfit_id, item_ids)
         if not items:
             raise ValidationFailed("请选择有效的单品")
+        # The advisor card is a snapshot. A later canvas edit must never replace its items.
+        if matching_outfit_id:
+            outfit = await self.session.scalar(
+                select(Outfit)
+                .where(
+                    Outfit.id == matching_outfit_id,
+                    Outfit.user_id == self.user_id,
+                    Outfit.deleted_at.is_(None),
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if outfit and {layer.item_id for layer in outfit.layers} == set(item_ids):
+                outfit_id = outfit.id
         if not force:
             await self._check_duplicate(worn_date, log_type, items, outfit_id)
         log = WearLog(
@@ -175,6 +197,84 @@ class WearLogService:
         updated = await self._sync_counts(items, log.outfit_id)
         await self.session.commit()
         return {"id": str(log.id), "log_type": log.log_type, "updated_item_stats": updated}
+
+    async def update(self, log_id: UUID, body: dict, force: bool = False) -> dict:
+        await self._lock_history()
+        log = await self._get(log_id)
+        old_items = await self._items_of(log)
+        old_ids = {r.item_id for r in log.items}
+        old_outfit_id = log.outfit_id
+
+        if "item_ids" in body:
+            raw_ids = body.get("item_ids")
+            if not isinstance(raw_ids, list) or not raw_ids:
+                raise ValidationFailed("请至少保留一件单品")
+            try:
+                item_ids = [UUID(str(i)) for i in raw_ids]
+            except (ValueError, TypeError) as exc:
+                raise ValidationFailed("单品参数无效") from exc
+            new_items = await self._resolve_items(None, item_ids)
+            if not new_items:
+                raise ValidationFailed("请选择有效的单品")
+        else:
+            new_items = old_items
+
+        new_ids = {item.id for item, _ in new_items}
+        items_changed = new_ids != old_ids
+        next_outfit_id = None if items_changed else old_outfit_id
+
+        if items_changed and not force:
+            await self._check_duplicate(
+                log.worn_date,
+                log.log_type,
+                new_items,
+                next_outfit_id,
+                exclude_log_id=log.id,
+            )
+
+        if items_changed:
+            log.outfit_id = None
+            new_slot_by_id = {item.id: slot for item, slot in new_items}
+            kept = []
+            for row in list(log.items):
+                if row.item_id in new_slot_by_id:
+                    row.slot = new_slot_by_id[row.item_id]
+                    kept.append(row)
+            log.items[:] = kept
+            await self.session.flush()
+            existing_ids = {row.item_id for row in log.items}
+            for item, slot in new_items:
+                if item.id not in existing_ids:
+                    log.items.append(WearLogItem(wear_log_id=log.id, item_id=item.id, slot=slot))
+
+        if "occasions" in body:
+            log.occasions = body.get("occasions") or []
+        if "location" in body:
+            log.location = body.get("location")
+        if "note" in body:
+            log.note = body.get("note")
+
+        updated = []
+        if log.log_type == "actual" and items_changed:
+            affected_by_id: dict[UUID, tuple[Item, str]] = {}
+            for item, slot in old_items:
+                affected_by_id[item.id] = (item, slot)
+            for item, slot in new_items:
+                affected_by_id[item.id] = (item, slot)
+            updated = await self._sync_counts(list(affected_by_id.values()), old_outfit_id)
+
+        await self.session.commit()
+        return {
+            "id": str(log.id),
+            "worn_date": log.worn_date.isoformat(),
+            "log_type": log.log_type,
+            "outfit_id": str(log.outfit_id) if log.outfit_id else None,
+            "items": [{"id": str(i.id), "name": i.name, "slot": slot} for i, slot in new_items],
+            "occasions": log.occasions or [],
+            "note": log.note,
+            "location": log.location,
+            "updated_item_stats": updated,
+        }
 
     async def delete(self, log_id: UUID) -> dict:
         await self._lock_history()
@@ -293,7 +393,15 @@ class WearLogService:
         if worn_date > today:
             raise ValidationFailed("未来日期只能加入计划，请到当天再确认穿着")
 
-    async def _check_duplicate(self, day: date, kind: str, items: list[tuple[Item, str]], outfit_id: UUID | None) -> None:
+    async def _check_duplicate(
+        self,
+        day: date,
+        kind: str,
+        items: list[tuple[Item, str]],
+        outfit_id: UUID | None,
+        *,
+        exclude_log_id: UUID | None = None,
+    ) -> None:
         logs = (await self.session.scalars(
             select(WearLog).where(
                 WearLog.user_id == self.user_id, WearLog.worn_date == day,
@@ -302,6 +410,8 @@ class WearLogService:
         )).all()
         ids = {item.id for item, _ in items}
         for log in logs:
+            if exclude_log_id and log.id == exclude_log_id:
+                continue
             if (outfit_id and log.outfit_id == outfit_id) or {i.item_id for i in log.items} == ids:
                 raise Conflict("DUPLICATE_WEAR_LOG", "这天已安排过该组合" if kind == "planned" else "这天已记录过该组合")
 
@@ -401,7 +511,7 @@ class WearLogService:
             thumb = sign_image_url(self.settings, asset_id, "200", self.user_id) if asset_id else None
             if not cover and thumb:
                 cover = thumb
-            brief_items.append({"id": str(item.id), "name": item.name, "thumb_url": thumb})
+            brief_items.append({"id": str(item.id), "name": item.name, "slot": row.slot, "thumb_url": thumb})
         return {
             "id": str(log.id),
             "log_type": log.log_type,

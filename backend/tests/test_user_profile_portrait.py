@@ -160,6 +160,67 @@ async def test_patch_profile_updates_and_clears_fields():
 
 
 @pytest.mark.asyncio
+async def test_patch_profile_clears_resident_city_and_validates_latlon_pair():
+    user = SimpleNamespace(id=uuid4(), email="u@example.com")
+    profile = SimpleNamespace(
+        user_id=user.id,
+        nickname="小衣",
+        gender_preference="neutral",
+        height_cm=None,
+        weight_kg=None,
+        style_tags=[],
+        city_name="上海",
+        latitude=31.2304,
+        longitude=121.4737,
+        timezone="Asia/Shanghai",
+    )
+    session = _FakeSession(profile)
+
+    # Explicit null clears all location fields cleanly.
+    res = await patch_profile(
+        ProfilePatch.model_validate({"city_name": None, "latitude": None, "longitude": None, "timezone": None}),
+        user=user,
+        session=session,
+    )
+    assert res["ok"] is True
+    assert profile.city_name is None
+    assert profile.latitude is None
+    assert profile.longitude is None
+    assert profile.timezone is None
+    assert res["profile"]["city_name"] is None
+    assert res["profile"]["latitude"] is None
+    assert res["profile"]["longitude"] is None
+    assert res["profile"]["timezone"] is None
+
+    # Setting city then clearing city_name alone also clears coords and timezone.
+    await patch_profile(
+        ProfilePatch.model_validate(
+            {"city_name": "  北京  ", "latitude": 39.9042, "longitude": 116.4074, "timezone": "Asia/Shanghai"}
+        ),
+        user=user,
+        session=session,
+    )
+    assert profile.city_name == "北京"
+    await patch_profile(
+        ProfilePatch.model_validate({"city_name": "   "}),
+        user=user,
+        session=session,
+    )
+    assert profile.city_name is None
+    assert profile.latitude is None
+    assert profile.longitude is None
+    assert profile.timezone is None
+
+    # Half-specified coordinates are rejected cleanly with ValidationFailed.
+    with pytest.raises(ValidationFailed):
+        await patch_profile(
+            ProfilePatch.model_validate({"latitude": 31.23}),
+            user=user,
+            session=session,
+        )
+
+
+@pytest.mark.asyncio
 async def test_portrait_upload_valid_saves_and_replaces_old_portrait():
     user = SimpleNamespace(id=uuid4(), email="u@example.com")
     profile = SimpleNamespace(
@@ -472,6 +533,7 @@ async def test_delete_portrait_and_me_response(monkeypatch):
     assert after["profile"]["portrait_urls"] is None
     assert after["profile"]["avatar_url"] is None
     assert after["settings"]["render_quality"] == "standard"
+    assert after["settings"]["assistant_thinking_depth"] == "high"
 
 
 def test_settings_patch_validates_render_quality():
@@ -481,3 +543,13 @@ def test_settings_patch_validates_render_quality():
     assert SettingsPatch(render_quality="high").render_quality == "high"
     with pytest.raises(ValidationError):
         SettingsPatch.model_validate({"render_quality": "ultra"})
+
+
+def test_settings_patch_validates_assistant_thinking_depth():
+    from app.api.v1.users import SettingsPatch
+
+    for depth in ("off", "low", "high", "max"):
+        assert SettingsPatch(assistant_thinking_depth=depth).assistant_thinking_depth == depth
+    for bad in ("none", "medium", "ultra"):
+        with pytest.raises(ValidationError):
+            SettingsPatch.model_validate({"assistant_thinking_depth": bad})

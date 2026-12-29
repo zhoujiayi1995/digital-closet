@@ -37,7 +37,6 @@ beforeEach(() => {
   queryClient.setQueryData(['items'], ['A-shirt'])
   useCanvasStore.getState().setMeta({ name: 'A-outfit', outfitId: 'A-id' })
   useAiJobStore.getState().trackJob('A-job')
-  useAiJobStore.getState().setLastSuggestionId('A-suggestion')
 })
 
 function assertCleared() {
@@ -45,9 +44,7 @@ function assertCleared() {
   assert.equal(useCanvasStore.getState().outfitId, undefined)
   assert.equal(useCanvasStore.getState().name, '')
   assert.deepEqual(useAiJobStore.getState().trackedIds, [])
-  assert.equal(useAiJobStore.getState().lastSuggestionId, null)
   assert.equal(storage.has('dc:ai_tracked_jobs'), false)
-  assert.equal(storage.has('dc:ai_last_suggestion'), false)
 }
 
 test('logout clears private state even if server logout fails', async () => {
@@ -336,20 +333,20 @@ test('meApi.clearData calls DELETE /me/data and clearUserDataState wipes cached 
   assert.equal(useCanvasStore.getState().outfitId, undefined)
   assert.equal(useCanvasStore.getState().name, '')
   assert.deepEqual(useAiJobStore.getState().trackedIds, [])
-  assert.equal(useAiJobStore.getState().lastSuggestionId, null)
   assert.equal(useAiJobStore.getState().resetEpoch, prevEpoch + 1)
   assert.equal(useUploadStore.getState().message, '')
   assert.equal(useUploadStore.getState().aiPromptDismissed, false)
   assert.equal(storage.has('dc:ai_tracked_jobs'), false)
-  assert.equal(storage.has('dc:ai_last_suggestion'), false)
 })
 
 test('MePage places 清空数据 above 退出登录 and gates both behind ConfirmDialog', () => {
   const meSrc = readFileSync(resolve(process.cwd(), 'src/pages/Settings/MePage.tsx'), 'utf-8')
   const dialogSrc = readFileSync(resolve(process.cwd(), 'src/components/ui/ConfirmDialog.tsx'), 'utf-8')
 
-  const clearBtnIdx = meSrc.indexOf('清空数据\n        </button>')
-  const logoutBtnIdx = meSrc.indexOf('退出登录\n        </button>')
+  const clearBtnIdx = meSrc.indexOf('aria-labelledby="clear-data-title"')
+  const logoutBtnIdx = meSrc.indexOf('aria-labelledby="logout-title"')
+  assert.match(meSrc, /id="clear-data-title"[^>]*>清空数据</)
+  assert.match(meSrc, /id="logout-title"[^>]*>退出登录</)
   assert.ok(clearBtnIdx > 0, 'MePage should render 清空数据 button')
   assert.ok(logoutBtnIdx > 0, 'MePage should render 退出登录 button')
   assert.ok(clearBtnIdx < logoutBtnIdx, '清空数据 button should appear above 退出登录 button')

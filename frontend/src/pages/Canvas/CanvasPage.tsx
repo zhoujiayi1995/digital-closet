@@ -1,6 +1,4 @@
 import { pollInterval } from '../../lib/jobPolling'
-import { matchesItem } from '../../lib/pickerPages'
-import { usePickerItems } from '../../hooks/usePickerItems'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type Konva from 'konva'
 import { Stage, Layer, Image as KImage, Line, Rect, Transformer } from 'react-konva'
@@ -17,7 +15,6 @@ import {
   Plus,
   Redo2,
   RotateCcw,
-  Search,
   Sparkles,
   Trash2,
   Undo2,
@@ -51,6 +48,7 @@ import {
 } from '../../lib/outfitLayout'
 import { ItemThumb } from '../../components/ui/primitives'
 import { BottomSheet, type SheetDragProps } from '../../components/ui/BottomSheet'
+import { CanvasItemPickerSheet } from '../../components/outfit/CanvasItemPickerSheet'
 import {
   filterVisibleRenders,
   readRenderModePref,
@@ -372,8 +370,7 @@ export default function CanvasPage() {
         if (e.key === 'Escape') setDeleteOpen(false)
         return
       }
-      if (drawerOpen) {
-        if (e.key === 'Escape') setDrawerOpen(false)
+      if (drawerOpen || renderOpen) {
         return
       }
       const tag = (e.target as HTMLElement | null)?.tagName
@@ -400,7 +397,7 @@ export default function CanvasPage() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [leaveOpen, deleteOpen, drawerOpen, backdropOpen])
+  }, [leaveOpen, deleteOpen, drawerOpen, renderOpen, backdropOpen])
 
   async function save() {
     if (!store.layers.length || saving) return
@@ -1052,39 +1049,17 @@ export default function CanvasPage() {
         )}
       </div>
 
-      {/* 底部连续选衣抽屉 */}
-      {drawerOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex justify-center items-end" onClick={() => setDrawerOpen(false)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="选择衣服添加到画布"
-            className="w-full max-w-[430px] overlay-surface rounded-t-2xl h-[74dvh] flex flex-col p-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-3 shrink-0">
-              <div>
-                <div className="display-title text-h2">选衣服上画布</div>
-                <div className="text-caption text-fg-tertiary">点击连续添加（已放 {store.layers.length} 件）</div>
-              </div>
-              <button
-                type="button"
-                className="btn-icon min-w-[36px] min-h-[36px]"
-                aria-label="关闭"
-                onClick={() => setDrawerOpen(false)}
-              >
-                <X size={18} strokeWidth={2} />
-              </button>
-            </div>
-            <ItemPickerPanel />
-            <div className="pt-3 mt-2 border-t border-line shrink-0">
-              <button type="button" className="btn-primary w-full" onClick={() => setDrawerOpen(false)}>
-                选好了（{store.layers.length} 件）
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 底部统一单品选择窗 */}
+      <CanvasItemPickerSheet
+        open={drawerOpen}
+        layers={store.layers}
+        selectedLayerId={store.selectedId}
+        onClose={() => setDrawerOpen(false)}
+        onApply={(nextLayers, nextSelectedId) => {
+          store.setLayers(nextLayers, true)
+          store.select(nextSelectedId)
+        }}
+      />
 
       {leaveOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setLeaveOpen(false)}>
@@ -1315,7 +1290,7 @@ function OutfitAiRenderContent({
     writeRenderModePref(me?.id, next)
   }
 
-  // 沿用该账号上次的肖像勾选状态；若本机尚无记录，则回退参考最近一次上身图记录
+  // 沿用该账号上次的肖像开关状态；若本机尚无记录，则回退参考最近一次上身图记录
   useEffect(() => {
     if (touchedPortraitRef.current) return
     const saved = readUsePortraitPref(me?.id)
@@ -1486,35 +1461,32 @@ function OutfitAiRenderContent({
           <button
             type="button"
             aria-pressed={mode === 'flatlay'}
-            className={`chip min-h-[60px] py-2.5 px-3 flex-col gap-0.5 ${mode === 'flatlay' ? 'chip-on' : ''}`}
+            className={`chip min-h-[44px] px-3 text-body-sm font-extrabold ${mode === 'flatlay' ? 'chip-violet-on' : ''}`}
             onClick={() => handleSelectMode('flatlay')}
           >
-            <span className="text-body-sm font-extrabold">AI 平铺大片</span>
-            <span className="text-[11px] opacity-75">纯衣物构图 · 质感台面</span>
+            AI 平铺大片
           </button>
           <button
             type="button"
             aria-pressed={mode === 'model'}
-            className={`chip min-h-[60px] py-2.5 px-3 flex-col gap-0.5 ${mode === 'model' ? 'chip-on' : ''}`}
+            className={`chip min-h-[44px] px-3 text-body-sm font-extrabold ${mode === 'model' ? 'chip-violet-on' : ''}`}
             onClick={() => handleSelectMode('model')}
           >
-            <span className="text-body-sm font-extrabold">AI 上身效果</span>
-            <span className="text-[11px] opacity-75">
-              {hasPortrait && usePortrait ? '带入个人肖像与身形' : '参考个人身形比例'}
-            </span>
+            AI 上身效果
           </button>
         </div>
 
         {mode === 'model' &&
           (hasPortrait ? (
-            <label className="flex items-center gap-2 text-caption font-semibold text-fg-secondary cursor-pointer">
+            <label className="flex items-center justify-between gap-3 text-caption font-semibold text-fg-secondary cursor-pointer">
+              使用我的个人肖像
               <input
                 type="checkbox"
+                role="switch"
+                className="settings-switch" data-tone="violet"
                 checked={usePortrait}
                 onChange={(e) => handleTogglePortrait(e.target.checked)}
-                className="accent-accent w-4 h-4"
               />
-              使用我的个人肖像
             </label>
           ) : (
             <div className="flex items-center justify-between gap-2 text-caption text-fg-tertiary">
@@ -1532,13 +1504,24 @@ function OutfitAiRenderContent({
             </div>
           ))}
 
+        <label className="flex items-center justify-between gap-3 text-caption font-semibold text-fg-secondary cursor-pointer">
+          生成完成后自动设为画册展示封面
+          <input
+            type="checkbox"
+            role="switch"
+            className="settings-switch" data-tone="violet"
+            checked={setAsCover}
+            onChange={(e) => setSetAsCover(e.target.checked)}
+          />
+        </label>
+
         <div className="space-y-2">
           <div className="label">场景氛围</div>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="快捷场景预设">
             <button
               type="button"
               aria-pressed={!activePreset}
-              className={`chip min-h-[30px] px-2.5 text-caption ${!activePreset ? 'chip-on' : ''}`}
+              className={`chip min-h-[30px] px-2.5 text-caption ${!activePreset ? 'chip-violet-on' : ''}`}
               onClick={() => {
                 setPresetByMode((prev) => ({ ...prev, [mode]: 'auto' }))
               }}
@@ -1552,7 +1535,7 @@ function OutfitAiRenderContent({
                   key={preset.key}
                   type="button"
                   aria-pressed={selected}
-                  className={`chip min-h-[30px] px-2.5 text-caption ${selected ? 'chip-on' : ''}`}
+                  className={`chip min-h-[30px] px-2.5 text-caption ${selected ? 'chip-violet-on' : ''}`}
                   onClick={() =>
                     setPresetByMode((prev) => ({
                       ...prev,
@@ -1566,16 +1549,6 @@ function OutfitAiRenderContent({
             })}
           </div>
         </div>
-
-        <label className="flex items-center gap-2 text-caption font-semibold text-fg-secondary cursor-pointer">
-          <input
-            type="checkbox"
-            checked={setAsCover}
-            onChange={(e) => setSetAsCover(e.target.checked)}
-            className="accent-accent w-4 h-4"
-          />
-          生成完成后自动设为画册展示封面
-        </label>
 
         {me?.settings?.ai_enabled === false && (
           <p className="text-caption text-fg-secondary">
@@ -1602,300 +1575,173 @@ function OutfitAiRenderContent({
           </p>
         )}
 
-        {showLiveStage && (
-          <AiRenderPreviewStage
-            mode={activeMode}
-            usedPortrait={
-              pendingRender ? Boolean(pendingRender.used_portrait) : activeMode === 'model' && hasPortrait && usePortrait
-            }
-            progress={primaryActiveJob?.progress}
-            status={primaryActiveJob?.status || pendingRender?.status}
-            queuePosition={primaryActiveJob?.queue_position}
-            startedAt={primaryActiveJob?.started_at || primaryActiveJob?.created_at}
-          />
-        )}
-
-        {!showLiveStage && previewRender?.image_urls?.large && (
-          <div className="rounded-xl border-2 border-line-hard bg-elevated overflow-hidden shadow-hard-sm">
-            <div className="relative">
-              <ItemThumb
-                src={previewRender.image_urls.large || previewRender.image_urls.medium}
-                alt="AI 搭配效果图"
-                className="aspect-[3/4] w-full"
-                borderless
-                fit="cover"
-              />
-              {previewRender.is_featured && (
-                <span className="absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent text-[#0b0c0f] border border-[#0b0c0f] shadow-hard-sm text-[11px] font-extrabold">
-                  <Check size={12} strokeWidth={3} aria-hidden="true" />
-                  当前封面
-                </span>
-              )}
-            </div>
-
-            {confirmDeleteId === previewRender.id ? (
-              <div
-                role="alert"
-                className="px-3 py-2.5 border-t-2 border-line-hard bg-[color-mix(in_srgb,var(--semantic-danger)_10%,var(--bg-elevated))] flex items-center justify-between gap-2 min-h-[62px]"
-              >
-                <span className="text-caption font-bold text-danger leading-snug">
-                  {previewRender.is_featured
-                    ? '删除后将恢复拼贴封面，确认？'
-                    : '确认删除这张效果图？无法恢复'}
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    className="btn-ghost min-h-[36px] px-3 text-caption"
-                    disabled={Boolean(deletingId)}
-                    onClick={() => setConfirmDeleteId(null)}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger pressable min-h-[36px] px-3 text-caption"
-                    disabled={Boolean(deletingId)}
-                    onClick={() => void confirmDeleteRender(previewRender.id)}
-                  >
-                    {deletingId === previewRender.id ? '删除中...' : '确认删除'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="p-2.5 border-t-2 border-line-hard bg-elevated flex items-center gap-2 min-h-[62px]">
-                {previewRender.is_featured ? (
-                  <button
-                    type="button"
-                    className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
-                    disabled={coverBusy || Boolean(deletingId)}
-                    onClick={() => void applyCover(null)}
-                  >
-                    <RotateCcw size={15} strokeWidth={2.2} className="text-fg-secondary shrink-0" aria-hidden="true" />
-                    {coverBusy ? '切换中...' : '恢复拼贴封面'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-tone="lime"
-                    className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
-                    disabled={coverBusy || Boolean(deletingId)}
-                    onClick={() => void applyCover(previewRender.id)}
-                  >
-                    <Check size={15} strokeWidth={2.5} className="text-accent-fg shrink-0" aria-hidden="true" />
-                    {coverBusy ? '切换中...' : '设为画册封面'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-fg-secondary hover:text-danger hover:border-danger"
-                  aria-label="删除当前效果图"
-                  disabled={coverBusy || Boolean(deletingId)}
-                  onClick={() => setConfirmDeleteId(previewRender.id)}
-                >
-                  <Trash2 size={15} strokeWidth={2.2} aria-hidden="true" />
-                  删除
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {renders.length > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="label">已生成记录 ({renders.length})</div>
-              <span className="text-[11px] font-semibold text-fg-tertiary">
-                {featuredId
-                  ? renders.length > 1
-                    ? '点缩略图预览并切换封面'
-                    : '已设为画册封面'
-                  : '当前列表展示拼贴封面'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {renders.map((r) => {
-                const isSelected = previewRender?.id === r.id
-                return (
-                  <button
-                    key={r.id}
-                    type="button"
-                    aria-pressed={isSelected}
-                    onClick={() => {
-                      setPreviewId(r.id)
-                      setConfirmDeleteId(null)
-                    }}
-                    className={`relative rounded-lg overflow-hidden border-2 text-left transition-colors ${
-                      isSelected
-                        ? 'border-accent'
-                        : r.is_featured
-                          ? 'border-[color-mix(in_srgb,var(--accent)_55%,var(--line-strong))]'
-                          : 'border-line-strong'
-                    }`}
-                  >
-                    <ItemThumb src={r.image_urls?.thumb} alt={r.mode} className="aspect-[3/4]" borderless fit="cover" />
-                    <span className="absolute top-1 left-1 z-10 px-1.5 py-0.5 rounded bg-[#0b0c0f]/80 text-[#f6f7f2] text-[9px] font-bold">
-                      {r.mode === 'model' ? (r.used_portrait ? '本人上身' : '上身') : '平铺'}
-                    </span>
-                    {r.is_featured && (
-                      <span className="absolute bottom-1 right-1 z-10 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-accent text-[#0b0c0f] border border-[#0b0c0f] text-[9px] font-extrabold">
-                        <Check size={9} strokeWidth={3} />
-                        封面
-                      </span>
-                    )}
-                    {(r.status === 'queued' || r.status === 'processing') && (
-                      <AiImageScanOverlay
-                        compact
-                        label={r.status === 'queued' ? '排队中' : '渲染中'}
-                        progress={primaryActiveJob?.progress}
-                        tone="violet"
-                      />
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function ItemPickerPanel() {
-  const [search, setSearch] = useState('')
-  const [slot, setSlot] = useState<string | null>(null)
-  const items = usePickerItems(true, true)
-  const layers = useCanvasStore((s) => s.layers)
-  const add = useCanvasStore((s) => s.addLayer)
-
-  const placedIds = useMemo(() => new Set(layers.map((l) => l.item_id)), [layers])
-
-  const filtered = useMemo(() => {
-    const list = (items.data?.items || []) as {
-      id: string
-      name: string
-      status: string
-      category?: { slot: string }
-      image_dimensions?: { w?: number; h?: number }
-      image_urls?: { thumb?: string; medium?: string }
-    }[]
-    return list.filter((it) => (!slot || it.category?.slot === slot) && matchesItem(it, search))
-  }, [items.data, search, slot])
-
-  const SLOTS = [
-    { key: null, label: '全部' },
-    { key: 'top', label: '上装' },
-    { key: 'bottom', label: '下装' },
-    { key: 'outer', label: '外套' },
-    { key: 'onepiece', label: '连体' },
-    { key: 'shoes', label: '鞋' },
-    { key: 'bag', label: '包' },
-    { key: 'accessory', label: '配饰' },
-  ] as const
-
-  function handleAdd(item: {
-    id: string
-    name: string
-    category?: { slot: string }
-    image_dimensions?: { w?: number; h?: number }
-    image_urls?: { thumb?: string; medium?: string }
-  }) {
-    const slotKey = item.category?.slot || 'top'
-    const base = SLOT_PLACEMENT[slotKey] || SLOT_PLACEMENT.top
-    const [fitW, fitH] = fitAspectBox(base.w, base.h, item.image_dimensions?.w, item.image_dimensions?.h, slotKey)
-    const sameCount = layers.filter((l) => Math.abs(l.pos_x - base.x) < 40 && Math.abs(l.pos_y - base.y) < 40).length
-    const jitter = sameCount * 36
-    add({
-      clientId: `${item.id}-${Date.now()}`,
-      item_id: item.id,
-      name: item.name,
-      slot: slotKey,
-      naturalWidth: item.image_dimensions?.w,
-      naturalHeight: item.image_dimensions?.h,
-      image: item.image_urls?.medium || item.image_urls?.thumb,
-      z_index: layers.length + 1,
-      pos_x: clamp(base.x + jitter, 140, CW - 140),
-      pos_y: clamp(base.y + jitter, 140, CH - 140),
-      width: fitW,
-      height: fitH,
-      rotation: 0,
-      flip_h: false,
-    })
-  }
-
-  return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      <div className="relative mb-2.5 shrink-0">
-        <Search
-          size={15}
-          strokeWidth={2}
-          className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
-          aria-hidden
-        />
-        <input
-          className="input pl-9 py-2 text-body-sm"
-          placeholder="搜索单品"
-          aria-label="搜索单品"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </div>
-
-      <div className="flex flex-wrap gap-1.5 pb-2.5 shrink-0">
-        {SLOTS.map((s) => (
-          <button
-            key={s.label}
-            type="button"
-            className={`chip min-h-[30px] px-2.5 text-caption ${slot === s.key ? 'chip-on' : ''}`}
-            onClick={() => setSlot(s.key)}
-          >
-            {s.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar pr-0.5">
-        <div className="grid grid-cols-3 gap-2.5">
-          {filtered.map((item) => {
-            const on = placedIds.has(item.id)
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-label={`添加 ${item.name}`}
-                className="text-left min-w-0 pressable"
-                onClick={() => handleAdd(item)}
-              >
-                <div className={`relative rounded-sm ${on ? 'ring-2 ring-accent' : ''}`}>
+        {(showLiveStage || previewRender?.image_urls?.large || renders.length > 0) && (() => {
+          const previewIdx = previewRender ? renders.findIndex((r) => r.id === previewRender.id) : -1
+          const activeStageRenderId = showLiveStage ? pendingRender?.id ?? null : previewRender?.id ?? null
+          return (
+            <div className="rounded-xl border-2 border-line-hard bg-elevated overflow-hidden shadow-hard-sm">
+              {showLiveStage ? (
+                <AiRenderPreviewStage
+                  borderless
+                  mode={activeMode}
+                  usedPortrait={
+                    pendingRender
+                      ? Boolean(pendingRender.used_portrait)
+                      : activeMode === 'model' && hasPortrait && usePortrait
+                  }
+                  progress={primaryActiveJob?.progress}
+                  status={primaryActiveJob?.status || pendingRender?.status}
+                  queuePosition={primaryActiveJob?.queue_position}
+                  startedAt={primaryActiveJob?.started_at || primaryActiveJob?.created_at}
+                />
+              ) : previewRender?.image_urls?.large ? (
+                <div className="relative">
                   <ItemThumb
-                    src={item.image_urls?.thumb}
-                    alt={item.name}
-                    className="aspect-[3/4]"
-                    flat
-                    graffitiSeed={item.id}
-                    graffitiDensity="compact"
+                    src={previewRender.image_urls.large || previewRender.image_urls.medium}
+                    alt="AI 搭配效果图"
+                    className="aspect-[3/4] w-full"
+                    borderless
+                    fit="cover"
                   />
-                  {on && (
-                    <span
-                      className="absolute top-1 right-1 w-5 h-5 rounded-md bg-accent text-[#0b0c0f] border border-[#0b0c0f] flex items-center justify-center"
-                      aria-label="已在画布"
-                    >
-                      <Check size={11} strokeWidth={3} />
+                  {renders.length > 1 && previewIdx >= 0 && (
+                    <span className="absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-[#0b0c0f]/75 text-[#f6f7f2] font-mono text-[10px] font-bold tabular">
+                      {previewIdx + 1} / {renders.length}
+                    </span>
+                  )}
+                  {previewRender.is_featured && (
+                    <span className="absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink border border-[#0b0c0f] shadow-hard-sm text-[11px] font-extrabold">
+                      <Check size={12} strokeWidth={3} aria-hidden="true" />
+                      当前封面
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] font-semibold text-fg-secondary mt-1 truncate">{item.name}</div>
-              </button>
-            )
-          })}
-          {items.isError && <button className="btn-text" onClick={() => void items.refetch()}>加载失败，重试</button>}
-          {!items.isError && !items.isLoading && !filtered.length && (
-            <p className="col-span-full text-fg-secondary text-body-sm py-8 text-center">
-              {search ? '没有匹配的单品' : '衣橱里还没有单品'}
-            </p>
-          )}
-        </div>
+              ) : null}
+
+              {renders.length > 1 && (
+                <div className="bg-sunken border-t border-line px-3 py-2">
+                  <div
+                    role="listbox"
+                    aria-label="已生成效果图切换"
+                    className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-1.5 -mx-3 px-3"
+                  >
+                    {renders.map((r, idx) => {
+                      const isSelected = activeStageRenderId === r.id
+                      const isPendingTile = r.status === 'queued' || r.status === 'processing'
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          aria-label={`查看第 ${idx + 1} 张效果图${r.is_featured ? '（当前封面）' : ''}`}
+                          onClick={() => {
+                            setPreviewId(r.id)
+                            setConfirmDeleteId(null)
+                          }}
+                          className={`relative w-[58px] shrink-0 rounded-lg overflow-hidden text-left transition-all ${
+                            isSelected
+                              ? 'border-2 border-accent-violet shadow-[2px_2px_0_var(--accent-violet)] -translate-y-0.5 opacity-100'
+                              : 'border-[1.5px] border-line-strong opacity-60 hover:opacity-95'
+                          }`}
+                        >
+                          <ItemThumb
+                            src={r.image_urls?.thumb}
+                            alt=""
+                            className="aspect-[3/4]"
+                            borderless
+                            fit="cover"
+                          />
+                          {r.is_featured && (
+                            <span className="absolute bottom-1 right-1 z-10 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-accent-violet text-accent-violet-ink border border-[#0b0c0f] text-[8px] font-extrabold leading-none">
+                              <Check size={8} strokeWidth={3} aria-hidden="true" />
+                              封面
+                            </span>
+                          )}
+                          {isPendingTile && (
+                            <AiImageScanOverlay
+                              compact
+                              label={r.status === 'queued' ? '排队中' : '渲染中'}
+                              progress={primaryActiveJob?.progress}
+                              tone="violet"
+                            />
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {!showLiveStage && previewRender?.image_urls?.large && (
+                confirmDeleteId === previewRender.id ? (
+                  <div
+                    role="alert"
+                    className="px-3 py-2.5 border-t-2 border-line-hard bg-[color-mix(in_srgb,var(--semantic-danger)_10%,var(--bg-elevated))] flex items-center justify-between gap-2 min-h-[62px]"
+                  >
+                    <span className="text-caption font-bold text-danger leading-snug">
+                      {previewRender.is_featured
+                        ? '删除后将恢复拼贴封面，确认？'
+                        : '确认删除这张效果图？无法恢复'}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        className="btn-ghost min-h-[36px] px-3 text-caption"
+                        disabled={Boolean(deletingId)}
+                        onClick={() => setConfirmDeleteId(null)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger pressable min-h-[36px] px-3 text-caption"
+                        disabled={Boolean(deletingId)}
+                        onClick={() => void confirmDeleteRender(previewRender.id)}
+                      >
+                        {deletingId === previewRender.id ? '删除中...' : '确认删除'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-2.5 border-t-2 border-line-hard bg-elevated flex items-center gap-2 min-h-[62px]">
+                    {previewRender.is_featured ? (
+                      <button
+                        type="button"
+                        className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
+                        disabled={coverBusy || Boolean(deletingId)}
+                        onClick={() => void applyCover(null)}
+                      >
+                        <RotateCcw size={15} strokeWidth={2.2} className="text-fg-secondary shrink-0" aria-hidden="true" />
+                        {coverBusy ? '切换中...' : '恢复拼贴封面'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-tone="violet"
+                        className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
+                        disabled={coverBusy || Boolean(deletingId)}
+                        onClick={() => void applyCover(previewRender.id)}
+                      >
+                        <Check size={15} strokeWidth={2.5} className="text-accent-violet shrink-0" aria-hidden="true" />
+                        {coverBusy ? '切换中...' : '设为画册封面'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-fg-secondary hover:text-danger hover:border-danger"
+                      aria-label="删除当前效果图"
+                      disabled={coverBusy || Boolean(deletingId)}
+                      onClick={() => setConfirmDeleteId(previewRender.id)}
+                    >
+                      <Trash2 size={15} strokeWidth={2.2} aria-hidden="true" />
+                      删除
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          )
+        })()}
       </div>
     </div>
   )

@@ -3,7 +3,8 @@ import { dictApi } from '../../api'
 import { useLocation, useNavigate, useOutlet } from 'react-router-dom'
 import { Layers, Shirt, Sparkles, Sun, UserRound, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Suspense, useEffect, useRef } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
+import { hasSessionHint } from '../../api/client'
 import { useAdvisorSheet } from '../../hooks/useAdvisorSheet'
 import { usePrewarmDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useMe } from '../../hooks/useMe'
@@ -13,6 +14,7 @@ import { useAiJobStore } from '../../stores/aiJobStore'
 import { isThemeMode, useThemeStore } from '../../stores/themeStore'
 import { AmbientBackdrop, resolveBackdropVariant } from './AmbientBackdrop'
 import { AdvisorSheet } from '../assistant/AdvisorSheet'
+import { HomeBootstrapSkeleton } from '../home/HomeSkeletons'
 import { AiJobDock } from '../ui/AiJobDock'
 
 type TabKey = 'today' | 'outfits' | 'wardrobe' | 'me'
@@ -55,12 +57,24 @@ export default function AppShell() {
   const advisor = useAdvisorSheet()
   const activeTab = resolveActiveTab(location.pathname)
   const backdropVariant = resolveBackdropVariant(location.pathname)
+  const isHomeRoute = location.pathname === '/'
+  const [showHomeBootstrap, setShowHomeBootstrap] = useState(() => hasSessionHint())
   const syncedThemeUserRef = useRef<string | null>(null)
   const advisorResetEpoch = useAiJobStore((s) => s.resetEpoch)
   const monitor = useGlobalJobMonitor(Boolean(data))
   const caps = useQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities, enabled: Boolean(data) })
   const canAsk = data?.settings?.ai_enabled && caps.data?.assistant_enabled
   usePrewarmDailySuggestions(data?.id, canAsk && data?.settings?.daily_ai_enabled)
+
+  useEffect(() => {
+    if (data || isError || !isHomeRoute) return
+    if (hasSessionHint()) {
+      setShowHomeBootstrap(true)
+      return
+    }
+    const timer = window.setTimeout(() => setShowHomeBootstrap(true), 140)
+    return () => window.clearTimeout(timer)
+  }, [data, isError, isHomeRoute])
 
   useEffect(() => {
     if (!data?.id || syncedThemeUserRef.current === data.id) return
@@ -74,16 +88,18 @@ export default function AppShell() {
   if (!data) {
     return (
       <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
-        <div className="w-full max-w-[430px] min-h-[100dvh] bg-base relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
+        <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
           <AmbientBackdrop variant={backdropVariant} />
-          {isError && (
+          {isError ? (
             <div className="relative grid min-h-[100dvh] place-content-center gap-4 text-center">
               <p>暂时无法加载账户，请稍后重试</p>
               <button className="btn-primary" disabled={isFetching} onClick={() => void refetch()}>
                 {isFetching ? '正在重试…' : '重新加载'}
               </button>
             </div>
-          )}
+          ) : isHomeRoute && showHomeBootstrap ? (
+            <HomeBootstrapSkeleton />
+          ) : null}
         </div>
       </div>
     )

@@ -80,6 +80,10 @@ class UserSettings(Base, TimestampMixin):
         CheckConstraint("dormant_threshold_days IN (30,60,90,180)", name="ck_dormant"),
         CheckConstraint("upload_cloud_mode IN ('ask','always','never')", name="ck_upload_cloud_mode"),
         CheckConstraint("render_quality IN ('standard','high')", name="ck_render_quality"),
+        CheckConstraint(
+            "assistant_thinking_depth IN ('off','low','high','max')",
+            name="ck_assistant_thinking_depth",
+        ),
     )
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
@@ -95,6 +99,10 @@ class UserSettings(Base, TimestampMixin):
     # Outfit AI render model tier: "standard" (gpt-image-2.6-flare) or "high" (gpt-image-2.6-sunburst).
     render_quality: Mapped[str] = mapped_column(
         String(16), nullable=False, default="standard", server_default="standard"
+    )
+    # Advisor chat thinking depth: "off" | "low" | "high" | "max".
+    assistant_thinking_depth: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="high", server_default="high"
     )
 
     user: Mapped[User] = relationship(back_populates="settings")

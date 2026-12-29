@@ -3,24 +3,30 @@ import { StarterGuide } from '../../components/wardrobe/StarterGuide'
 import { UploadCloudDialog, useWardrobeUpload } from '../../components/wardrobe/UploadCloudDialog'
 import { starterProgress } from '../../lib/starterKit'
 import { extractApiError } from '../../lib/apiError'
-import { usePickerItems } from '../../hooks/usePickerItems'
 import { format } from 'date-fns'
 import { zhCN } from 'date-fns/locale'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Check, Palette, Shuffle, Trash2 } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Check, Palette, Pencil, Shuffle, Trash2 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { itemsApi, statsApi, wearApi, weatherApi } from '../../api'
 import { useMe } from '../../hooks/useMe'
 import { isJobActive, useAiJobStore } from '../../stores/aiJobStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { AiSpinner } from '../../components/ui/AiLoading'
-import { ItemThumb, MarqueeTicker, SegmentedTabs, Skeleton } from '../../components/ui/primitives'
+import { ItemThumb, MarqueeTicker } from '../../components/ui/primitives'
+import {
+  SavedOutfitsShelfSkeleton,
+  StarterGuideSkeleton,
+  TodayPickSkeleton,
+} from '../../components/home/HomeSkeletons'
 import { CityPickerModal } from '../../components/settings/CityPickerModal'
 import { WeatherCard } from '../../components/weather/WeatherCard'
 import { TodayPickCard } from '../../components/wear/TodayPickCard'
-import { WearItemPicker } from '../../components/wear/WearItemPicker'
+import { WearLogEditorSheet, type WearLogEditorDraft } from '../../components/wear/WearLogEditorSheet'
+import { syncAfterCityChange } from '../../lib/city'
+import { WEATHER_STALE_MS, shouldPrefetchTodayPick, todayPickQueryOptions } from '../../lib/homeQuery'
 import { SPRING_SNAPPY } from '../../lib/motion'
 import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
 import { formatTempRange } from '../../lib/temperature'
@@ -28,6 +34,7 @@ import { formatTempRange } from '../../lib/temperature'
 interface LogItemBrief {
   id: string
   name: string
+  slot?: string
   thumb_url?: string
 }
 
@@ -63,33 +70,37 @@ export default function HomePage() {
     queryFn: weatherApi.current,
     retry: false,
     enabled: hasCity,
+    staleTime: WEATHER_STALE_MS,
   })
   const today = useClosetDay()
   const suggestions = useQuery({ queryKey: ['wear-suggestions', today], queryFn: () => wearApi.suggestions(today) })
+  const shouldPrefetchPick = shouldPrefetchTodayPick(me)
+  useEffect(() => {
+    if (!shouldPrefetchPick) return
+    void qc.prefetchQuery(todayPickQueryOptions(today, undefined))
+  }, [qc, shouldPrefetchPick, today])
 
-  const advice = weather.data?.advice
+  const w = hasCity ? weather.data : undefined
+  const hadCachedSuggestionsRef = useRef(Boolean(suggestions.data))
+  const hadCachedWeatherRef = useRef(Boolean(w))
+  const advice = w?.advice
   const warmth = advice?.warmth_range
-  const suitable = useQuery({
-    queryKey: ['suitable', warmth, advice?.avoid_suede],
-    queryFn: () =>
-      itemsApi.list({
-        weather_suitable: true,
-        avoid_suede: advice?.avoid_suede,
-        warmth_min: warmth?.min,
-        warmth_max: warmth?.max,
-        status: 'active',
-        limit: 12,
-      }),
-    enabled: Boolean(warmth),
-  })
-  const hasSuitable = Boolean(suitable.data?.items?.length)
-  const [params, setParams] = useSearchParams()
-  const startPicking = params.get('pick') === 'items'
-  const [itemScope, setItemScope] = useState<'suitable' | 'all'>(startPicking ? 'all' : 'suitable')
-  const [lookMode, setLookMode] = useState<'outfits' | 'items'>(startPicking ? 'items' : 'outfits')
+  const weatherFilter = useMemo(
+    () =>
+      warmth
+        ? {
+            warmth_min: warmth.min,
+            warmth_max: warmth.max,
+            avoid_suede: advice?.avoid_suede,
+          }
+        : null,
+    [warmth, advice?.avoid_suede],
+  )
+
   const [cityOpen, setCityOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [editorDraft, setEditorDraft] = useState<WearLogEditorDraft | null>(null)
   const goWardrobe = useCallback(() => navigate('/wardrobe'), [navigate])
   const uploadPicker = useWardrobeUpload({ onStarted: goWardrobe, onNote: setNotice })
   const guideEnabled = Boolean(me && !me.profile.onboarding_completed)
@@ -99,23 +110,14 @@ export default function HomePage() {
   const guideLoading = guideEnabled && (facets.isLoading || stats.isLoading)
   const showIntro = guideEnabled && Boolean(facets.data && stats.data)
   const introActive = showIntro || guideLoading
-  function pickToday() {
-    setLookMode('items')
-    setItemScope('all')
-  }
-
-  const showScopeToggle = hasSuitable
-  const usingAll = !showScopeToggle || itemScope === 'all'
-  const allWardrobe = usePickerItems(lookMode === 'items' && usingAll && !suitable.isLoading)
-  const allItems = allWardrobe.data?.items || []
-  const pickItems = usingAll ? allItems : suitable.data?.items || []
-  const pickLoading = suitable.isLoading || (usingAll && allWardrobe.isLoading)
 
   const todayActual = (suggestions.data?.today_actual || []) as WearLogBrief[]
   const plannedToday = suggestions.data?.planned_today as WearLogBrief | null | undefined
   const [showPick, setShowPick] = useState(false)
   // Once today is decided, the recommendation steps back instead of competing with it.
   const todayDecided = todayActual.length > 0 || Boolean(plannedToday)
+  const expectedSavedOutfits = me?.stats_summary?.total_outfits ?? 0
+  const showOutfitsSkeleton = !introActive && suggestions.isLoading && expectedSavedOutfits > 0
 
   const outfitPool = useMemo(() => {
     const frequent = (suggestions.data?.frequent_outfits || []) as QuickOutfit[]
@@ -147,8 +149,22 @@ export default function HomePage() {
   async function syncAfterWear(msg: string) {
     setNotice(msg)
     setShowPick(false)
-    setLookMode('outfits')
-    if (startPicking) setParams({}, { replace: true })
+  }
+
+  function openLogEditor(log: WearLogBrief) {
+    setEditorDraft({
+      mode: 'edit',
+      wornDate: today,
+      logType: log.log_type === 'planned' ? 'planned' : 'actual',
+      logId: log.id,
+      outfitName: log.outfit_name,
+      initialItems: (log.items || []).map((it) => ({
+        id: it.id,
+        name: it.name,
+        slot: it.slot,
+        thumb_url: it.thumb_url,
+      })),
+    })
   }
 
   async function recordOutfit(o: QuickOutfit) {
@@ -178,7 +194,6 @@ export default function HomePage() {
 
   const hour = new Date().getHours()
   const greet = hour < 11 ? '早安' : hour < 18 ? '午安' : '晚安'
-  const w = weather.data
 
   const marqueeItems = w
     ? [
@@ -207,21 +222,32 @@ export default function HomePage() {
           </span>
         </header>
 
-        {(hasCity || (!introActive && todayDecided && !showPick)) && <WeatherCard
-          variant={introActive ? 'compact' : 'default'}
-          data={w}
-          cityName={me?.profile?.city_name}
-          hasCity={hasCity}
-          isLoading={hasCity && weather.isLoading}
-          isFetching={weather.isFetching}
-          isError={weather.isError}
-          onRetry={() => void weather.refetch()}
-          onOpenCityPicker={() => setCityOpen(true)}
-        />}
+        {(hasCity || (!introActive && todayDecided && !showPick)) && (
+          <WeatherCard
+            expandable
+            data={w}
+            cityName={me?.profile?.city_name}
+            hasCity={hasCity}
+            isLoading={hasCity && weather.isLoading}
+            isFetching={hasCity && weather.isFetching}
+            isError={hasCity && weather.isError}
+            onRetry={() => void weather.refetch()}
+            onOpenCityPicker={() => setCityOpen(true)}
+          />
+        )}
       </div>
 
       {/* 流动潮标跑马灯 */}
-      {!introActive && <MarqueeTicker items={marqueeItems} />}
+      {!introActive && (
+        <motion.div
+          key={w ? 'marquee-weather' : 'marquee-base'}
+          initial={w && !hadCachedWeatherRef.current ? { opacity: 0.35 } : false}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <MarqueeTicker items={marqueeItems} />
+        </motion.div>
+      )}
 
       <div className="px-4 space-y-5">
         {notice && (
@@ -236,16 +262,28 @@ export default function HomePage() {
         )}
 
         <input {...uploadPicker.inputProps} />
+
         {/* 今日计划提醒 */}
         {plannedToday && (
-          <div className="sticker-card p-3.5 border-accent-violet flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <motion.div
+            initial={hadCachedSuggestionsRef.current ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="sticker-card p-3.5 border-accent-violet flex items-center justify-between gap-3"
+          >
+            <button
+              type="button"
+              aria-label={`编辑 ${logTitle(plannedToday)}`}
+              disabled={busyId === plannedToday.id}
+              onClick={() => openLogEditor(plannedToday)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+            >
               <LogThumbs log={plannedToday} />
               <div className="min-w-0">
                 <span className="sticker-badge sticker-badge-violet mb-1">PLANNED</span>
                 <div className="text-body-sm font-bold truncate">{logTitle(plannedToday)}</div>
               </div>
-            </div>
+            </button>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -267,20 +305,34 @@ export default function HomePage() {
               </button>
               <button
                 type="button"
-                aria-label="删除今日计划"
+                aria-label="编辑今日计划"
                 className="btn-icon min-w-[34px] min-h-[34px]"
+                disabled={busyId === plannedToday.id}
+                onClick={() => openLogEditor(plannedToday)}
+              >
+                <Pencil size={14} strokeWidth={2} />
+              </button>
+              <button
+                type="button"
+                aria-label="删除今日计划"
+                className="btn-icon min-w-[34px] min-h-[34px] text-fg-tertiary hover:text-danger"
                 disabled={busyId === plannedToday.id}
                 onClick={() => void deleteLog(plannedToday.id)}
               >
                 <Trash2 size={14} strokeWidth={2} />
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {/* 今日已穿视觉套装卡 */}
         {todayActual.length > 0 && (
-          <section className="space-y-2.5">
+          <motion.section
+            initial={hadCachedSuggestionsRef.current ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="space-y-2.5"
+          >
             <div className="flex items-center gap-2">
               <h2 className="display-title text-h2">今日 OOTD</h2>
               <span className="sticker-badge sticker-badge-acid">{todayActual.length} 套</span>
@@ -288,68 +340,110 @@ export default function HomePage() {
 
             {todayActual.map((log) => (
               <div key={log.id} data-tone="ink" className="sticker-card card-flat p-3 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  aria-label={`编辑 ${logTitle(log)}`}
+                  disabled={busyId === log.id}
+                  onClick={() => openLogEditor(log)}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                >
                   <LogThumbs log={log} />
                   <div className="min-w-0">
                     <div className="text-body-sm font-bold truncate">{logTitle(log)}</div>
                     <div className="text-micro text-fg-tertiary mt-0.5">
-                      {log.items?.length ? `${log.items.length} 件单品` : '已记入今日'}
+                      {log.items?.length ? `${log.items.length} 件单品 · 点击改单品` : '已记入今日'}
                     </div>
                   </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="删除今日记录"
-                  disabled={busyId === log.id}
-                  onClick={() => void deleteLog(log.id)}
-                  className="btn-icon min-w-[36px] min-h-[36px] shrink-0 text-fg-tertiary hover:text-danger"
-                >
-                  <Trash2 size={15} strokeWidth={2} />
                 </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label="编辑今日穿搭"
+                    disabled={busyId === log.id}
+                    onClick={() => openLogEditor(log)}
+                    className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
+                  >
+                    <Pencil size={15} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="删除今日记录"
+                    disabled={busyId === log.id}
+                    onClick={() => void deleteLog(log.id)}
+                    className="btn-icon min-w-[36px] min-h-[36px] shrink-0 text-fg-tertiary hover:text-danger"
+                  >
+                    <Trash2 size={15} strokeWidth={2} />
+                  </button>
+                </div>
               </div>
             ))}
-          </section>
+          </motion.section>
         )}
 
         {/* 核心主角：今天穿哪套？ */}
         <section className="space-y-3.5">
-          {(!introActive || (showIntro && (starter.total > 0 || todayDecided))) && <div className="flex items-center justify-between gap-2">
-            <h2 className="display-title text-h2">{showIntro ? (todayDecided ? '继续探索' : '从今天开始') : '今天穿哪套？'}</h2>
-            <SegmentedTabs
-              value={lookMode}
-              onChange={(v) => setLookMode(v)}
-              layoutId="home-look-tab"
-              options={[
-                { key: 'outfits', label: '选搭配' },
-                { key: 'items', label: '挑单品' },
-              ]}
-            />
-          </div>}
+          {(!introActive || (showIntro && (starter.total > 0 || todayDecided))) && (
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="display-title text-h2">
+                {showIntro ? (todayDecided ? '继续探索' : '从今天开始') : '今天穿哪套？'}
+              </h2>
+            </div>
+          )}
 
-          {lookMode === 'outfits' ? (
-            <div className="space-y-3.5">
-              {suggestions.isLoading || guideLoading ? (
-                <Skeleton className="h-[300px] w-full rounded-xl" />
-              ) : showIntro ? (
-                <StarterGuide progress={starter} showRecordedLook={!todayActual.length} pending={facets.data?.pending_count} onWear={pickToday}
-                  onUpload={uploadPicker.openPicker} />
-              ) : todayDecided && !showPick ? (
-                <button
-                  type="button"
-                  className="btn-ghost w-full min-h-[44px] text-body-sm"
-                  onClick={() => setShowPick(true)}
-                >
-                  {todayActual.length > 0 ? '再看看今天的推荐' : '不想穿计划的？看看今天的推荐'}
-                </button>
-              ) : (
-                <TodayPickCard date={today} onAdopted={syncAfterWear} onSetCity={() => setCityOpen(true)} />
-              )}
+          <div className="space-y-3.5">
+            {suggestions.isLoading || guideLoading ? (
+              guideEnabled ? <StarterGuideSkeleton /> : <TodayPickSkeleton />
+            ) : showIntro ? (
+              <motion.div
+                initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <StarterGuide
+                  progress={starter}
+                  showRecordedLook={!todayActual.length}
+                  pending={facets.data?.pending_count}
+                  onRecorded={syncAfterWear}
+                  onUpload={uploadPicker.openPicker}
+                />
+              </motion.div>
+            ) : todayDecided && !showPick ? (
+              <motion.button
+                type="button"
+                initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="btn-ghost w-full min-h-[44px] text-body-sm"
+                onClick={() => setShowPick(true)}
+              >
+                {todayActual.length > 0 ? '再看看今天的推荐' : '不想穿计划的？看看今天的推荐'}
+              </motion.button>
+            ) : (
+              <TodayPickCard
+                date={today}
+                onAdopted={syncAfterWear}
+                onCustomize={({ items, occasions }) =>
+                  setEditorDraft({
+                    mode: 'customize',
+                    wornDate: today,
+                    logType: 'actual',
+                    occasions,
+                    initialItems: items,
+                  })
+                }
+                onSetCity={() => setCityOpen(true)}
+              />
+            )}
 
-              {showIntro && todayDecided && !hasCity && (
-                <button className="btn-text w-full text-caption" onClick={() => setCityOpen(true)}>需要参考天气？设置城市</button>
-              )}
-              {/* Secondary entries stay outlined so "wear this" is the only solid button on screen. */}
-              {!introActive && <div className="grid grid-cols-2 gap-3">
+            {showIntro && todayDecided && !hasCity && (
+              <button className="btn-text w-full text-caption" onClick={() => setCityOpen(true)}>
+                需要参考天气？设置城市
+              </button>
+            )}
+
+            {/* Secondary entries stay outlined so "wear this" is the only solid button on screen. */}
+            {!introActive && (
+              <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   data-tone="lime"
@@ -368,12 +462,21 @@ export default function HomePage() {
                   <Shuffle size={16} strokeWidth={2.3} className="text-accent-violet" />
                   灵感试搭
                 </button>
-              </div>}
+              </div>
+            )}
 
-              {outfitPool.length > 0 && <h3 className="display-title text-h3 pt-1">存过的搭配</h3>}
-              {outfitPool.length > 0 && (
-                <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4">
-                  {outfitPool.map((o) => (
+            {showOutfitsSkeleton ? (
+              <SavedOutfitsShelfSkeleton count={Math.min(3, expectedSavedOutfits)} />
+            ) : outfitPool.length > 0 ? (
+              <>
+                <h3 className="display-title text-h3 pt-1">存过的搭配</h3>
+                <motion.div
+                  initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                  className="flex gap-3 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4"
+                >
+                  {outfitPool.map((o, idx) => (
                     <motion.div
                       key={o.id}
                       whileTap={{ scale: 0.97 }}
@@ -389,6 +492,7 @@ export default function HomePage() {
                           className="aspect-[3/4]"
                           flat
                           fit="cover"
+                          priority={idx < 3}
                         />
                         {renderingOutfitIds.has(o.id) ? (
                           <span className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold border border-[#0b0c0f]">
@@ -397,7 +501,7 @@ export default function HomePage() {
                           </span>
                         ) : o.cover_is_ai ? (
                           <span className="absolute top-3.5 right-3.5 z-10 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold">
-                            {o.cover_ai_mode === 'model' ? 'AI 上身' : 'AI 平铺'}
+                            AI
                           </span>
                         ) : null}
                       </div>
@@ -418,51 +522,25 @@ export default function HomePage() {
                       </div>
                     </motion.div>
                   ))}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="sticker-card p-3.5">
-              {(pickItems.length > 0 || showScopeToggle) && (
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <span className="text-caption font-bold text-fg-secondary">
-                    {usingAll ? '全部衣橱单品' : '适合今日温度'}
-                  </span>
-                  {showScopeToggle && (
-                    <button
-                      type="button"
-                      className="btn-text text-caption"
-                      onClick={() => setItemScope(usingAll ? 'suitable' : 'all')}
-                    >
-                      {usingAll ? '只看适温' : '看全部 →'}
-                    </button>
-                  )}
-                </div>
-              )}
-              <WearItemPicker
-                items={pickItems}
-                retry={usingAll && allWardrobe.isError ? () => void allWardrobe.refetch() : undefined}
-                loading={pickLoading}
-                wornDate={today}
-                logType="actual"
-                submitLabel="记入今天"
-                onRecorded={(count) => syncAfterWear(`已记入今日穿搭（${count} 件）`)}
-              />
-            </div>
-          )}
+                </motion.div>
+              </>
+            ) : null}
+          </div>
         </section>
       </div>
+
+      <WearLogEditorSheet
+        draft={editorDraft}
+        weatherFilter={weatherFilter}
+        onClose={() => setEditorDraft(null)}
+        onSaved={syncAfterWear}
+      />
       <UploadCloudDialog controller={uploadPicker} />
       <CityPickerModal
         open={cityOpen}
         currentName={me?.profile?.city_name || undefined}
         onClose={() => setCityOpen(false)}
-        onSaved={() => {
-          void qc.invalidateQueries({ queryKey: ['me'] })
-          void qc.invalidateQueries({ queryKey: ['weather'] })
-          void qc.invalidateQueries({ queryKey: ['suitable'] })
-          void qc.invalidateQueries({ queryKey: ['wear-suggestions'] })
-        }}
+        onSaved={(location) => syncAfterCityChange(qc, location)}
       />
     </div>
   )

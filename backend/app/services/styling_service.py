@@ -687,7 +687,7 @@ class StylingService:
                         "anchor": anchor,
                         "items": chosen,
                         "notes": notes,
-                        "reason": _today_reason(anchor, weather, target),
+                        "reason": _today_reason(anchor, target),
                     }
                 )
         return _prefer_distinct_cores(picks)
@@ -1535,15 +1535,13 @@ def _idle_days(item: Item, today: date) -> int:
     return max(NEVER_WORN_IDLE_DAYS, owned_days)
 
 
-def _today_reason(anchor: Item, weather: dict, today: date) -> str:
-    low, high = weather.get("apparent_temp_min"), weather.get("apparent_temp_max")
-    temp = f"今天体感 {round(low)} ~ {round(high)}°C" if low is not None and high is not None else "按今天的温度"
+def _today_reason(anchor: Item, today: date) -> str:
     if anchor.wear_count == 0:
-        return f"「{anchor.name}」还没穿过。{temp}，可以试试这套。"
+        return f"「{anchor.name}」还没穿过，可以试试这套。"
     idle = _idle_days(anchor, today)
     if idle >= IDLE_MENTION_DAYS:
-        return f"「{anchor.name}」已经 {idle} 天没穿了。{temp}，可以轮到它。"
-    return f"{temp}，从衣柜里挑了这套。"
+        return f"「{anchor.name}」已经 {idle} 天没穿了，可以轮到它。"
+    return f"以「{anchor.name}」为主挑了这套，可以试试看。"
 
 
 def _missing_core_slots(items: list[Item]) -> list[str]:

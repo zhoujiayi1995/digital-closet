@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { assistantApi, authApi, dictApi, meApi, notesApi, type AiQuotaItem } from '../../api'
 import { extractApiError } from '../../lib/apiError'
+import { hasProfileCity, syncAfterCityChange } from '../../lib/city'
 import { WardrobeNotesDrawer } from '../../components/assistant/WardrobeNotesDrawer'
 import { ChangePasswordSheet } from '../../components/settings/ChangePasswordSheet'
 import { CityPickerModal } from '../../components/settings/CityPickerModal'
@@ -61,6 +62,11 @@ const GENDER_OPTIONS = [
   { key: 'male', label: '男性' },
   { key: 'neutral', label: '中性' },
 ] as const
+
+const mutedDangerIconClass = 'text-[color:color-mix(in_srgb,var(--semantic-danger)_45%,var(--fg-secondary))]'
+
+const accountRowClass =
+  'w-full flex items-center gap-3 px-4 py-3 text-left first:rounded-t-lg last:rounded-b-lg transition-colors enabled:hover:bg-sunken enabled:active:bg-sunken disabled:opacity-50'
 
 const UPLOAD_MODES = [
   { key: 'ask', label: '每次询问' },
@@ -212,6 +218,7 @@ export default function MePage() {
   const [logoutBusy, setLogoutBusy] = useState(false)
 
   const profile = me?.profile
+  const hasCity = hasProfileCity(profile)
   const savedNickname = profile?.nickname ?? ''
   const savedHeight = profile?.height_cm != null ? String(profile.height_cm) : ''
   const savedWeight = profile?.weight_kg != null ? String(profile.weight_kg) : ''
@@ -638,10 +645,10 @@ export default function MePage() {
                   <button
                     type="button"
                     disabled={portraitBusy !== null}
-                    className="btn-danger min-h-[34px] px-2.5 text-caption"
+                    className="btn-ghost min-h-[34px] px-2.5 text-caption"
                     onClick={() => void handleDeletePortrait()}
                   >
-                    <Trash2 size={13} strokeWidth={2} />
+                    <Trash2 size={13} strokeWidth={2} className={mutedDangerIconClass} aria-hidden />
                     {portraitBusy === 'delete' ? '移除中' : '移除'}
                   </button>
                 )}
@@ -807,40 +814,6 @@ export default function MePage() {
         )}
       </section>
 
-      {/* 关闭云端 AI 时不显示笔记卡片 */}
-      {aiOn && (
-        <Panel className="card-flat" en="WARDROBE NOTES" zh="个人穿搭笔记">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-body-sm font-bold flex items-center gap-1.5">
-                <BookOpen size={15} strokeWidth={2.2} className="text-accent-violet shrink-0" />
-                <span>已记录 {notesQ.data?.total ?? 0} 条笔记</span>
-              </div>
-              <p className="text-caption text-fg-secondary mt-1">
-                记录你的穿搭习惯与风格偏好，自动用于「问衣橱」和「AI 推荐搭配」。
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
-              onClick={() => setNotesOpen(true)}
-            >
-              管理
-            </button>
-          </div>
-          {showHistoryEntry && (
-            <button
-              type="button"
-              onClick={() => openAdvisor({ openSessions: true })}
-              className="mt-3 w-full btn-ghost min-h-[38px] text-caption"
-            >
-              <MessageSquare size={14} strokeWidth={2.2} className="text-accent-violet" />
-              查看历史对话
-            </button>
-          )}
-        </Panel>
-      )}
-
       <Panel
         className="card-flat"
         zh="云端 AI"
@@ -869,7 +842,8 @@ export default function MePage() {
           允许使用云端 AI
           <input
             type="checkbox"
-            className="w-5 h-5 accent-accent-violet"
+            role="switch"
+            className="settings-switch"
             checked={pendingAi ?? Boolean(me?.settings?.ai_enabled)}
             disabled={pendingAi !== null || savingDaily}
             onChange={async (event) => {
@@ -979,7 +953,8 @@ export default function MePage() {
                         后台生成每日提问
                         <input
                           type="checkbox"
-                          className="w-4 h-4 accent-accent-violet"
+                          role="switch"
+                          className="settings-switch"
                           checked={Boolean(me.settings.daily_ai_enabled)}
                           disabled={savingDaily || pendingAi !== null}
                           onChange={async (event) => {
@@ -1050,9 +1025,45 @@ export default function MePage() {
         </div>
       </Panel>
 
+      {/* 关闭云端 AI 时不显示笔记卡片 */}
+      {aiOn && (
+        <Panel
+          className="card-flat"
+          zh="个人穿搭笔记"
+          extra={
+            <InfoPopover label="个人穿搭笔记说明">
+              <p>在这里记录你的穿搭习惯和风格偏好。「衣橱顾问」回答问题、推荐搭配时会自动参考这些笔记。</p>
+            </InfoPopover>
+          }
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-body-sm font-bold flex items-center gap-1.5">
+              <BookOpen size={15} strokeWidth={2.2} className="text-accent-violet shrink-0" />
+              <span>已记录 {notesQ.data?.total ?? 0} 条笔记</span>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
+              onClick={() => setNotesOpen(true)}
+            >
+              管理
+            </button>
+          </div>
+          {showHistoryEntry && (
+            <button
+              type="button"
+              onClick={() => openAdvisor({ openSessions: true })}
+              className="mt-3 w-full btn-ghost min-h-[38px] text-caption"
+            >
+              <MessageSquare size={14} strokeWidth={2.2} className="text-accent-violet" />
+              查看历史对话
+            </button>
+          )}
+        </Panel>
+      )}
+
       {/* 外观切换 */}
-      <Panel className="card-flat" en="THEME" zh="界面风格">
-        <p className="text-fg-secondary text-caption mb-3.5">默认跟随系统，也可切换潮白街头或暗黑街头。</p>
+      <Panel className="card-flat" zh="界面风格">
         <div className="grid grid-cols-3 gap-2">
           {(
             [
@@ -1097,18 +1108,20 @@ export default function MePage() {
       </Panel>
 
       {/* 常驻城市 */}
-      <Panel className="card-flat" en="LOCATION" zh="常驻城市">
+      <Panel className="card-flat" zh="常驻城市">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <MapPin size={16} strokeWidth={2} className="text-accent-fg shrink-0" />
-            <span className="text-body font-bold truncate">{profile?.city_name || '尚未设置城市'}</span>
+            <span className="text-body font-bold truncate">
+              {profile?.city_name || (hasCity ? '已设置定位' : '尚未设置城市')}
+            </span>
           </div>
           <button
             type="button"
             className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
             onClick={() => setCityOpen(true)}
           >
-            {profile?.city_name ? '切换' : '设置'}
+            {hasCity ? '切换' : '设置'}
           </button>
         </div>
       </Panel>
@@ -1119,12 +1132,7 @@ export default function MePage() {
         open={cityOpen}
         currentName={profile?.city_name}
         onClose={() => setCityOpen(false)}
-        onSaved={() => {
-          void refetch()
-          void queryClient.invalidateQueries({ queryKey: ['weather'] })
-          void queryClient.invalidateQueries({ queryKey: ['suitable'] })
-          void queryClient.invalidateQueries({ queryKey: ['items', 'today-pick'] })
-        }}
+        onSaved={(location) => syncAfterCityChange(queryClient, location)}
       />
 
       <PortraitCropSheet
@@ -1198,40 +1206,17 @@ export default function MePage() {
         </div>
       )}
 
-      {/* 衣柜统计（低权重周边入口） */}
+      {/* 衣柜统计 */}
       <button
         type="button"
         onClick={() => navigate('/stats')}
-        className="w-full sticker-card card-flat p-4 flex items-center justify-between gap-3 text-left pressable"
+        className="w-full sticker-card card-flat px-4 py-3 flex items-center gap-3 text-left pressable"
       >
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="w-10 h-10 rounded-xl bg-accent-violet text-accent-violet-ink border-2 border-[#0b0c0f] flex items-center justify-center shrink-0">
-            <BarChart3 size={18} strokeWidth={2.2} />
-          </span>
-          <div className="min-w-0">
-            <div className="text-body font-bold">衣柜数据概览</div>
-            <div className="text-caption text-fg-tertiary">利用率、穿着排行与温度规律</div>
-          </div>
-        </div>
-        <ChevronRight size={18} strokeWidth={2} className="text-fg-tertiary shrink-0" />
-      </button>
-
-      {/* 修改密码 */}
-      <button
-        type="button"
-        onClick={() => setChangePasswordOpen(true)}
-        className="w-full sticker-card card-flat p-4 flex items-center justify-between gap-3 text-left pressable"
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
-            <KeyRound size={18} strokeWidth={2.2} />
-          </span>
-          <div className="min-w-0">
-            <div className="text-body font-bold">修改密码</div>
-            <div className="text-caption text-fg-tertiary">更新登录密码并下线其他设备</div>
-          </div>
-        </div>
-        <ChevronRight size={18} strokeWidth={2} className="text-fg-tertiary shrink-0" />
+        <span className="w-10 h-10 rounded-xl bg-accent-violet text-accent-violet-ink border-2 border-[#0b0c0f] flex items-center justify-center shrink-0">
+          <BarChart3 size={18} strokeWidth={2.2} aria-hidden />
+        </span>
+        <span className="flex-1 text-body font-bold">衣柜数据概览</span>
+        <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
       </button>
 
       {passwordNotice && (
@@ -1260,28 +1245,51 @@ export default function MePage() {
         </div>
       )}
 
-      {/* 清空数据与登出 */}
-      <div className="pt-4 space-y-4">
+      <div className="sticker-card card-flat" role="group" aria-label="账号与数据">
         <button
           type="button"
-          className="btn-danger w-full min-h-[44px]"
+          aria-haspopup="dialog"
+          className={accountRowClass}
+          onClick={() => setChangePasswordOpen(true)}
+        >
+          <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
+            <KeyRound size={18} strokeWidth={2.2} aria-hidden />
+          </span>
+          <span className="flex-1 text-body font-bold">修改密码</span>
+          <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
+        </button>
+        <div className="ml-[68px] mr-4 border-t border-line" />
+        <button
+          type="button"
+          aria-labelledby="clear-data-title"
+          aria-haspopup="dialog"
+          className={accountRowClass}
           disabled={clearDataBusy || logoutBusy}
           onClick={() => {
             setClearDataError('')
             setClearDataConfirmOpen(true)
           }}
         >
-          <Trash2 size={16} strokeWidth={2} />
-          清空数据
+          <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
+            <Trash2 size={18} strokeWidth={2.2} className={mutedDangerIconClass} aria-hidden />
+          </span>
+          <span id="clear-data-title" className="flex-1 text-body font-bold">清空数据</span>
+          <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
         </button>
+        <div className="ml-[68px] mr-4 border-t border-line" />
         <button
           type="button"
-          className="btn-danger w-full min-h-[44px]"
+          aria-labelledby="logout-title"
+          aria-haspopup="dialog"
+          className={accountRowClass}
           disabled={clearDataBusy || logoutBusy}
           onClick={() => setLogoutConfirmOpen(true)}
         >
-          <LogOut size={16} strokeWidth={2} />
-          退出登录
+          <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
+            <LogOut size={18} strokeWidth={2.2} aria-hidden />
+          </span>
+          <span id="logout-title" className="flex-1 text-body font-bold">退出登录</span>
+          <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
         </button>
       </div>
 

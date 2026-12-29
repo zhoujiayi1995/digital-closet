@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { X } from 'lucide-react'
 import { meApi, weatherApi } from '../../api'
+import { extractApiError } from '../../lib/apiError'
+import { type CityLocationPayload } from '../../lib/city'
 import { BottomSheet, type SheetDragProps } from '../ui/BottomSheet'
 
 type GeoResult = {
@@ -32,9 +34,9 @@ export function CityPickerModal({
   onSaved,
 }: {
   open: boolean
-  currentName?: string
+  currentName?: string | null
   onClose: () => void
-  onSaved: () => void
+  onSaved: (location: CityLocationPayload) => void
 }) {
   return (
     <BottomSheet open={open} onClose={onClose} ariaLabelledBy="city-picker-title" sizing="auto" zClassName="z-50">
@@ -56,9 +58,9 @@ function CityPickerContent({
   onSaved,
   drag,
 }: {
-  currentName?: string
+  currentName?: string | null
   onClose: () => void
-  onSaved: () => void
+  onSaved: (location: CityLocationPayload) => void
   drag: SheetDragProps
 }) {
   const [q, setQ] = useState('')
@@ -66,15 +68,20 @@ function CityPickerContent({
   const [searched, setSearched] = useState(false)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   async function search() {
     const query = q.trim()
     if (!query || loading) return
     setLoading(true)
     setSearched(true)
+    setError('')
     try {
       const res = await weatherApi.geocode(query)
       setResults(res.results || [])
+    } catch (err) {
+      setResults([])
+      setError(extractApiError(err, '搜索城市失败，请稍后重试'))
     } finally {
       setLoading(false)
     }
@@ -83,15 +90,19 @@ function CityPickerContent({
   async function pick(city: GeoResult) {
     if (saving) return
     setSaving(true)
+    setError('')
     try {
-      await meApi.patchProfile({
+      const location: CityLocationPayload = {
         city_name: city.name,
         latitude: city.latitude,
         longitude: city.longitude,
-        timezone: city.timezone,
-      })
-      onSaved()
+        timezone: city.timezone ?? null,
+      }
+      await meApi.patchProfile(location)
+      onSaved(location)
       onClose()
+    } catch (err) {
+      setError(extractApiError(err, '保存常驻城市失败，请重试'))
     } finally {
       setSaving(false)
     }
@@ -139,7 +150,13 @@ function CityPickerContent({
           </button>
         </form>
 
-        {searched && !loading && results.length === 0 && (
+        {error && (
+          <p role="alert" className="text-danger text-caption mt-3">
+            {error}
+          </p>
+        )}
+
+        {searched && !loading && !error && results.length === 0 && (
           <p className="text-fg-secondary text-caption mt-4">未找到该城市，试试更大的行政区名</p>
         )}
 

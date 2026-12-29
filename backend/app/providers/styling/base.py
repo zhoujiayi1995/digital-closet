@@ -61,6 +61,7 @@ class StylingProvider:
         temperature: float = 0.6,
         timeout_seconds: float | None = None,
         thinking: bool = False,
+        thinking_depth: str | None = None,
     ) -> AsyncIterator[dict]:
         raise NotImplementedError
         yield {}  # pragma: no cover

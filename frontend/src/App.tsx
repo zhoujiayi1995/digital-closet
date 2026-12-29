@@ -6,6 +6,7 @@ import { appErrorCopy, lazyWithReload } from './lib/lazyWithReload'
 import AuthPage from './pages/Auth/AuthPage'
 import ForgotPasswordPage from './pages/Auth/ForgotPasswordPage'
 import ResetPasswordPage from './pages/Auth/ResetPasswordPage'
+import HomePage from './pages/Home/HomePage'
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null }
@@ -37,7 +38,6 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
   }
 }
 
-const HomePage = lazyWithReload(() => import('./pages/Home/HomePage'))
 const OutfitsPage = lazyWithReload(() => import('./pages/Outfits/OutfitsPage'))
 const WardrobePage = lazyWithReload(() => import('./pages/Wardrobe/WardrobePage'))
 const ItemDetailPage = lazyWithReload(() => import('./pages/ItemDetail/ItemDetailPage'))

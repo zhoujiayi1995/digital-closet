@@ -74,12 +74,10 @@ const GLYPHS: Record<WeatherGlyph, GlyphPaths> = {
 export function WeatherEmblem({
   glyph,
   tones,
-  size = 'md',
   className = '',
 }: {
   glyph: WeatherGlyph
   tones: WeatherTones
-  size?: 'sm' | 'md'
   className?: string
 }) {
   const { main, accent } = GLYPHS[glyph]
@@ -94,7 +92,7 @@ export function WeatherEmblem({
       strokeLinejoin="round"
       aria-hidden="true"
       focusable="false"
-      className={`weather-emblem shrink-0 ${size === 'sm' ? 'w-11 h-11' : 'w-[60px] h-[60px]'} ${className}`}
+      className={`weather-emblem shrink-0 w-11 h-11 ${className}`}
     >
       <g strokeWidth="9" opacity={0.5}>
         <path d={accent} stroke={secondary.halo} />

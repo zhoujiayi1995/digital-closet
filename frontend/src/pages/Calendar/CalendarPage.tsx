@@ -2,7 +2,6 @@ import { LoadError } from '../../components/ui/LoadError'
 import { useClosetDay } from '../../hooks/useClosetDay'
 import { extractApiError } from '../../lib/apiError'
 import { pickerPages } from '../../lib/pickerPages'
-import { usePickerItems } from '../../hooks/usePickerItems'
 import {
   addMonths,
   eachDayOfInterval,
@@ -17,16 +16,17 @@ import { zhCN } from 'date-fns/locale'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, ChevronLeft, ChevronRight, Shuffle, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Palette, Pencil, Shuffle, Trash2, X } from 'lucide-react'
 import { calendarApi, outfitsApi, wearApi } from '../../api'
-import { ItemThumb, Panel, SegmentedTabs } from '../../components/ui/primitives'
-import { WearItemPicker } from '../../components/wear/WearItemPicker'
+import { ItemThumb, Panel } from '../../components/ui/primitives'
+import { WearLogEditorSheet, type WearLogEditorDraft } from '../../components/wear/WearLogEditorSheet'
 import { resolveThemedCoverUrl, type BackdropTone, type ThemedCoverUrls } from '../../lib/outfitLayout'
 import { useThemeStore } from '../../stores/themeStore'
 
 interface LogItemBrief {
   id: string
   name: string
+  slot?: string
   thumb_url?: string
 }
 
@@ -49,8 +49,7 @@ export default function CalendarPage() {
   const navigate = useNavigate()
   const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
   const today = useClosetDay()
-  const todayDate = new Date(`${today}T12:00:00`)
-  const [cursor, setCursor] = useState(todayDate)
+  const [cursor, setCursor] = useState(() => new Date(`${today}T12:00:00`))
   const start = startOfWeek(startOfMonth(cursor), { weekStartsOn: 1 })
   const end = endOfWeek(endOfMonth(cursor), { weekStartsOn: 1 })
   const q = useQuery({
@@ -58,13 +57,12 @@ export default function CalendarPage() {
     queryFn: () => calendarApi.month(format(start, 'yyyy-MM-dd'), format(end, 'yyyy-MM-dd')),
   })
   const [picked, setPicked] = useState<string | null>(null)
+  const [editorDraft, setEditorDraft] = useState<WearLogEditorDraft | null>(null)
   const outfits = useQuery({
     queryKey: ['outfits', 'calendar-picker'],
     queryFn: ({ signal }) => pickerPages((cursor) => outfitsApi.list({ cursor, limit: 100 }), signal),
     enabled: Boolean(picked),
   })
-  const wardrobe = usePickerItems(Boolean(picked))
-  const [mode, setMode] = useState<'outfits' | 'items' | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
 
@@ -80,12 +78,25 @@ export default function CalendarPage() {
   const map: Record<string, DayInfo> = Object.fromEntries(
     ((q.data?.days || []) as DayInfo[]).map((d) => [d.date, d]),
   )
-  const isCurrentMonth = isSameMonth(cursor, todayDate)
-  const hasOutfits = Boolean(outfits.data?.items?.length)
-  const tab = mode ?? (!outfits.isFetched || hasOutfits ? 'outfits' : 'items')
 
   function syncWear(msg: string) {
     setNotice(msg)
+  }
+
+  function openLogEditor(dayKey: string, log: DayLog) {
+    setEditorDraft({
+      mode: 'edit',
+      wornDate: dayKey,
+      logType: log.log_type === 'planned' ? 'planned' : 'actual',
+      logId: log.id,
+      outfitName: log.outfit_name,
+      initialItems: (log.items || []).map((it) => ({
+        id: it.id,
+        name: it.name,
+        slot: it.slot,
+        thumb_url: it.thumb_url,
+      })),
+    })
   }
 
   async function removeLog(logId: string) {
@@ -152,23 +163,9 @@ export default function CalendarPage() {
           <ChevronLeft size={18} strokeWidth={2} />
         </button>
 
-        <div className="flex items-center gap-2">
-          <span className="display-title text-h3 tabular">
-            {format(cursor, 'yyyy 年 M 月', { locale: zhCN })}
-          </span>
-          {!isCurrentMonth && (
-            <button
-              type="button"
-              className="sticker-badge sticker-badge-acid"
-              onClick={() => {
-                setCursor(todayDate)
-                setPicked(today)
-              }}
-            >
-              今天
-            </button>
-          )}
-        </div>
+        <span className="display-title text-h3 tabular">
+          {format(cursor, 'yyyy 年 M 月', { locale: zhCN })}
+        </span>
 
         <button
           type="button"
@@ -268,7 +265,13 @@ export default function CalendarPage() {
                   key={log.id}
                   className="p-2.5 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2.5"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    aria-label={`编辑 ${log.outfit_name || '这条穿搭'}`}
+                    disabled={busyId === log.id}
+                    onClick={() => openLogEditor(picked, log)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                  >
                     <div className="flex -space-x-2 shrink-0">
                       {log.items && log.items.length > 0
                         ? log.items.slice(0, 3).map((it) => (
@@ -306,7 +309,7 @@ export default function CalendarPage() {
                             : `临时组合 · ${log.item_count || 0} 件`)}
                       </div>
                     </div>
-                  </div>
+                  </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     {log.log_type === 'planned' && picked <= today && (
@@ -321,6 +324,15 @@ export default function CalendarPage() {
                     )}
                     <button
                       type="button"
+                      aria-label="编辑记录"
+                      className="btn-icon min-w-[32px] min-h-[32px]"
+                      disabled={busyId === log.id}
+                      onClick={() => openLogEditor(picked, log)}
+                    >
+                      <Pencil size={14} strokeWidth={2} />
+                    </button>
+                    <button
+                      type="button"
                       aria-label="删除记录"
                       className="btn-icon min-w-[32px] min-h-[32px] text-fg-tertiary hover:text-danger"
                       disabled={busyId === log.id}
@@ -333,92 +345,101 @@ export default function CalendarPage() {
               ))}
             </div>
           ) : (
-            <p className="text-fg-secondary text-body-sm mb-5">这天还没有穿搭记录</p>
+            <p className="text-fg-secondary text-body-sm mb-4">这天还没有穿搭记录</p>
           )}
 
-          <SegmentedTabs
-            value={tab}
-            onChange={(v) => setMode(v)}
-            layoutId="cal-pick-tab"
-            options={[
-              { key: 'outfits', label: '已有搭配' },
-              { key: 'items', label: '挑单品' },
-            ]}
-          />
+          <div className="space-y-2.5">
+            <h3 className="text-caption font-bold text-fg-secondary">
+              {picked > today ? '从已有搭配安排计划' : '从已有搭配记录'}
+            </h3>
 
-          <div className="mt-4">
-            {tab === 'outfits' ? (
-              outfits.isError ? (
-                <button className="btn-text" onClick={() => void outfits.refetch()}>加载失败，重试</button>
-              ) : outfits.isLoading ? <p>正在加载搭配…</p> : outfits.data?.items?.length ? (
-                <div className="max-h-60 overflow-y-auto space-y-2">
-                  {(outfits.data.items as { id: string; name: string; cover_url?: string; cover_urls?: ThemedCoverUrls | null; item_count?: number }[]).map((o) => (
-                    <div
-                      key={o.id}
-                      className="p-2 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2.5"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <ItemThumb
-                          src={resolveThemedCoverUrl(o, effectiveTheme)}
-                          alt={o.name}
-                          className="w-9 h-12 shrink-0"
-                          flat
-                          fit="cover"
-                        />
-                        <div className="min-w-0">
-                          <div className="text-body-sm font-bold truncate">{o.name}</div>
-                          {o.item_count != null && (
-                            <div className="text-micro text-fg-tertiary tabular">{o.item_count} 件</div>
-                          )}
-                        </div>
+            {outfits.isError ? (
+              <button type="button" className="btn-text text-caption" onClick={() => void outfits.refetch()}>
+                加载失败，重试
+              </button>
+            ) : outfits.isLoading ? (
+              <p className="text-caption text-fg-tertiary">正在加载搭配…</p>
+            ) : outfits.data?.items?.length ? (
+              <div className="space-y-2">
+                {(outfits.data.items as { id: string; name: string; cover_url?: string; cover_urls?: ThemedCoverUrls | null; item_count?: number }[]).map((o) => (
+                  <div
+                    key={o.id}
+                    className="p-2 rounded-xl bg-sunken border border-line flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ItemThumb
+                        src={resolveThemedCoverUrl(o, effectiveTheme)}
+                        alt={o.name}
+                        className="w-9 h-12 shrink-0"
+                        flat
+                        fit="cover"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-body-sm font-bold truncate">{o.name}</div>
+                        {o.item_count != null && (
+                          <div className="text-micro text-fg-tertiary tabular">{o.item_count} 件</div>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        className="btn-ghost min-h-[36px] px-3 text-caption shrink-0"
-                        disabled={busyId === o.id}
-                        onClick={async () => {
-                          setBusyId(o.id)
-                          try {
-                            await wearApi.create({
-                              worn_date: picked,
-                              log_type: picked > today ? 'planned' : 'actual',
-                              outfit_id: o.id,
-                            })
-                            syncWear(picked > today ? `已加入计划：${o.name}` : `已记入这天：${o.name}`)
-                          } catch (err: unknown) {
-                            const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response
-                              ?.data?.error?.code
-                            setNotice(code === 'DUPLICATE_WEAR_LOG' ? `这天已记录过「${o.name}」` : '记录失败')
-                          } finally {
-                            setBusyId(null)
-                          }
-                        }}
-                      >
-                        {picked > today ? '计划' : '记录'}
-                      </button>
                     </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-fg-secondary text-body-sm">还没有搭配，可切到「挑单品」或去搭配页创建</p>
-              )
+                    <button
+                      type="button"
+                      className="btn-ghost min-h-[36px] px-3 text-caption shrink-0"
+                      disabled={busyId === o.id}
+                      onClick={async () => {
+                        setBusyId(o.id)
+                        try {
+                          await wearApi.create({
+                            worn_date: picked,
+                            log_type: picked > today ? 'planned' : 'actual',
+                            outfit_id: o.id,
+                          })
+                          syncWear(picked > today ? `已加入计划：${o.name}` : `已记入这天：${o.name}`)
+                        } catch (err: unknown) {
+                          const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response
+                            ?.data?.error?.code
+                          setNotice(code === 'DUPLICATE_WEAR_LOG' ? `这天已记录过「${o.name}」` : '记录失败')
+                        } finally {
+                          setBusyId(null)
+                        }
+                      }}
+                    >
+                      {picked > today ? '计划' : '记录'}
+                    </button>
+                  </div>
+                ))}
+              </div>
             ) : (
-              <div>
-                <WearItemPicker
-                  key={picked}
-                  items={wardrobe.data?.items || []}
-                  retry={wardrobe.isError ? () => void wardrobe.refetch() : undefined}
-                  loading={wardrobe.isLoading}
-                  wornDate={picked}
-                  logType={picked > today ? 'planned' : 'actual'}
-                  submitLabel={picked > today ? '加入计划' : '记入这天'}
-                  onRecorded={(count) => syncWear(picked > today ? `已加入计划（${count} 件）` : `已记入这天（${count} 件）`)}
-                />
+              <div className="p-3.5 rounded-xl bg-sunken border border-line space-y-2.5">
+                <p className="text-fg-secondary text-body-sm">还没有存过的搭配，先去配一套吧</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[38px] text-caption"
+                    onClick={() => navigate('/canvas')}
+                  >
+                    <Palette size={14} strokeWidth={2.2} className="text-accent-fg" />
+                    自由画布
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[38px] text-caption"
+                    onClick={() => navigate('/styling')}
+                  >
+                    <Shuffle size={14} strokeWidth={2.2} className="text-accent-violet" />
+                    灵感试搭
+                  </button>
+                </div>
               </div>
             )}
           </div>
         </Panel>
       )}
+
+      <WearLogEditorSheet
+        draft={editorDraft}
+        onClose={() => setEditorDraft(null)}
+        onSaved={syncWear}
+      />
     </div>
   )
 }

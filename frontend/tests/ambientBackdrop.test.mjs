@@ -87,6 +87,13 @@ test('switching between long and short tabs keeps the shell and parallax layers 
   assert.match(css, /\.ambient-graffiti-near\s*\{[^}]*translate3d\(0,\s*var\(--bg-scroll-near-y\),\s*0\)/)
 })
 
+test('Radix scroll locks do not reserve a second scrollbar gutter on the page', () => {
+  const css = read('src/styles/globals.css')
+  const stable = extractBlock(css, /@supports\s*\(scrollbar-gutter:\s*stable\)\s*\{/)
+  const locked = extractBlock(stable, /html\s+body\[data-scroll-locked\]\s*\{/)
+  assert.match(locked, /margin-right:\s*0\s*!important;/)
+})
+
 test('mobile root and shell wrappers match --bg-base while desktop retains --bg-outer', () => {
   const css = read('src/styles/globals.css')
   const rootBase = extractBlock(css, /html,\s*body,\s*#root\s*\{/)

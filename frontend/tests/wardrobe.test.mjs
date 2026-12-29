@@ -326,18 +326,26 @@ test('cloud AI capability detection and summary adapt to configured server featu
   assert.equal(hasCloudUploadAi(full), true)
   assert.equal(hasAnyCloudAi(full), true)
   assert.match(describeCloudAiSummary(full), /自动抠图并识别品类/)
-  assert.match(describeCloudAiSummary(full), /AI 搭配与衣橱顾问/)
+  assert.match(describeCloudAiSummary(full), /解锁衣橱顾问/)
+  assert.equal(describeCloudAiSummary(full).includes('AI 搭配'), false)
   assert.match(describeUploadDialogAi(full), /抠图与识别衣物属性/)
 
-  const textOnly = {
+  const advisorOnly = {
+    segmentation_provider: 'passthrough',
+    attribute_recognition_enabled: false,
+    assistant_enabled: true,
+  }
+  assert.equal(hasCloudUploadAi(advisorOnly), false)
+  assert.equal(hasAnyCloudAi(advisorOnly), true)
+  assert.match(describeCloudAiSummary(advisorOnly), /衣橱顾问/)
+
+  const legacyStylingOnly = {
     segmentation_provider: 'passthrough',
     attribute_recognition_enabled: false,
     styling_enabled: true,
     assistant_enabled: false,
   }
-  assert.equal(hasCloudUploadAi(textOnly), false)
-  assert.equal(hasAnyCloudAi(textOnly), true)
-  assert.match(describeCloudAiSummary(textOnly), /AI 搭配/)
+  assert.equal(hasAnyCloudAi(legacyStylingOnly), false)
 })
 
 test('upload cloud consent resolves every onboarding and settings combination accurately', async () => {
@@ -355,7 +363,7 @@ test('upload cloud consent resolves every onboarding and settings combination ac
   const localCaps = {
     segmentation_provider: 'passthrough',
     attribute_recognition_enabled: false,
-    styling_enabled: true,
+    assistant_enabled: true,
   }
 
   assert.equal(resolveUploadCloudMode({ aiEnabled: false, onboardingCompleted: false, caps: localCaps }), 'direct_local')
@@ -421,4 +429,5 @@ test('starter guide copy omits dress-photo and cloud-AI settings asides', () => 
   assert.equal(src.includes('穿连衣裙的话'), false)
   assert.equal(src.includes('describeCloudAiSummary(caps)'), true)
   assert.equal(src.includes('随时可在「我的」关闭或改为每次询问'), false)
+  assert.equal(src.includes('/styling?mode=ai'), false)
 })

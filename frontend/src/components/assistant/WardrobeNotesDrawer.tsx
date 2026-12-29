@@ -164,7 +164,7 @@ function WardrobeNotesContent({
       {/* Scope hint */}
       <div className="px-4 py-2 bg-sunken border-b border-line flex items-center gap-1.5 text-[11px] text-fg-secondary shrink-0">
         <Sparkles size={13} strokeWidth={2.2} className="text-accent-fg shrink-0" />
-        <span>自动用于「问衣橱」和「AI 推荐搭配」。</span>
+        <span>自动用于「衣橱顾问」，问答与搭配都会优先遵守。</span>
       </div>
 
       {/* Body */}
@@ -300,7 +300,7 @@ function WardrobeNotesContent({
                     </div>
                   ) : (
                     <>
-                      <p className="text-body-sm text-fg leading-relaxed whitespace-pre-wrap break-words">
+                      <p className="wardrobe-note-content text-body-sm text-fg leading-relaxed whitespace-pre-wrap break-words">
                         {note.content}
                       </p>
 

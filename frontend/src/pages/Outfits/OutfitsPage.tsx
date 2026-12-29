@@ -176,7 +176,7 @@ export default function OutfitsPage() {
           </div>
           <div className="mt-3">
             <div className="display-title text-h2 leading-tight">自由画布</div>
-            <div className="text-[11px] font-semibold opacity-75 mt-0.5">拖放拼贴出大片</div>
+            <div className="text-[11px] font-semibold opacity-75 mt-0.5">上手拼一套</div>
           </div>
         </motion.button>
 
@@ -196,7 +196,7 @@ export default function OutfitsPage() {
           </div>
           <div className="mt-3">
             <div className="display-title text-h2 leading-tight">灵感试搭</div>
-            <div className="text-[11px] font-semibold opacity-75 mt-0.5">快速换搭 · 按场合推荐</div>
+            <div className="text-[11px] font-semibold opacity-75 mt-0.5">随机试一套</div>
           </div>
         </motion.button>
       </div>
@@ -345,7 +345,7 @@ export default function OutfitsPage() {
                       </span>
                     ) : o.cover_is_ai ? (
                       <span className="absolute top-3.5 right-3.5 z-20 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold">
-                        {o.cover_ai_mode === 'model' ? 'AI 上身' : 'AI 平铺'}
+                        AI
                       </span>
                     ) : null}
                   </div>

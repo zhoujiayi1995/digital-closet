@@ -254,7 +254,7 @@ export default function ItemDetailPage() {
       if (nextStatus === 'stored') {
         setNotice('已换季收纳，暂不参与推荐；可在衣橱「筛选 → 已收纳」找回')
       } else if (nextStatus === 'active') {
-        setNotice('已恢复在柜，将重新参与搭配推荐')
+        setNotice('已恢复在柜，将重新参与今日推荐与试搭')
       }
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
