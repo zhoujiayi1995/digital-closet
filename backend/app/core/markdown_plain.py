@@ -6,6 +6,10 @@ from markdown_it import MarkdownIt
 from markdown_it.rules_inline.state_inline import StateInline
 from markdown_it.token import Token
 
+ITEM_MARKER_RE = re.compile(r"\[\[\s*item:([0-9a-f-]{36})\s*\]\]", re.IGNORECASE)
+_RAW_UUID_RE = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.IGNORECASE)
+_BRACKET_ALIAS_RE = re.compile(r"\[\[\s*[a-z]\d{1,5}\s*\]\]", re.IGNORECASE)
+_BARE_ALIAS_RE = re.compile(r"(?<![a-z0-9_])i\d{2,5}(?![a-z0-9_])", re.IGNORECASE)
 _HEADING_NO_SPACE_RE = re.compile(r"(?m)^(\s*#{2,6})([^#\s])")
 _HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -83,6 +87,8 @@ def _collect_plain_text(tokens: list[Token], out: list[str]) -> None:
             if tok.children:
                 _collect_plain_text(tok.children, out)
         elif ttype in ("fence", "code_block"):
+            if ttype == "fence" and tok.info.strip().lower().startswith("closet-actions"):
+                continue
             if tok.content:
                 out.append(tok.content)
                 out.append(" ")
@@ -97,7 +103,13 @@ def _collect_plain_text(tokens: list[Token], out: list[str]) -> None:
             out.append(" ")
 
 
-def markdown_to_plain_text(text: str) -> str:
+def strip_item_markers(text: str) -> str:
+    """Short aliases have no meaning outside their original turn."""
+    cleaned = _BRACKET_ALIAS_RE.sub("", ITEM_MARKER_RE.sub("", text))
+    return _BARE_ALIAS_RE.sub("该单品", _RAW_UUID_RE.sub("该单品", cleaned))
+
+
+def markdown_to_plain_text(text: str, *, keep_item_markers: bool = False) -> str:
     """Parse Markdown via CommonMark/GFM tokens and return clean single-line plain text."""
     cleaned = (text or "").strip()
     if not cleaned:
@@ -108,6 +120,8 @@ def markdown_to_plain_text(text: str) -> str:
     _collect_plain_text(tokens, parts)
     plain = "".join(parts)
     plain = _STRAY_MD_MARKERS_RE.sub("", plain)
+    if not keep_item_markers:
+        plain = strip_item_markers(plain)
     return re.sub(r"\s+", " ", plain).strip()
 
 

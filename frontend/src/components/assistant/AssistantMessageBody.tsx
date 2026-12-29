@@ -120,9 +120,14 @@ export function AssistantMessageBody({
       id: item.id,
       name: item.name,
     }))
-    if (body?.blocks?.length) return bodyToBlocks(body, items)
-    if (!content) return []
-    return [{ type: 'paragraph' as const, children: [{ type: 'text' as const, text: content }] }]
+    const blocks = bodyToBlocks(body, items)
+    if (blocks.length) return blocks
+    // Cached responses from older servers may still contain per-turn markers.
+    const text = content
+      .replace(/\[\[\s*(?:item:[0-9a-f-]{36}|[a-z]\d{1,5})\s*\]\]/gi, '')
+      .replace(/`?\bi\d{2,5}\b`?/gi, '该单品')
+    if (!text) return []
+    return [{ type: 'paragraph' as const, children: [{ type: 'text' as const, text }] }]
   }, [body, content, referencedItems])
 
   return (

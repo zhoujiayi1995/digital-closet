@@ -19,7 +19,11 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.config import Settings
 from app.core.errors import AppError, NotFound, ValidationFailed
 from app.core.ids import uuid7
-from app.core.markdown_plain import format_session_preview, markdown_to_plain_text
+from app.core.markdown_plain import (
+    format_session_preview,
+    markdown_to_plain_text,
+    strip_item_markers,
+)
 from app.core.rate_limit import RateLimiter
 from app.core.security import sign_image_url
 from app.domain.categories import CATEGORY_BY_ID, PENDING_CATEGORY_ID, effective_warmth
@@ -48,9 +52,10 @@ from app.providers.styling.base import StylingProvider, ToolsUnsupportedError
 from app.providers.styling.openai_compatible import _sanitize_text
 from app.services.ai_preferences import require_ai
 from app.services.assistant_body import (
-    fallback_document,
     ground_advisor_document,
+    legacy_advisor_reply,
     parse_advisor_document,
+    text_marks,
 )
 from app.services.image_service import ImageService
 from app.services.job_service import JobService
@@ -162,7 +167,7 @@ ASSISTANT_SYSTEM_PROMPT = """你是用户的专属「个人衣橱知识库顾问
 """
 
 FINAL_REPLY_REMINDER = "请只用中文内容输出约定的 JSON 对象，不要输出其它文字。"
-_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>[\s\S]*?(?:</think\s*>|$)", re.IGNORECASE)
 _SCRATCH_PHRASE_RE = re.compile(
     r"(?:"
     r"wait\s*[—\-–,:]|"
@@ -247,7 +252,7 @@ def sanitize_advisor_visible(text: str) -> str:
             continue
         kept.append(line)
     stripped = "\n".join(kept).strip()
-    return stripped or suffix.strip() or cleaned
+    return stripped or suffix.strip()
 
 ASSISTANT_TOOLS: list[dict] = [
     {
@@ -555,7 +560,7 @@ class AssistantService:
                     "id": str(r.id),
                     "title": r.title,
                     "message_count": r.message_count,
-                    "preview": r.preview or "",
+                    "preview": strip_item_markers(r.preview or ""),
                     "last_message_at": iso(r.last_message_at),
                     "created_at": iso(r.created_at),
                 }
@@ -867,10 +872,13 @@ class AssistantService:
                         hist_text = f"[附带参考图] {hist_text}"
                     llm_messages.append({"role": "user", "content": hist_text})
                 else:
-                    llm_messages.append({
-                        "role": "assistant",
-                        "content": sanitize_advisor_visible(hm.content),
-                    })
+                    history_text = sanitize_advisor_visible(hm.content)
+                    if (hm.structured_payload or {}).get("body"):
+                        history_text = strip_item_markers(history_text)
+                    else:
+                        history_text = markdown_to_plain_text(history_text)
+                    if history_text:
+                        llm_messages.append({"role": "assistant", "content": history_text})
 
             user_turn_text = self._format_user_turn(content, ordered_focused, registry)
             if vision_b64:
@@ -907,8 +915,7 @@ class AssistantService:
                 await self.session.commit()
 
             max_rounds = max(1, int(self.settings.ASSISTANT_MAX_TOOL_ROUNDS))
-            emitted_any_text = False
-            language_retried = False
+            reply_retried = False
 
             while True:
                 for round_idx in range(max_rounds + 1):
@@ -944,7 +951,7 @@ class AssistantService:
                                 if evt.get("completion_tokens"):
                                     completion_tokens_total += int(evt["completion_tokens"])
                     except ToolsUnsupportedError:
-                        if not fallback_triggered and not emitted_any_text:
+                        if not fallback_triggered:
                             logger.info("assistant_tools_unsupported_fallback", model=model_used)
                             fallback_triggered = True
                             prefetch_text, prefetch_traces = await self._prefetch_fallback_context(
@@ -1019,30 +1026,27 @@ class AssistantService:
 
                     await self.session.commit()
 
-                raw_visible = "".join(answer_parts)
-                document = parse_advisor_document(raw_visible)
-                if document is not None:
-                    _, _, preview_plain = ground_advisor_document(document, registry)
-                else:
-                    preview_plain = sanitize_advisor_visible(raw_visible)
-                if (not language_retried) and advisor_reply_needs_retry(preview_plain):
-                    language_retried = True
-                    answer_parts = []
-                    use_tools = False
-                    fallback_triggered = True
-                    llm_messages.append({"role": "user", "content": FINAL_REPLY_REMINDER})
-                    continue
-                break
+                result = await self._validate_and_ground(
+                    raw_visible="".join(answer_parts),
+                    registry=registry,
+                    existing_notes=personal_notes,
+                )
+                if result is not None:
+                    clean_content, structured_payload = result
+                    break
+                if reply_retried:
+                    raise AppError(
+                        "INVALID_ADVISOR_REPLY", "顾问未能生成完整回答，请重试", 502
+                    )
+                # Keep tool results, but never send a rejected draft back to the model.
+                reply_retried = True
+                answer_parts = []
+                use_tools = False
+                fallback_triggered = True
+                llm_messages.append({"role": "user", "content": FINAL_REPLY_REMINDER})
 
-            # 4. Finalize stream, validate cards & persist assistant message
-            clean_content, structured_payload = await self._validate_and_ground(
-                raw_visible=raw_visible,
-                registry=registry,
-                existing_notes=personal_notes,
-            )
-            if clean_content:
-                emitted_any_text = True
-                yield _sse_pack("delta", {"text": clean_content})
+            # Only a validated, non-empty answer may reach the client or the database.
+            yield _sse_pack("delta", {"text": clean_content})
 
             latency_ms = int((time.perf_counter() - started) * 1000)
             assistant_msg = AssistantMessage(
@@ -1712,17 +1716,24 @@ class AssistantService:
         raw_visible: str,
         registry: AliasRegistry,
         existing_notes: list[dict],
-    ) -> tuple[str, dict]:
-        document = parse_advisor_document(raw_visible)
+    ) -> tuple[str, dict] | None:
+        document = parse_advisor_document(_THINK_BLOCK_RE.sub("", raw_visible))
         if document is None:
-            document = fallback_document(sanitize_advisor_visible(raw_visible))
+            return None
         body, referenced_ids, clean_content = ground_advisor_document(document, registry)
-        cleaned_plain = sanitize_advisor_visible(clean_content)
-        if cleaned_plain and cleaned_plain != clean_content:
-            body, referenced_ids, clean_content = ground_advisor_document(
-                fallback_document(cleaned_plain),
-                registry,
-            )
+        # Validate the same representation that will be emitted. Never fall back to raw JSON.
+        if (
+            advisor_reply_needs_retry(clean_content)
+            or sanitize_advisor_visible(clean_content) != clean_content
+            or strip_item_markers(clean_content) != clean_content
+            or (not referenced_ids and not _CJK_RE.search(clean_content))
+        ):
+            return None
+        item_names = {
+            uid: item.name
+            for uid in referenced_ids
+            if (item := registry.item_for_id(UUID(uid))) is not None
+        }
 
         validated_outfits: list[dict] = []
         seen_outfit_sigs: set[tuple[str, ...]] = set()
@@ -1762,10 +1773,11 @@ class AssistantService:
                     if uid not in seen_ref:
                         seen_ref.add(uid)
                         referenced_ids.append(uid)
+                raw_occasions = raw_o.get("occasions")
                 occasions = [
-                    str(o).strip().lower()
-                    for o in (raw_o.get("occasions") or [])
-                    if str(o).strip().lower() in OCCASION_LABELS
+                    o.strip().lower()
+                    for o in (raw_occasions if isinstance(raw_occasions, list) else [])
+                    if isinstance(o, str) and o.strip().lower() in OCCASION_LABELS
                 ]
                 validated_outfits.append(
                     {
@@ -1812,6 +1824,7 @@ class AssistantService:
 
         return clean_content, {
             "body": body,
+            "item_names": item_names,
             "referenced_item_ids": referenced_ids,
             "suggested_outfits": validated_outfits,
             "note_proposals": validated_notes,
@@ -1850,10 +1863,16 @@ class AssistantService:
             else {"referenced_items": [], "suggested_outfits": [], "note_proposals": []}
         )
 
+        content = msg.content
+        if msg.role == "assistant" and not (msg.structured_payload or {}).get("body"):
+            content, cards["body"] = legacy_advisor_reply(
+                sanitize_advisor_visible(content), cards["referenced_items"]
+            )
+
         return {
             "id": str(msg.id),
             "role": msg.role,
-            "content": msg.content,
+            "content": content,
             "focused_items": focused,
             "attachment": attachment,
             "tool_traces": msg.tool_traces or [],
@@ -1925,17 +1944,22 @@ class AssistantService:
             )
 
         return {
-            "body": self._hydrate_body(payload.get("body"), items_map),
+            "body": self._hydrate_body(payload.get("body"), items_map, payload.get("item_names")),
             "referenced_items": ref_items,
             "suggested_outfits": outfits,
             "note_proposals": proposals,
         }
 
-    def _hydrate_body(self, body: object, items_map: dict[UUID, Item]) -> dict | None:
+    def _hydrate_body(
+        self, body: object, items_map: dict[UUID, Item], item_names: object = None
+    ) -> dict | None:
         if not isinstance(body, dict) or not isinstance(body.get("blocks"), list):
             return None
+        names = item_names if isinstance(item_names, dict) else {}
+        missing_snapshot = False
 
         def keep_spans(spans: object) -> list[dict]:
+            nonlocal missing_snapshot
             kept: list[dict] = []
             if not isinstance(spans, list):
                 return kept
@@ -1949,10 +1973,16 @@ class AssistantService:
                         item = None
                     if item is not None and item.deleted_at is None:
                         kept.append({"type": "item", "item_id": str(item.id)})
+                    else:
+                        name = names.get(str(span.get("item_id")))
+                        if isinstance(name, str) and name:
+                            kept.append({"type": "text", "text": name})
+                        else:
+                            missing_snapshot = True
                     continue
                 if span.get("type") == "text" and str(span.get("text") or ""):
                     text_span = {"type": "text", "text": str(span.get("text") or "")}
-                    marks = [mark for mark in (span.get("marks") or []) if mark in {"strong", "em"}]
+                    marks = text_marks(span.get("marks"))
                     if marks:
                         text_span["marks"] = marks
                     kept.append(text_span)
@@ -1963,15 +1993,18 @@ class AssistantService:
             if not isinstance(block, dict):
                 continue
             kind = block.get("type")
+            if not isinstance(kind, str):
+                continue
             if kind in {"paragraph", "heading"}:
                 spans = keep_spans(block.get("spans"))
                 if not spans:
                     continue
                 hydrated = {"type": kind, "spans": spans}
                 if kind == "heading":
-                    hydrated["level"] = block.get("level") if block.get("level") in {2, 3, 4} else 3
+                    level = block.get("level")
+                    hydrated["level"] = level if isinstance(level, int) and 2 <= level <= 4 else 3
                 blocks.append(hydrated)
-            elif kind in {"bullet_list", "ordered_list"}:
+            elif kind in {"bullet_list", "ordered_list"} and isinstance(block.get("items"), list):
                 items = []
                 for item in block.get("items") or []:
                     spans = keep_spans(item.get("spans") if isinstance(item, dict) else None)
@@ -1979,7 +2012,8 @@ class AssistantService:
                         items.append({"spans": spans})
                 if items:
                     blocks.append({"type": kind, "items": items})
-        return {"blocks": blocks}
+        # Pre-snapshot structured messages still have the complete plain-text answer.
+        return None if missing_snapshot else {"blocks": blocks}
 
     def _build_layout_meta(self, items: list[Item]) -> list[dict]:
         meta = []

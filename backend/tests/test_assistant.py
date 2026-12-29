@@ -600,6 +600,138 @@ async def test_stream_reply_falls_back_cleanly_when_tools_unsupported(monkeypatc
     assert not any(e == "error" for e, _ in parsed)
 
 
+def _reply(text: str) -> str:
+    return json.dumps(
+        {"blocks": [{"type": "paragraph", "spans": [{"type": "text", "text": text}]}]},
+        ensure_ascii=False,
+    )
+
+
+async def _run_advisor(monkeypatch, answers, *, history=(), catalog=()):
+    from unittest.mock import AsyncMock
+
+    calls = []
+
+    class Provider:
+        async def chat_stream(self, messages, **kwargs):
+            calls.append(list(messages))
+            yield {"type": "delta", "text": answers[len(calls) - 1]}
+
+    db = _FakeSession()
+    svc = AssistantService(
+        session=db, settings=_make_settings(), provider=Provider(), images=None,
+        weather=None, jobs=None, user_id=uuid4(),
+    )
+    monkeypatch.setattr(svc, "_load_catalog_items", AsyncMock(return_value=list(catalog)))
+    monkeypatch.setattr(svc, "_load_recent_history", AsyncMock(return_value=history))
+    monkeypatch.setattr(svc, "_load_display_items", AsyncMock(return_value={it.id: it for it in catalog}))
+    monkeypatch.setattr(WardrobeNoteService, "notes_for_prompt", AsyncMock(return_value=[]))
+    chat = SimpleNamespace(id=uuid4(), title="新对话", message_count=0, last_message_at=None)
+    prepared = {"session": chat, "content": "今天穿什么", "focused_ids": [], "attachment_asset": None}
+    events = _parse_sse([part async for part in svc.stream_reply(prepared)])
+    return svc, calls, events, db.added, chat
+
+
+@pytest.mark.parametrize("bad", [
+    _reply("今天通勤推荐选择这件白衬衫")[:-3],
+    '{"outfits": [], "text": "今天天气晴朗适合穿衬衫"}',
+    '{"blocks": []}',
+    '{"blocks":[{"type":"paragraph","spans":[{"type":"item","alias":"i99"}]}]}',
+    _reply("Let me check the wardrobe first."),
+    _reply("<think>先看用户的衣橱再决定给他推荐什么</think>"),
+    _reply("<think>检查今天的天气和衣橱"),
+    _reply("今天上班建议穿白衬衫[[i01]]。"),
+    _reply("今天上班建议穿白衬衫，搭配 i01。"),
+    _reply("今天上班穿这件衬衫 11111111-1111-1111-1111-111111111111。"),
+])
+async def test_invalid_replies_fail_closed_after_one_retry(monkeypatch, bad):
+    _, calls, events, saved, chat = await _run_advisor(monkeypatch, [bad, bad])
+    assert len(calls) == 2
+    assert [name for name, _ in events] == ["status", "error"]
+    assert events[-1][1]["code"] == "INVALID_ADVISOR_REPLY"
+    assert [m.role for m in saved] == ["user"]
+    assert chat.message_count == 1
+    assert chat.preview == "今天穿什么"
+
+
+async def test_retry_persists_only_valid_answer_and_preserves_valid_spans(monkeypatch):
+    raw = _reply("今天通勤推荐选择这件白衬衫")[:-3]
+    doc = {"blocks": [
+        {"type": []},
+        {"type": "bullet_list", "items": {"unexpected": True}},
+        {"type": "paragraph", "spans": [
+            {"type": "text", "text": {"alias": "i01"}},
+            {"type": "text", "text": "今天穿", "marks": [{"type": "strong"}, "em"]},
+            {"type": "text", "text": "白衬衫。", "marks": 42},
+        ]},
+    ]}
+    _, calls, events, saved, chat = await _run_advisor(monkeypatch, [raw, json.dumps(doc)])
+    assert len(calls) == 2
+    assert [name for name, _ in events] == ["status", "delta", "cards", "done"]
+    assert events[1][1]["text"] == saved[-1].content == chat.preview == "今天穿白衬衫。"
+    assert events[2][1]["body"]["blocks"] == [{
+        "type": "paragraph", "spans": [
+            {"type": "text", "text": "今天穿", "marks": ["em"]},
+            {"type": "text", "text": "白衬衫。"},
+        ],
+    }]
+
+
+async def test_history_resolves_only_message_uuids_and_never_rebinds_aliases(monkeypatch):
+    from app.models.assistant import AssistantMessage
+
+    old = _item("白衬衫", "shirt_casual")
+    new = _item("牛仔裤", "jeans")
+    content = (
+        f"推荐穿`白衬衫[[item:{old.id}]]`，可轮换`i01`。"
+        f"未知[[i02]]和[[item:{new.id}]]。"
+    )
+    msg = AssistantMessage(
+        id=uuid4(), role="assistant", content=content,
+        structured_payload={"referenced_item_ids": [str(old.id)]},
+    )
+    svc, calls, *_ = await _run_advisor(
+        monkeypatch, [_reply("好的。")], history=[msg], catalog=[new],
+    )
+    rendered = svc._serialize_message(msg, {old.id: old, new.id: new})
+    assert rendered["content"] == "推荐穿白衬衫，可轮换该单品。未知和。"
+    assert rendered["body"]["blocks"][0]["spans"] == [
+        {"type": "text", "text": "推荐穿"},
+        {"type": "item", "item_id": str(old.id)},
+        {"type": "text", "text": "，可轮换该单品。未知和。"},
+    ]
+    assert calls[0][1] == {"role": "assistant", "content": rendered["content"]}
+    assert format_session_preview(content) == rendered["content"]
+    deleted = svc._serialize_message(msg, {})
+    assert deleted["content"] == rendered["content"]
+    assert deleted["body"] is None
+    assert msg.content == content
+
+
+async def test_removed_item_becomes_snapshot_text_in_history(monkeypatch):
+    top = _item("白衬衫", "shirt_casual")
+    raw = json.dumps({"blocks": [{"type": "ordered_list", "items": [{"spans": [
+        {"type": "text", "text": "今天上班穿"},
+        {"type": "item", "alias": "i01"},
+        {"type": "text", "text": "就好。"},
+    ]}]}]})
+    svc, _, events, saved, _ = await _run_advisor(monkeypatch, [raw], catalog=[top])
+    assert events[-1][0] == "done"
+    msg = saved[-1]
+    top.name = "改名的衬衫"
+    top.deleted_at = date.today()
+    for items in ({top.id: top}, {}):
+        rendered = svc._serialize_message(msg, items)
+        assert rendered["referenced_items"] == []
+        spans = rendered["body"]["blocks"][0]["items"][0]["spans"]
+        assert all(span["type"] == "text" for span in spans)
+        assert "".join(s["text"] for s in spans) == "今天上班穿白衬衫就好。"
+    del msg.structured_payload["item_names"]
+    before_snapshot = svc._serialize_message(msg, {})
+    assert before_snapshot["body"] is None
+    assert before_snapshot["content"] == "今天上班穿白衬衫就好。"
+
+
 class _FakeRedis:
     def __init__(self, data: dict[str, str]) -> None:
         self.data = data

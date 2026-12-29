@@ -2,10 +2,13 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
 const vite = await createServer({
   configFile: false,
+  esbuild: { jsx: 'automatic' },
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 })
@@ -20,6 +23,8 @@ const {
 } = await vite.ssrLoadModule('/src/lib/sheetSnap.ts')
 const { advisorIntentFromParams } = await vite.ssrLoadModule('/src/lib/advisorIntent.ts')
 const { bodyToBlocks } = await vite.ssrLoadModule('/src/lib/assistantBody.ts')
+
+const { AssistantMessageBody } = await vite.ssrLoadModule('/src/components/assistant/AssistantMessageBody.tsx')
 
 after(async () => {
   await vite.close()
@@ -141,3 +146,29 @@ test('bodyToBlocks renders structured spans as item chips without exposing ids',
   )
 })
 
+test('legacy cached text hides item markers and never uses another turn’s aliases', () => {
+  const id = '11111111-1111-1111-1111-111111111111'
+  const html = renderToStaticMarkup(createElement(AssistantMessageBody, {
+    content: '穿白衬衫[[item:' + id + ']]，也可以穿`i01`。[[i02]]',
+    referencedItems: [{ id, name: '新一轮的牛仔裤' }],
+    onOpenItem: () => {},
+  }))
+  assert.match(html, /穿白衬衫，也可以穿该单品。/)
+  assert.doesNotMatch(html, /\[\[|11111111|牛仔裤|<button/)
+})
+
+test('history links live items while rendering deleted item snapshots as plain text', () => {
+  const shirt = { id: '11111111-1111-1111-1111-111111111111', name: '白衬衫' }
+  const html = renderToStaticMarkup(createElement(AssistantMessageBody, {
+    content: '白衬衫配黑西裤。',
+    body: { blocks: [{ type: 'paragraph', spans: [
+      { type: 'item', item_id: shirt.id },
+      { type: 'text', text: '配黑西裤。' },
+    ] }] },
+    referencedItems: [shirt],
+    onOpenItem: () => {},
+  }))
+  assert.equal(html.match(/<button/g)?.length, 1)
+  assert.match(html, /<span>白衬衫<\/span>.*<\/button>配黑西裤。/)
+  assert.ok(!html.includes(shirt.id))
+})
