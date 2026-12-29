@@ -11,6 +11,7 @@ const vite = await createServer({
 })
 
 const { isDefaultOutfitName, fallbackDefaultOutfitName } = await vite.ssrLoadModule('/src/lib/outfitName.ts')
+const { shouldResetScroll } = await vite.ssrLoadModule('/src/components/layout/PageScrollReset.ts')
 
 after(async () => {
   await vite.close()
@@ -20,6 +21,17 @@ const canvasSrc = readFileSync(resolve(process.cwd(), 'src/pages/Canvas/CanvasPa
 const renderStart = canvasSrc.indexOf('\n  return (\n    <div')
 const renderEnd = canvasSrc.indexOf('interface OutfitRenderEntry')
 const renderSrc = canvasSrc.slice(renderStart, renderEnd)
+
+test('new pages and copied canvases start below the status bar without losing list or history positions', () => {
+  const list = { pathname: '/outfits', search: '' }
+  const canvas = { pathname: '/canvas', search: '?outfit=1' }
+  assert.equal(shouldResetScroll(list, canvas, 'PUSH'), true)
+  assert.equal(shouldResetScroll(canvas, { ...canvas, search: '?outfit=2' }, 'REPLACE'), true)
+  assert.equal(shouldResetScroll(canvas, { ...canvas, search: '?outfit=1&ai_render=1' }, 'PUSH'), false)
+  assert.equal(shouldResetScroll(canvas, list, 'POP'), false)
+  assert.equal(shouldResetScroll(list, { ...list, search: '?occasion=casual' }, 'PUSH'), false)
+  assert.equal(shouldResetScroll(list, { pathname: '/wardrobe', search: '' }, 'PUSH'), true)
+})
 
 test('outfit name input is promoted above canvas stage with dynamic default placeholder and no mode badge', () => {
   const titleIdx = renderSrc.indexOf('aria-label="搭配名称"')

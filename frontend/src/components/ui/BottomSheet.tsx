@@ -117,7 +117,7 @@ function SheetBody({
     const h =
       sizing === 'auto'
         ? Math.max(1, sheetRef.current?.offsetHeight || autoMaxHeight)
-        : Math.max(1, height.get())
+        : Math.max(1, Math.min(height.get(), sheetRef.current?.offsetHeight || height.get()))
     return Math.min(1, Math.max(0, 1 - v / h))
   })
 
@@ -225,7 +225,14 @@ function SheetBody({
       panning.current = true
       height.stop()
       y.stop()
-      dragStart.current = sizing === 'auto' ? y.get() : height.get() - y.get()
+      if (sizing === 'auto') {
+        dragStart.current = y.get()
+        return
+      }
+      const rendered = sheetRef.current?.offsetHeight || height.get()
+      const effectiveHeight = Math.min(height.get(), rendered)
+      height.set(effectiveHeight)
+      dragStart.current = effectiveHeight - y.get()
     },
     onPan: (_event, info) => {
       if (sizing === 'auto') {
@@ -276,8 +283,14 @@ function SheetBody({
         onClick={() => onCloseRef.current()}
       />
       <div
-        className="absolute left-0 flex justify-center pointer-events-none"
-        style={{ right: 'var(--sheet-scrollbar-comp, 0px)', bottom: viewport.keyboardInset }}
+        className="absolute left-0 flex items-end justify-center pointer-events-none"
+        style={{
+          top: viewport.offsetTop
+            ? `calc(max(8px, env(safe-area-inset-top, 0px)) + ${viewport.offsetTop}px)`
+            : 'max(8px, env(safe-area-inset-top, 0px))',
+          right: 'var(--sheet-scrollbar-comp, 0px)',
+          bottom: viewport.keyboardInset,
+        }}
       >
         <motion.div
           ref={sheetRef}
@@ -287,7 +300,7 @@ function SheetBody({
           aria-labelledby={ariaLabelledBy}
           data-tone={tone !== 'default' ? tone : undefined}
           tabIndex={-1}
-          style={sizing === 'auto' ? { maxHeight: autoMaxHeight, y } : { height, y }}
+          style={sizing === 'auto' ? { maxHeight: `min(100%, ${autoMaxHeight}px)`, y } : { height, maxHeight: '100%', y }}
           className="sheet-surface pointer-events-auto w-full max-w-[430px] bg-base text-fg border-t-2 sm:border-x-2 border-line-hard rounded-t-[22px] flex flex-col overflow-hidden outline-none"
         >
           {!hideHandle && (

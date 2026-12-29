@@ -129,7 +129,7 @@ export function AiJobDock({ isCanvas }: { isCanvas: boolean }) {
   if (!summary && !visibleToast) return null
 
   const positionClass = isCanvas
-    ? 'top-[calc(62px+env(safe-area-inset-top))] left-1/2 -translate-x-1/2'
+    ? 'top-[calc(66px+env(safe-area-inset-top))] left-1/2 -translate-x-1/2'
     : 'bottom-[calc(74px+max(14px,env(safe-area-inset-bottom)))] left-1/2 -translate-x-1/2'
 
   return (

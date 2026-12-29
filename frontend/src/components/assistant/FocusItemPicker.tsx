@@ -1,4 +1,5 @@
 import { usePickerItems } from '../../hooks/usePickerItems'
+import { useVisibleViewport } from '../../hooks/useVisibleViewport'
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { matchesItem } from '../../lib/pickerPages'
@@ -30,6 +31,7 @@ export function FocusItemPicker({
 }) {
   const [slot, setSlot] = useState('')
   const [q, setQ] = useState('')
+  const viewport = useVisibleViewport(open)
 
   const itemsQ = usePickerItems(open)
   const allItems = (itemsQ.data?.items || []) as PickerItemBrief[]
@@ -66,16 +68,30 @@ export function FocusItemPicker({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px] flex items-end justify-center"
-      onClick={onClose}
+      className="fixed inset-0 z-50"
       role="dialog"
       aria-modal="true"
       aria-label="选择焦点单品"
     >
       <div
-        className="w-full max-w-[430px] max-h-[82dvh] bg-base border-t-2 sm:border-x-2 border-line-hard rounded-t-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+        aria-hidden="true"
+        className="absolute inset-0 bg-black/70 backdrop-blur-[2px]"
+        onClick={onClose}
+      />
+      <div
+        className="absolute left-0 flex items-end justify-center pointer-events-none"
+        style={{
+          top: viewport.offsetTop
+            ? `calc(max(8px, env(safe-area-inset-top, 0px)) + ${viewport.offsetTop}px)`
+            : 'max(8px, env(safe-area-inset-top, 0px))',
+          right: 'var(--sheet-scrollbar-comp, 0px)',
+          bottom: viewport.keyboardInset,
+        }}
       >
+        <div
+          className="pointer-events-auto w-full max-w-[430px] max-h-[min(82dvh,100%)] bg-base border-t-2 sm:border-x-2 border-line-hard rounded-t-2xl flex flex-col overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
         <div className="px-4 py-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2">
           <div>
             <h2 className="display-title text-h2 leading-tight">选择聚焦单品</h2>
@@ -167,6 +183,7 @@ export function FocusItemPicker({
               })}
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>,

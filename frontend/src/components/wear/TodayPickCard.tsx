@@ -2,7 +2,7 @@ import { extractApiError } from '../../lib/apiError'
 import { useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Check, Loader2, Pencil, RefreshCw, Shirt } from 'lucide-react'
+import { Check, Pencil, RefreshCw, Shirt } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { wearApi } from '../../api'
 import { collectOutfitPreloadUrls, todayPickQueryOptions } from '../../lib/homeQuery'
@@ -11,7 +11,6 @@ import type { PlacedLayoutLayer } from '../../lib/outfitLayout'
 import { useThemeStore } from '../../stores/themeStore'
 import { TodayPickSkeleton } from '../home/HomeSkeletons'
 import { OutfitCollagePreview, type CollageItemLike } from '../outfit/OutfitCollagePreview'
-import { SortSelect } from '../ui/primitives'
 
 interface TodayOutfit {
   key: string
@@ -29,14 +28,6 @@ interface TodayPick {
   missing_slots: SlotDef['key'][]
   outfits: TodayOutfit[]
 }
-
-const OCCASIONS = [
-  { key: 'commute', label: '通勤' },
-  { key: 'casual', label: '休闲' },
-  { key: 'date', label: '约会' },
-  { key: 'formal', label: '正式' },
-  { key: 'sport', label: '运动' },
-]
 
 const NOTE_TEXT: Record<string, string> = {
   missing_outer: '衣橱里暂缺合适厚薄的外套',
@@ -56,7 +47,6 @@ export function TodayPickCard({
 }) {
   const navigate = useNavigate()
   const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
-  const [occasion, setOccasion] = useState<string | undefined>()
   const [index, setIndex] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -65,12 +55,12 @@ export function TodayPickCard({
 
   // Lives under ['items'] so every wardrobe change refreshes the recommendation.
   const pick = useQuery<TodayPick>({
-    ...todayPickQueryOptions(date, occasion),
+    ...todayPickQueryOptions(date),
     placeholderData: keepPreviousData,
   })
   const hadCachedPickRef = useRef(Boolean(pick.data))
   const data = pick.data
-  const isSwitchingOccasion = pick.isPlaceholderData
+  const isRefreshing = pick.isPlaceholderData
   const needsStarter = data?.status === 'not_enough_items'
 
   // Preload alternate outfits during idle time so tapping "换一套" swaps instantaneously.
@@ -148,20 +138,6 @@ export function TodayPickCard({
     )
   }
 
-  const activeOccasion = occasion ?? data.occasion
-  const occasionSelect = (
-    <SortSelect
-      ariaLabel="今天的场合"
-      value={activeOccasion}
-      onChange={(value) => {
-        setOccasion(value)
-        setIndex(0)
-        setError('')
-      }}
-      options={OCCASIONS}
-      align="right"
-    />
-  )
   if (!data.outfits.length) {
     return (
       <Message
@@ -178,10 +154,10 @@ export function TodayPickCard({
   }
 
   const outfit = data.outfits[index % data.outfits.length]
-  const busy = saving || isSwitchingOccasion
+  const busy = saving || isRefreshing
 
   async function adopt() {
-    if (savingRef.current || isSwitchingOccasion) return
+    if (savingRef.current || isRefreshing) return
     savingRef.current = true
     setSaving(true)
     setError('')
@@ -206,35 +182,24 @@ export function TodayPickCard({
       initial={hadCachedPickRef.current ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-      aria-busy={isSwitchingOccasion || undefined}
+      aria-busy={isRefreshing || undefined}
       className="sticker-card p-3.5 space-y-3"
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex items-center gap-2">
-          <span className="sticker-badge sticker-badge-acid -rotate-2 shrink-0">
-            <Shirt size={12} strokeWidth={2.5} aria-hidden />
-            <span>今日推荐</span>
+        <span className="sticker-badge sticker-badge-acid -rotate-2 shrink-0">
+          <Shirt size={12} strokeWidth={2.5} aria-hidden />
+          <span>今日推荐</span>
+        </span>
+        {data.outfits.length > 1 && (
+          <span
+            className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-sunken border border-line-strong font-mono text-[11px] font-bold tabular shrink-0"
+            aria-label={`第 ${(index % data.outfits.length) + 1} 套，共 ${data.outfits.length} 套`}
+          >
+            <span className="text-fg font-extrabold">{(index % data.outfits.length) + 1}</span>
+            <span className="text-fg-secondary">/</span>
+            <span className="text-fg-secondary">{data.outfits.length}</span>
           </span>
-          {data.outfits.length > 1 && (
-            <span
-              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-sunken border border-line-strong font-mono text-[11px] font-bold tabular shrink-0"
-              aria-label={`第 ${(index % data.outfits.length) + 1} 套，共 ${data.outfits.length} 套`}
-            >
-              <span className="text-fg font-extrabold">{(index % data.outfits.length) + 1}</span>
-              <span className="text-fg-secondary">/</span>
-              <span className="text-fg-secondary">{data.outfits.length}</span>
-            </span>
-          )}
-          {isSwitchingOccasion && (
-            <Loader2
-              size={13}
-              strokeWidth={2.4}
-              className="animate-spin text-accent-fg shrink-0"
-              aria-label="正在切换场合推荐"
-            />
-          )}
-        </div>
-        {occasionSelect}
+        )}
       </div>
       <div className="flex gap-3.5">
         <OutfitCollagePreview
@@ -244,13 +209,13 @@ export function TodayPickCard({
           layers={outfit.suggested_layers}
           occasions={[data.occasion]}
           priority
-          refreshing={isSwitchingOccasion}
+          refreshing={isRefreshing}
           className="w-[46%] shrink-0 self-start"
         />
         <motion.div
           key={`copy-${outfit.key}`}
           initial={hadCachedPickRef.current && index === 0 ? false : { opacity: 0.45 }}
-          animate={{ opacity: isSwitchingOccasion ? 0.55 : 1 }}
+          animate={{ opacity: isRefreshing ? 0.55 : 1 }}
           transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           className="min-w-0 flex-1 space-y-2.5"
         >

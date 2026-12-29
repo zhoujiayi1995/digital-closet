@@ -90,8 +90,12 @@ export default function AppShell() {
       <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
         <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
           <AmbientBackdrop variant={backdropVariant} />
+          <div
+            aria-hidden="true"
+            className="pwa-status-shield fixed top-0 inset-x-0 z-40 pointer-events-none"
+          />
           {isError ? (
-            <div className="relative grid min-h-[100dvh] place-content-center gap-4 text-center">
+            <div className="relative grid min-h-[100dvh] place-content-center gap-4 px-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-center">
               <p>暂时无法加载账户，请稍后重试</p>
               <button className="btn-primary" disabled={isFetching} onClick={() => void refetch()}>
                 {isFetching ? '正在重试…' : '重新加载'}
@@ -133,7 +137,7 @@ export default function AppShell() {
         <AmbientBackdrop variant={backdropVariant} />
         <div
           aria-hidden="true"
-          className="pwa-status-shield fixed top-0 left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-full max-w-[430px] pointer-events-none"
+          className="pwa-status-shield fixed top-0 inset-x-0 z-40 pointer-events-none"
         />
 
         {/* 懒加载和淡入淡出只影响正文，底栏保持挂载。 */}

@@ -1,5 +1,8 @@
 import { create } from 'zustand'
+import { hasWearItemSetChanged } from '../lib/wearPicker'
 import {
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
   readCanvasBackdropPref,
   readSessionUserId,
   resolveInitialCanvasBackdrop,
@@ -37,7 +40,7 @@ interface CanvasState {
   seasons: string[]
   layers: CanvasLayer[]
   selectedId: string | null
-  dirty: boolean
+  baseline: CanvasContent
   history: CanvasLayer[][]
   future: CanvasLayer[][]
   setMeta: (p: MetaPatch, markDirty?: boolean) => void
@@ -56,8 +59,40 @@ interface CanvasState {
   resetForSession: () => void
 }
 
-export function canRenderOutfit(state: Pick<CanvasState, 'dirty' | 'outfitId'>, outfitId: string) {
-  return state.outfitId === outfitId && !state.dirty
+type CanvasContent = Pick<CanvasState, 'layers' | 'name' | 'occasions' | 'seasons' | 'background'>
+
+function renderItemIds(layers: CanvasLayer[]) {
+  return layers.filter((layer) => !layer.missing && layer.item_id).map((layer) => layer.item_id)
+}
+
+export function canRenderOutfit(state: CanvasState, outfitId: string) {
+  if (!outfitId || state.outfitId !== outfitId) return false
+  // AI uses the saved garment images. Layout and metadata still matter when leaving the canvas.
+  const current = renderItemIds(state.layers)
+  return current.length > 0 && !hasWearItemSetChanged(renderItemIds(state.baseline.layers), current)
+}
+
+export function canvasContent(state: CanvasContent) {
+  return {
+    name: state.name.trim() || undefined,
+    canvas_background: state.background,
+    occasions: [...state.occasions].sort(),
+    seasons: [...state.seasons].sort(),
+    layers: state.layers.filter((l) => !l.missing).map((l, i) => ({
+      item_id: l.item_id,
+      z_index: i + 1,
+      pos_x: Math.max(0, Math.min(CANVAS_WIDTH, Math.round(l.pos_x))),
+      pos_y: Math.max(0, Math.min(CANVAS_HEIGHT, Math.round(l.pos_y))),
+      width: Math.round(l.width),
+      height: Math.round(l.height),
+      rotation: Math.round(l.rotation),
+      flip_h: l.flip_h,
+    })),
+  }
+}
+
+export function hasCanvasChanges(state: CanvasState) {
+  return JSON.stringify(canvasContent(state)) !== JSON.stringify(canvasContent(state.baseline))
 }
 
 function createEmptyState(preferredBackground?: string | null): Pick<
@@ -71,23 +106,22 @@ function createEmptyState(preferredBackground?: string | null): Pick<
   | 'seasons'
   | 'layers'
   | 'selectedId'
-  | 'dirty'
+  | 'baseline'
   | 'history'
   | 'future'
 > {
   const localPref = readCanvasBackdropPref(readSessionUserId())
   const effectivePref = preferredBackground ?? localPref ?? null
+  const baseline: CanvasContent = {
+    name: '', background: resolveInitialCanvasBackdrop(effectivePref), layers: [], occasions: [], seasons: [],
+  }
   return {
+    ...baseline,
+    baseline,
     outfitId: undefined,
-    name: '',
-    background: resolveInitialCanvasBackdrop(effectivePref),
     preferredBackground: effectivePref,
     backgroundCustomized: false,
-    occasions: [],
-    seasons: [],
-    layers: [],
     selectedId: null,
-    dirty: false,
     history: [],
     future: [],
   }
@@ -103,7 +137,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     set((state) => ({
       ...p,
       backgroundCustomized: p.background !== undefined ? true : state.backgroundCustomized,
-      dirty: markDirty ? true : state.dirty,
+      baseline: markDirty ? state.baseline : { ...state.baseline, ...p },
     })),
   rememberPreferredBackground: (background) => set({ preferredBackground: background }),
   applyPreferredBackground: (background, tone) =>
@@ -112,7 +146,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const nextPref = syncBackdropToTheme(background, tone)
       return state.background === nextPref && state.preferredBackground === nextPref
         ? state
-        : { background: nextPref, preferredBackground: nextPref }
+        : { background: nextPref, preferredBackground: nextPref, baseline: { ...state.baseline, background: nextPref } }
     }),
   syncBackgroundTone: (tone) =>
     set((state) => {
@@ -120,14 +154,22 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const syncedPref = state.preferredBackground ? syncBackdropToTheme(state.preferredBackground, tone) : null
       return state.background === synced && state.preferredBackground === syncedPref
         ? state
-        : { background: synced, preferredBackground: syncedPref }
+        : {
+            background: synced, preferredBackground: syncedPref,
+            baseline: { ...state.baseline, background: syncBackdropToTheme(state.baseline.background, tone) },
+          }
     }),
   setLayers: (layers, push = true) => {
     const prev = get().layers
     const normalized = reindex(layers)
     set({
       layers: normalized,
-      dirty: push ? true : false,
+      ...(!push && {
+        baseline: {
+          layers: normalized, name: get().name, background: get().background,
+          seasons: get().seasons, occasions: get().occasions,
+        },
+      }),
       history: push ? [...get().history.slice(-19), prev] : [],
       future: [],
     })
@@ -136,7 +178,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const prev = get().layers
     set({
       layers: prev.map((l) => (l.clientId === clientId ? { ...l, ...patch } : l)),
-      dirty: true,
       history: [...get().history.slice(-19), prev],
       future: [],
     })
@@ -156,7 +197,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     next.splice(target, 0, moved)
     set({
       layers: reindex(next),
-      dirty: true,
       history: [...get().history.slice(-19), prev],
       future: [],
     })
@@ -167,7 +207,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     set({
       layers: next,
       selectedId: layer.clientId,
-      dirty: true,
       history: [...get().history.slice(-19), prev],
       future: [],
     })
@@ -177,7 +216,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     set({
       layers: reindex(prev.filter((l) => l.clientId !== clientId)),
       selectedId: get().selectedId === clientId ? null : get().selectedId,
-      dirty: true,
       history: [...get().history.slice(-19), prev],
       future: [],
     })
@@ -187,13 +225,13 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const { history, layers, future } = get()
     if (!history.length) return
     const prev = history[history.length - 1]
-    set({ layers: prev, history: history.slice(0, -1), future: [layers, ...future], dirty: true })
+    set({ layers: prev, history: history.slice(0, -1), future: [layers, ...future] })
   },
   redo: () => {
     const { history, layers, future } = get()
     if (!future.length) return
     const next = future[0]
-    set({ layers: next, future: future.slice(1), history: [...history, layers], dirty: true })
+    set({ layers: next, future: future.slice(1), history: [...history, layers] })
   },
   reset: (preferredBackground) => {
     const nextPref = preferredBackground ?? get().preferredBackground ?? readCanvasBackdropPref(readSessionUserId())

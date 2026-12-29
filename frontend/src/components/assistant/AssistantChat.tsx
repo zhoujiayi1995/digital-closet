@@ -1416,7 +1416,7 @@ export default function AssistantChat({
       {/* 参考图灯箱 */}
       {lightboxUrl && createPortal(
         <div
-          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(16px,env(safe-area-inset-bottom))]"
           onClick={() => setLightboxUrl(null)}
           role="dialog"
           aria-modal="true"
@@ -1425,7 +1425,7 @@ export default function AssistantChat({
           <img
             src={lightboxUrl}
             alt="参考图大图"
-            className="max-w-full max-h-[85dvh] rounded-xl border-2 border-line-hard object-contain"
+            className="max-w-full max-h-[min(85dvh,100%)] rounded-xl border-2 border-line-hard object-contain"
           />
         </div>,
         document.body,

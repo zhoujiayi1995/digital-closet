@@ -17,11 +17,8 @@ export function TodayPickSkeleton() {
       className="sticker-card home-shimmer p-3.5 space-y-3"
     >
       <div className="flex items-center justify-between gap-2" aria-hidden="true">
-        <div className="flex items-center gap-2">
-          <span className="inline-block w-[78px] h-[23px] rounded-[6px] -rotate-2 skeleton-bone-accent" />
-          <span className="inline-block w-[36px] h-[22px] rounded-md border border-line skeleton-bone" />
-        </div>
-        <span className="inline-block w-[66px] h-[34px] rounded-md border-[1.5px] border-line skeleton-bone" />
+        <span className="inline-block w-[78px] h-[23px] rounded-[6px] -rotate-2 skeleton-bone-accent" />
+        <span className="inline-block w-[36px] h-[22px] rounded-md border border-line skeleton-bone" />
       </div>
 
       <div className="flex gap-3.5" aria-hidden="true">

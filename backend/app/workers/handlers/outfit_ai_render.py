@@ -160,20 +160,23 @@ async def run_outfit_ai_render(session, settings, job: Job, ctx: dict | None = N
         ref_images.append(("user_portrait.png", portrait_bytes, "image/png"))
 
     item_descs: list[str] = []
-    for it in ordered_items:
-        if len(ref_images) >= MAX_TOTAL_REF_IMAGES:
-            break
-        asset = it.cutout_image or it.original_image
-        if not asset:
-            continue
-        raw = await storage.get(asset.storage_key)
-        prepared = _normalize_ref_image(raw, max_dim=1024)
+    slots = MAX_TOTAL_REF_IMAGES - len(ref_images)
+    groups = min(slots, len(ordered_items))
+    for idx in range(groups):
+        # Balance contiguous groups, preserving the prompt's garment order.
+        group = ordered_items[idx * len(ordered_items) // groups:(idx + 1) * len(ordered_items) // groups]
         ref_idx = len(ref_images) + 1
+        photos = []
+        for pos, item in enumerate(group):
+            asset = item.cutout_image or item.original_image
+            photos.append(await storage.get(asset.storage_key))
+            desc = _describe_item(ref_idx, item)
+            if len(group) > 1:
+                label = ("left", "right") if len(group) == 2 else ("top left", "top right", "bottom left")
+                desc = desc.replace(": ", f": {label[pos]} — ", 1)
+            item_descs.append(desc)
+        prepared = _group_reference(photos)
         ref_images.append((f"item_{ref_idx}.png", prepared, "image/png"))
-        item_descs.append(_describe_item(ref_idx, it))
-
-    if not item_descs:
-        raise ValueError("该搭配没有可用于生图的有效单品图片")
 
     requested_scene_preset = payload.get("scene_preset") or getattr(render, "scene_preset", None)
     recent_scene_keys = payload.get("recent_scene_keys") or []
@@ -529,6 +532,24 @@ def _describe_item(idx: int, item: Item) -> str:
     mat_zh = MATERIAL_LABELS.get(item.material, "") if item.material else ""
     parts = [p for p in (slot_zh, color_zh, mat_zh, cat_zh, item.name) if p]
     return f"- Reference image {idx}: " + " / ".join(dict.fromkeys(parts))
+
+
+def _group_reference(photos: list[bytes]) -> bytes:
+    if len(photos) == 1:
+        return _normalize_ref_image(photos[0])
+    # 20 garments / 7 available references (with portrait) needs at most 3 cells.
+    height = 1024 if len(photos) == 2 else 512
+    sheet = Image.new("RGB", (1024, 1024), "white")
+    for idx, raw in enumerate(photos):
+        with Image.open(io.BytesIO(raw)) as source:
+            photo = ImageOps.exif_transpose(source).convert("RGBA")
+        photo.thumbnail((504, height - 8), Image.Resampling.LANCZOS)
+        x = idx % 2 * 512 + (512 - photo.width) // 2
+        y = idx // 2 * height + (height - photo.height) // 2
+        sheet.paste(photo, (x, y), photo)
+    buf = io.BytesIO()
+    sheet.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def _normalize_ref_image(raw: bytes, max_dim: int = 1024) -> bytes:

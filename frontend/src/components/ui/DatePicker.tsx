@@ -107,7 +107,7 @@ export function DatePicker({
           {open && (
             <motion.div
               key="date-picker"
-              className="fixed inset-0 z-[70] bg-black/60 flex items-end justify-center p-3 pb-[max(12px,env(safe-area-inset-bottom))]"
+              className="fixed inset-0 z-[70] bg-black/60 flex items-end justify-center p-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -117,7 +117,7 @@ export function DatePicker({
                 role="dialog"
                 aria-modal="true"
                 aria-label={ariaLabel}
-                className="w-full max-w-[400px] overlay-surface rounded-[28px] p-4"
+                className="w-full max-w-[400px] max-h-full overflow-y-auto overscroll-contain overlay-surface rounded-[28px] p-4"
                 initial={{ y: 40, opacity: 0 }}
                 animate={{ y: 0, opacity: 1 }}
                 exit={{ y: 40, opacity: 0 }}

@@ -188,7 +188,7 @@ export function UploadCloudDialog({ controller }: { controller: WardrobeUploadCo
     <Dialog.Root open={pendingFiles.length > 0} onOpenChange={(open) => { if (!open) closeDialog() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/60" />
-        <Dialog.Content className="fixed z-[101] left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[90%] max-w-[380px] sticker-card bg-elevated text-fg p-5 space-y-4">
+        <Dialog.Content className="fixed z-[101] left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[90%] max-w-[380px] safe-dialog sticker-card bg-elevated text-fg p-5 space-y-4">
           <Dialog.Title className="display-title text-h2">
             {isOnboarding
               ? `开启云端 AI 处理这 ${pendingFiles.length} 张照片？`

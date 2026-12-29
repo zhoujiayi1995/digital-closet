@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
@@ -1148,7 +1149,7 @@ export default function MePage() {
       />
 
       {/* 肖像大图预览弹窗 */}
-      {portraitPreviewOpen && hasPortrait && (
+      {portraitPreviewOpen && hasPortrait && createPortal(
         <div
           className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-5"
           onClick={() => setPortraitPreviewOpen(false)}
@@ -1157,7 +1158,7 @@ export default function MePage() {
             role="dialog"
             aria-modal="true"
             aria-label="个人肖像预览"
-            className="w-full max-w-[360px] overlay-surface rounded-2xl p-4 space-y-3"
+            className="w-full max-w-[360px] safe-dialog overlay-surface rounded-2xl p-4 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1203,7 +1204,8 @@ export default function MePage() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* 衣柜统计 */}

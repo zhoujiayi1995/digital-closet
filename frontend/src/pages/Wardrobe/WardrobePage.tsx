@@ -1,6 +1,7 @@
 import { pollInterval } from '../../lib/jobPolling'
 import { LoadError } from '../../components/ui/LoadError'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { BarChart3, Check, Grid2x2, Grid3x3, Plus, Search, ShoppingBag, SlidersHorizontal, X } from 'lucide-react'
@@ -782,13 +783,16 @@ function WardrobeContent() {
       )}
 
       {/* 精简筛选底部抽屉 */}
-      {filterOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex justify-center items-end" onClick={() => setFilterOpen(false)}>
+      {filterOpen && createPortal(
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex justify-center items-end pt-[max(12px,env(safe-area-inset-top))]"
+          onClick={() => setFilterOpen(false)}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="筛选单品"
-            className="w-full max-w-[430px] overlay-surface rounded-t-2xl max-h-[78dvh] flex flex-col p-5"
+            className="w-full max-w-[430px] overlay-surface rounded-t-2xl max-h-[min(78dvh,100%)] flex flex-col p-5 pb-[max(20px,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 hairline shrink-0">
@@ -870,7 +874,8 @@ function WardrobeContent() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   )

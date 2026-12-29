@@ -139,13 +139,13 @@ def test_build_outfit_render_prompt_model_with_portrait_avoids_neutral_gender_co
 
 
 @pytest.mark.asyncio
-async def test_run_outfit_ai_render_model_with_portrait_puts_portrait_first_and_caps_refs():
+@pytest.mark.parametrize(("count", "portrait"), [(9, True), (20, True), (20, False)])
+async def test_run_outfit_ai_render_preserves_all_garments_within_reference_limit(count, portrait):
     user_id = uuid4()
     outfit_id = uuid4()
     render_id = uuid4()
     portrait_id = uuid4()
 
-    # 9 items -> portrait takes slot 1, garments take slots 2..8 (capped at 8 total refs)
     item_specs = [
         ("outer", "coat_trench", "卡其风衣", "khaki"),
         ("top", "knit_thin", "米白针织衫", "off_white"),
@@ -157,13 +157,14 @@ async def test_run_outfit_ai_render_model_with_portrait_puts_portrait_first_and_
         ("accessory", "cap", "棒球帽", "gray"),
         ("accessory", "sunglasses", "墨镜", "black"),
     ]
+    item_specs.extend(("accessory", "cap", f"测试帽子{i}", "gray") for i in range(9, count))
     items = []
     layers = []
     stored: dict[str, bytes] = {"portrait.jpg": _png_bytes((220, 180, 150, 255), size=(400, 600))}
     for idx, (_, code, name, color) in enumerate(item_specs):
         iid = uuid4()
         key = f"item_{idx}.png"
-        stored[key] = _png_bytes((20 + idx * 15, 40, 60, 255))
+        stored[key] = _png_bytes((20 + idx * 10, 40, 60, 255))
         items.append(
             SimpleNamespace(
                 id=iid,
@@ -222,6 +223,11 @@ async def test_run_outfit_ai_render_model_with_portrait_puts_portrait_first_and_
         async def edit_images(self, ref_images, prompt, **kwargs) -> ImageGenResult:
             captured["names"] = [name for name, _, _ in ref_images]
             captured["count"] = len(ref_images)
+            colors = set()
+            for _, data, _ in ref_images:
+                with Image.open(io.BytesIO(data)) as img:
+                    colors.update(c for _, c in img.convert("RGB").getcolors())
+            assert all((20 + i * 10, 40, 60) in colors for i in range(count))
             captured["prompt"] = prompt
             captured["size"] = kwargs.get("size")
             captured["quality"] = kwargs.get("quality")
@@ -281,7 +287,7 @@ async def test_run_outfit_ai_render_model_with_portrait_puts_portrait_first_and_
             "render_id": str(render_id),
             "outfit_id": str(outfit_id),
             "mode": "model",
-            "use_portrait": True,
+            "use_portrait": portrait,
             "portrait_image_id": str(portrait_id),
             "set_as_cover": True,
         },
@@ -292,20 +298,21 @@ async def test_run_outfit_ai_render_model_with_portrait_puts_portrait_first_and_
     await run_outfit_ai_render(_FakeSession(), _make_settings(), job, ctx)
 
     assert captured["count"] == 8
-    assert captured["names"][0] == "user_portrait.png"
+    assert captured["names"][0] == ("user_portrait.png" if portrait else "item_1.png")
+    assert all(name in captured["prompt"] for _, _, name, _ in item_specs)
     assert captured["names"][1] == "item_2.png"
-    assert captured["quality"] == "high"
+    assert captured["quality"] == ("high" if portrait else _make_settings().IMAGE_GEN_QUALITY)
     # gpt-image-2.6-sunburst omits input_fidelity by design
     assert captured["input_fidelity"] is None
-    assert "Reference image 1 (Subject Portrait)" in captured["prompt"]
+    assert ("Reference image 1 (Subject Portrait)" in captured["prompt"]) is portrait
     assert "- Reference image 2:" in captured["prompt"]
     assert captured["prompt"].index("卡其风衣") < captured["prompt"].index("米白针织衫") < captured["prompt"].index("黑阔腿裤")
     assert "178cm" in captured["prompt"]
     assert "70kg" in captured["prompt"]
     assert render.status == "succeeded"
-    assert render.used_portrait is True
+    assert render.used_portrait is portrait
     assert outfit.featured_render_id == render_id
-    assert job.result["used_portrait"] is True
+    assert job.result["used_portrait"] is portrait
     assert job.result["set_as_cover"] is True
 
 

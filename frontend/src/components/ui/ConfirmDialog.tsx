@@ -77,7 +77,7 @@ export function ConfirmDialog({
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
                   transition={reduceMotion ? { duration: 0.12 } : SPRING_SNAPPY}
-                  className="confirm-dialog-surface pointer-events-auto w-full max-w-[368px] text-fg p-5 space-y-4 outline-none"
+                  className="confirm-dialog-surface safe-dialog pointer-events-auto w-full max-w-[368px] text-fg p-5 space-y-4 outline-none"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">

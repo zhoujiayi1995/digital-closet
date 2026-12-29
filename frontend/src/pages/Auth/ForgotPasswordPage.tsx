@@ -75,7 +75,7 @@ export default function ForgotPasswordPage() {
         <AmbientBackdrop variant="auth" />
         <div
           aria-hidden="true"
-          className="pwa-status-shield fixed top-0 left-1/2 -translate-x-1/2 z-40 w-full max-w-[430px] pointer-events-none"
+          className="pwa-status-shield fixed top-0 inset-x-0 z-40 pointer-events-none"
         />
 
         <div className="relative flex-1 flex flex-col justify-between pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">

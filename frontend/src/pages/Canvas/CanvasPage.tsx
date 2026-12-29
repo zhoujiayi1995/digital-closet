@@ -1,5 +1,6 @@
 import { pollInterval } from '../../lib/jobPolling'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type Konva from 'konva'
 import { Stage, Layer, Image as KImage, Line, Rect, Transformer } from 'react-konva'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
@@ -28,7 +29,7 @@ import { useMe } from '../../hooks/useMe'
 import { fallbackDefaultOutfitName, isDefaultOutfitName } from '../../lib/outfitName'
 import { isJobActive, useAiJobStore, type JobRecord } from '../../stores/aiJobStore'
 import { AiImageScanOverlay, AiRenderPreviewStage, AiSpinner } from '../../components/ui/AiLoading'
-import { canRenderOutfit, useCanvasStore, type CanvasLayer } from '../../stores/canvasStore'
+import { canRenderOutfit, canvasContent, hasCanvasChanges, useCanvasStore, type CanvasLayer } from '../../stores/canvasStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { SLOT_PLACEMENT } from '../../lib/image'
 import {
@@ -267,6 +268,7 @@ export default function CanvasPage() {
     if (loadedOutfitRef.current === outfitId) return
     loadedOutfitRef.current = outfitId
     outfitsApi.get(outfitId).then((o) => {
+      if (loadedOutfitRef.current !== outfitId) return
       const s = useCanvasStore.getState()
       const loadedName = (o.name || '').trim()
       const usesDefault = isDefaultOutfitName(loadedName)
@@ -404,24 +406,7 @@ export default function CanvasPage() {
     setSaving(true)
     setSaveError('')
     try {
-      const body = {
-        name: store.name.trim() || undefined,
-        canvas_background: activeBgKey,
-        occasions: store.occasions,
-        seasons: store.seasons,
-        layers: store.layers
-          .filter((l) => !l.missing)
-          .map((l, i) => ({
-            item_id: l.item_id,
-            z_index: i + 1,
-            pos_x: clamp(Math.round(l.pos_x), 0, CW),
-            pos_y: clamp(Math.round(l.pos_y), 0, CH),
-            width: Math.round(l.width),
-            height: Math.round(l.height),
-            rotation: Math.round(l.rotation),
-            flip_h: l.flip_h,
-          })),
-      }
+      const body = { ...canvasContent(store), canvas_background: activeBgKey }
       if (!body.layers.length) {
         setSaveError('画布中没有有效单品')
         return
@@ -485,7 +470,7 @@ export default function CanvasPage() {
   }
 
   function requestLeave() {
-    if (store.dirty) {
+    if (hasCanvasChanges(store)) {
       setLeaveOpen(true)
       return
     }
@@ -545,9 +530,9 @@ export default function CanvasPage() {
     : nextDefaultNameQuery.data?.name || fallbackDefaultOutfitName(today)
 
   return (
-    <div className="px-4 pt-5 pb-6 min-h-[calc(100dvh-env(safe-area-inset-top))] flex flex-col space-y-3.5">
+    <div className="px-4 pt-5 pb-6 min-h-[calc(100dvh-env(safe-area-inset-top)-max(16px,env(safe-area-inset-bottom)))] flex flex-col space-y-3.5">
       {/* 顶部栏（对齐主界面简洁返回 + 操作按钮风格） */}
-      <header className="flex items-center justify-between gap-2 shrink-0">
+      <header className="canvas-toolbar flex items-center justify-between gap-2 shrink-0">
         <button
           type="button"
           className="btn-icon min-w-[38px] min-h-[38px] shrink-0"
@@ -558,7 +543,7 @@ export default function CanvasPage() {
         </button>
 
         <div className="flex items-center gap-2 shrink-0">
-          {store.outfitId && (
+          {outfitId && store.outfitId === outfitId && (
             <button
               type="button"
               className="btn-violet min-h-[38px] px-3 text-caption whitespace-nowrap shrink-0"
@@ -1039,7 +1024,7 @@ export default function CanvasPage() {
             <button
               type="button"
               disabled={saving}
-              className="btn-danger pressable min-h-[42px] px-3 text-caption bg-elevated shadow-hard-sm"
+              className="btn-danger btn-danger-match-shadow pressable min-h-[42px] px-3 text-caption bg-elevated"
               onClick={() => setDeleteOpen(true)}
             >
               <Trash2 size={14} strokeWidth={2.2} aria-hidden />
@@ -1061,13 +1046,13 @@ export default function CanvasPage() {
         }}
       />
 
-      {leaveOpen && (
+      {leaveOpen && createPortal(
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setLeaveOpen(false)}>
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="leave-canvas-title"
-            className="w-full max-w-[380px] overlay-surface rounded-2xl p-5"
+            className="w-full max-w-[380px] safe-dialog overlay-surface rounded-2xl p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 id="leave-canvas-title" className="display-title text-h2 mb-2">
@@ -1083,16 +1068,17 @@ export default function CanvasPage() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {deleteOpen && (
+      {deleteOpen && createPortal(
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setDeleteOpen(false)}>
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="delete-outfit-title"
-            className="w-full max-w-[380px] overlay-surface rounded-2xl p-5"
+            className="w-full max-w-[380px] safe-dialog overlay-surface rounded-2xl p-5"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 id="delete-outfit-title" className="display-title text-h2 mb-2">
@@ -1103,15 +1089,16 @@ export default function CanvasPage() {
               <button type="button" className="btn-ghost" onClick={() => setDeleteOpen(false)}>
                 取消
               </button>
-              <button type="button" className="btn-danger" disabled={saving} onClick={() => void deleteCurrent()}>
+              <button type="button" className="btn-danger btn-danger-match-shadow pressable" disabled={saving} onClick={() => void deleteCurrent()}>
                 {saving ? '处理中' : '确认删除'}
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {store.outfitId && (
+      {outfitId && store.outfitId === outfitId && (
         <OutfitAiRenderSheet
           open={renderOpen}
           outfitId={store.outfitId}
@@ -1489,11 +1476,11 @@ function OutfitAiRenderContent({
               />
             </label>
           ) : (
-            <div className="flex items-center justify-between gap-2 text-caption text-fg-tertiary">
+            <div className="flex items-center justify-between gap-2 text-caption font-semibold text-fg-secondary">
               <span>想用本人照片上身？</span>
               <button
                 type="button"
-                className="btn-text text-caption shrink-0"
+                className="btn-text text-caption text-accent-violet shrink-0"
                 onClick={() => {
                   onClose()
                   navigate('/me?edit=profile')

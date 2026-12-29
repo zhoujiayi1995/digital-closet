@@ -165,6 +165,8 @@ test('TodayPickCard does not repeat weather band or temperature copy', () => {
   assert.equal(card.includes('温度略有偏差'), false)
   assert.equal(card.includes('今天需要外套'), false)
   assert.equal(card.includes('formatTempRange'), false)
+  assert.equal(card.includes('SortSelect'), false)
+  assert.equal(card.includes('今天的场合'), false)
 })
 
 test('WearItemPicker search input matches SortSelect height (34px) and footer omits cancel button', () => {
