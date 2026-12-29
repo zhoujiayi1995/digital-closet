@@ -73,6 +73,14 @@ test('history session delete runs immediately without a second confirmation', ()
   assert.match(src, /aria-label="删除对话"[\s\S]*void deleteSession\(s\.id\)/)
 })
 
+test('wardrobe note delete runs immediately without a second confirmation', () => {
+  const src = readFileSync(resolve(process.cwd(), 'src/components/assistant/WardrobeNotesDrawer.tsx'), 'utf-8')
+  assert.equal(src.includes('确认删'), false)
+  assert.equal(src.includes('确认删除这条笔记？'), false)
+  assert.equal(src.includes('confirmDeleteId'), false)
+  assert.match(src, /删除[\s\S]*void removeNote\(note\.id\)/)
+})
+
 test('links to the former advisor page keep their item, prompt, photo and session', () => {
   const params = new URLSearchParams({
     item: 'i1',

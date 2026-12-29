@@ -51,7 +51,6 @@ function WardrobeNotesContent({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
   const [savingId, setSavingId] = useState<string | null>(null)
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState('')
 
@@ -88,7 +87,6 @@ function WardrobeNotesContent({
   }
 
   function startEdit(note: WardrobeNote) {
-    setConfirmDeleteId(null)
     setEditingId(note.id)
     setEditDraft(note.content)
     setError('')
@@ -120,13 +118,13 @@ function WardrobeNotesContent({
     }
   }
 
-  async function confirmRemove(noteId: string) {
+  async function removeNote(noteId: string) {
+    if (deletingId) return
     setDeletingId(noteId)
     setError('')
     try {
       await notesApi.remove(noteId)
       await qc.invalidateQueries({ queryKey: ['wardrobe-notes'] })
-      setConfirmDeleteId(null)
       if (editingId === noteId) cancelEdit()
     } catch (err) {
       setError(extractApiError(err, '删除失败，请重试'))
@@ -250,7 +248,6 @@ function WardrobeNotesContent({
           <div className="space-y-2.5">
             {allNotes.map((note) => {
               const isEditing = editingId === note.id
-              const isConfirmingDelete = confirmDeleteId === note.id
               const isSaving = savingId === note.id
               const isDeleting = deletingId === note.id
 
@@ -307,56 +304,34 @@ function WardrobeNotesContent({
                         {note.content}
                       </p>
 
-                      {isConfirmingDelete ? (
-                        <div className="pt-2 border-t border-line flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-danger font-bold">确认删除这条笔记？</span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              className="btn-ghost min-h-[28px] px-2 text-[11px]"
-                              onClick={() => setConfirmDeleteId(null)}
-                            >
-                              取消
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeleting}
-                              className="btn-danger min-h-[28px] px-2.5 text-[11px]"
-                              onClick={() => void confirmRemove(note.id)}
-                            >
-                              {isDeleting ? '删除中...' : '确认删'}
-                            </button>
-                          </div>
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-line">
+                        <span className="text-[10px] font-bold text-fg-tertiary">
+                          {isDeleting ? '删除中...' : note.source === 'assistant' ? '对话记住' : ''}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={Boolean(deletingId)}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-fg-secondary hover:text-fg px-1.5 py-0.5 disabled:opacity-50"
+                            onClick={() => startEdit(note)}
+                          >
+                            <Pencil size={12} strokeWidth={2} />
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(deletingId)}
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-fg-tertiary hover:text-danger px-1.5 py-0.5 disabled:opacity-50"
+                            onClick={() => {
+                              setEditingId(null)
+                              void removeNote(note.id)
+                            }}
+                          >
+                            <Trash2 size={12} strokeWidth={2} />
+                            删除
+                          </button>
                         </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-line">
-                          <span className="text-[10px] font-bold text-fg-tertiary">
-                            {note.source === 'assistant' ? '对话记住' : ''}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-fg-secondary hover:text-fg px-1.5 py-0.5"
-                              onClick={() => startEdit(note)}
-                            >
-                              <Pencil size={12} strokeWidth={2} />
-                              编辑
-                            </button>
-                            <button
-                              type="button"
-                              className="inline-flex items-center gap-1 text-[11px] font-bold text-fg-tertiary hover:text-danger px-1.5 py-0.5"
-                              onClick={() => {
-                                setEditingId(null)
-                                setConfirmDeleteId(note.id)
-                              }}
-                            >
-                              <Trash2 size={12} strokeWidth={2} />
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      </div>
                     </>
                   )}
                 </article>
