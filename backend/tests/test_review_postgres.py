@@ -527,7 +527,7 @@ async def test_wardrobe_notes_and_assistant_session_cascade_cleanup(db, tmp_path
     from app.services.assistant_service import AssistantService
     from app.services.wardrobe_note_service import WardrobeNoteService
 
-    sessions, base_cfg, uid, _ = db
+    sessions, base_cfg, uid, iid = db
     cfg = Settings(
         _env_file=None,
         APP_SECRET_KEY=base_cfg.APP_SECRET_KEY,
@@ -581,9 +581,9 @@ async def test_wardrobe_notes_and_assistant_session_cascade_cleanup(db, tmp_path
             session_id=sid,
             user_id=uid,
             role="assistant",
-            content="可以搭配你现有的白衬衫",
+            content=f"可以搭配你现有的`白色单品[[item:{iid}]]`",
             structured_payload={
-                "referenced_item_ids": [],
+                "referenced_item_ids": [str(iid)],
                 "suggested_outfits": [],
                 "note_proposals": [
                     {
@@ -609,8 +609,14 @@ async def test_wardrobe_notes_and_assistant_session_cascade_cleanup(db, tmp_path
         assist = AssistantService(session, cfg, None, images, None, None, uid)
         detail = await assist.get_session_detail(sid)
         assert len(detail["messages"]) == 2
-        assert detail["messages"][1]["note_proposals"][0]["status"] == "accepted"
-        assert detail["messages"][1]["note_proposals"][0]["content"] == "偏好极简：日常通勤偏爱低饱和度极简风格"
+        reply = next(m for m in detail["messages"] if m["role"] == "assistant")
+        assert reply["content"] == "可以搭配你现有的白色单品"
+        assert reply["body"]["blocks"][0]["spans"] == [
+            {"type": "text", "text": "可以搭配你现有的"},
+            {"type": "item", "item_id": str(iid)},
+        ]
+        assert reply["note_proposals"][0]["status"] == "accepted"
+        assert reply["note_proposals"][0]["content"] == "偏好极简：日常通勤偏爱低饱和度极简风格"
 
         await assist.delete_session(sid)
 
@@ -1882,7 +1888,10 @@ async def test_clear_user_data_wipes_all_records_preserves_account_portrait_and_
             segmentation_status="succeeded",
         )
         other_note = WardrobeNote(id=uuid4(), user_id=other_uid, content="B 的笔记", source="manual")
-        session.add_all([other_item, other_note])
+        other_tag = Tag(id=uuid4(), user_id=other_uid, name="休闲", usage_count=1)
+        session.add_all([other_item, other_note, other_tag])
+        await session.flush()
+        session.add(ItemTag(item_id=other_item.id, tag_id=other_tag.id))
         await session.commit()
 
         portrait_key = portrait.storage_key
@@ -1935,11 +1944,18 @@ async def test_clear_user_data_wipes_all_records_preserves_account_portrait_and_
             cnt = await session.scalar(select(func.count()).select_from(model).where(model.user_id == uid))
             assert cnt == 0, f"{model.__name__} not empty"
 
-        assert await session.scalar(select(func.count()).select_from(ItemTag)) == 0
-        assert await session.scalar(select(func.count()).select_from(OutfitLayer)) == 0
-        assert await session.scalar(select(func.count()).select_from(WearLogItem)) == 0
-        assert await session.scalar(select(func.count()).select_from(AISuggestionOutfit)) == 0
-        assert await session.scalar(select(func.count()).select_from(AISuggestionItem)) == 0
+        # The module shares a database. Check the actual parent IDs from this fixture.
+        for model, condition in (
+            (ItemTag, ItemTag.item_id == iid),
+            (OutfitLayer, OutfitLayer.outfit_id == outfit.id),
+            (WearLogItem, WearLogItem.wear_log_id == wear_log.id),
+            (AISuggestionOutfit, AISuggestionOutfit.suggestion_id == suggestion.id),
+            (AISuggestionItem, AISuggestionItem.suggestion_outfit_id == sug_outfit.id),
+        ):
+            assert await session.scalar(select(func.count()).select_from(model).where(condition)) == 0
+        assert await session.scalar(
+            select(ItemTag.tag_id).where(ItemTag.item_id == other_item.id)
+        ) == other_tag.id
 
         # Active portrait ImageAsset, User, UserProfile, UserSettings, RefreshToken preserved for User A
         remaining_assets = list(

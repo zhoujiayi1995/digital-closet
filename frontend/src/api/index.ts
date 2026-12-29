@@ -245,11 +245,11 @@ export const notesApi = {
 
 export interface AssistantStreamHandlers {
   onStatus?: (data: { stage?: string; label?: string }) => void
-  onAliases?: (data: { aliases: Record<string, { id: string; name: string }> }) => void
   onTool?: (data: { name: string; label: string; state: 'running' | 'done' }) => void
   onDelta?: (data: { text: string }) => void
   onCards?: (data: {
     clean_content?: string
+    body?: import('../lib/assistantBody').AdvisorBody | null
     referenced_items: any[]
     suggested_outfits: any[]
     note_proposals: any[]
@@ -383,9 +383,6 @@ async function readReply(sessionId: string, body: object, handlers: AssistantStr
     switch (eventName) {
       case 'status':
         handlers.onStatus?.(parsed)
-        break
-      case 'aliases':
-        handlers.onAliases?.(parsed)
         break
       case 'tool':
         handlers.onTool?.(parsed)

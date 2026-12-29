@@ -72,6 +72,7 @@ interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
+  body?: import('../../lib/assistantBody').AdvisorBody | null
   focused_items?: { id: string; name: string; thumb_url?: string }[]
   attachment?: AttachmentBrief | null
   referenced_items?: (CollageItemLike & { wear_count?: number; status?: string })[]
@@ -111,7 +112,6 @@ export default function AssistantChat({
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [sessionTitle, setSessionTitle] = useState('衣橱顾问')
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [aliases, setAliases] = useState<Record<string, { id: string; name: string }>>({})
   const [input, setInput] = useState('')
   const [focusedItems, setFocusedItems] = useState<PickerItemBrief[]>([])
   const [attachment, setAttachment] = useState<AttachmentBrief | null>(null)
@@ -272,7 +272,6 @@ export default function AssistantChat({
     setSessionId(null)
     setSessionTitle('新对话')
     setMessages([])
-    setAliases({})
     setError('')
     setSessionsOpen(false)
   }
@@ -285,7 +284,6 @@ export default function AssistantChat({
     if (id !== sessionId) setMessages([])
     setSessionId(id)
     setSessionTitle(title)
-    setAliases({})
     setError('')
     setSessionsOpen(false)
   }
@@ -401,11 +399,6 @@ export default function AssistantChat({
               prev.map((m) => (m.id === tempAiId ? { ...m, status_label: d.label || '思考中...' } : m)),
             )
           },
-          onAliases: (d) => {
-            if (d.aliases) {
-              setAliases((prev) => ({ ...prev, ...d.aliases }))
-            }
-          },
           onTool: (d) => {
             setMessages((prev) =>
               prev.map((m) => {
@@ -438,6 +431,7 @@ export default function AssistantChat({
                   ? {
                       ...m,
                       content: d.clean_content !== undefined ? d.clean_content : m.content,
+                      body: d.body ?? m.body,
                       referenced_items: d.referenced_items || [],
                       suggested_outfits: d.suggested_outfits || [],
                       note_proposals: d.note_proposals || [],
@@ -913,8 +907,8 @@ export default function AssistantChat({
                   {m.content ? (
                     <AssistantMessageBody
                       content={m.content}
+                      body={m.body}
                       referencedItems={m.referenced_items}
-                      aliases={aliases}
                       onOpenItem={(itemId) => navigate(`/items/${itemId}`)}
                       streaming={m.streaming}
                     />

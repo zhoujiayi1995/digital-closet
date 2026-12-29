@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import date
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -19,7 +19,6 @@ from app.services.assistant_service import (
     ASSISTANT_TOOLS,
     AliasRegistry,
     AssistantService,
-    ClosetActionsStreamSplitter,
     _derive_session_title,
     _parse_tool_args,
     sanitize_advisor_visible,
@@ -80,40 +79,84 @@ def _item(
     )
 
 
-def test_stream_splitter_handles_char_by_char_fence_without_leaking_json():
-    full = (
-        "今天 14°C 偏凉，建议用藏青西装[[i01]]配黑色西裤[[i02]]。\n\n"
-        "```closet-actions\n"
-        '{"outfits":[{"title":"利落通勤","item_ids":["i01","i02"],"occasions":["commute"],"reason":"配色克制"}],"note_proposals":[]}\n'
-        "```"
-    )
-    splitter = ClosetActionsStreamSplitter()
-    streamed = []
-    for ch in full:
-        out = splitter.feed(ch)
-        if out:
-            streamed.append(out)
-    visible, actions = splitter.finish()
-    emitted = "".join(streamed)
+def test_parse_advisor_document_reads_json_and_fenced_json():
+    from app.services.assistant_body import parse_advisor_document
 
-    assert "closet-actions" not in emitted
-    assert '"outfits"' not in emitted
-    assert "藏青西装[[i01]]" in visible
-    assert actions is not None
-    assert len(actions["outfits"]) == 1
-    assert actions["outfits"][0]["item_ids"] == ["i01", "i02"]
+    raw = {
+        "blocks": [
+            {
+                "type": "paragraph",
+                "spans": [
+                    {"type": "text", "text": "建议穿"},
+                    {"type": "item", "alias": "i01"},
+                ],
+            }
+        ],
+        "outfits": [],
+        "note_proposals": [],
+    }
+    parsed = parse_advisor_document(json.dumps(raw, ensure_ascii=False))
+    assert parsed is not None
+    assert parsed["blocks"][0]["spans"][1]["alias"] == "i01"
+
+    fenced = "```json\n" + json.dumps(raw, ensure_ascii=False) + "\n```"
+    assert parse_advisor_document(fenced)["blocks"][0]["type"] == "paragraph"
+    assert parse_advisor_document("这不是结构化正文") is None
 
 
-def test_stream_splitter_preserves_inline_code_and_regular_code_fences():
-    text = "这件是 `羊毛` 材质，洗护建议：\n```text\n冷水手洗\n```\n记得平铺晾干。"
-    splitter = ClosetActionsStreamSplitter()
-    chunks = [text[i : i + 3] for i in range(0, len(text), 3)]
-    out = "".join(splitter.feed(c) for c in chunks)
-    visible, actions = splitter.finish()
-    assert actions is None
-    assert "`羊毛`" in out
-    assert "冷水手洗" in visible
-    assert visible == text
+def test_ground_advisor_document_resolves_aliases_and_keeps_ids_out_of_plain_text():
+    from app.services.assistant_body import ground_advisor_document
+
+    reg = AliasRegistry()
+    old_shirt = _item("浅灰雪纺衬衫", "shirt_casual", color="gray")
+    new_shirt = _item("浅灰雪纺衬衫", "shirt_casual", color="gray")
+    reg.register_many([old_shirt, new_shirt])
+
+    document = {
+        "blocks": [
+            {
+                "type": "paragraph",
+                "spans": [
+                    {"type": "text", "text": "你衣柜里有两件同名衬衫："},
+                    {"type": "item", "alias": "i01"},
+                    {"type": "text", "text": "和"},
+                    {"type": "item", "alias": "I02"},
+                    {"type": "text", "text": "。不要引用"},
+                    {"type": "item", "alias": "i99"},
+                    {"type": "text", "text": "。"},
+                ],
+            },
+            {
+                "type": "ordered_list",
+                "items": [
+                    {
+                        "spans": [
+                            {"type": "text", "text": "通勤用", "marks": ["strong"]},
+                            {"type": "item", "alias": "i02"},
+                        ]
+                    }
+                ],
+            },
+        ]
+    }
+
+    body, referenced_ids, plain = ground_advisor_document(document, reg)
+
+    assert body["blocks"][0]["spans"] == [
+        {"type": "text", "text": "你衣柜里有两件同名衬衫："},
+        {"type": "item", "item_id": str(old_shirt.id)},
+        {"type": "text", "text": "和"},
+        {"type": "item", "item_id": str(new_shirt.id)},
+        {"type": "text", "text": "。不要引用。"},
+    ]
+    assert body["blocks"][1]["items"][0]["spans"][1] == {"type": "item", "item_id": str(new_shirt.id)}
+    assert referenced_ids == [str(old_shirt.id), str(new_shirt.id)]
+    assert "浅灰雪纺衬衫" in plain
+    assert "i01" not in plain
+    assert "i02" not in plain
+    assert str(old_shirt.id) not in plain
+    assert "[[item:" not in plain
+    assert "[[i" not in plain
 
 
 def test_alias_registry_stable_and_case_insensitive():
@@ -145,35 +188,48 @@ async def test_validate_and_ground_strips_hallucinations_and_validates_slots():
     bottom2 = _item("灰牛仔裤", "jeans", color="gray")
     reg.register_many([top, bottom1, bottom2])
 
-    raw_visible = "建议白衬衫[[i01]]搭藏青西裤[[i02]]，不要穿不存在的外套[[i99]]。"
-    actions_data = {
-        "outfits": [
-            # Valid outfit
-            {"title": "极简通勤", "item_ids": ["i01", "i02"], "occasions": ["commute"], "reason": "简洁"},
-            # Invalid: hallucinated alias
-            {"title": "幻觉组合", "item_ids": ["i01", "i99"], "occasions": ["commute"], "reason": "坏"},
-            # Invalid: slot conflict (two bottoms)
-            {"title": "两条裤子", "item_ids": ["i01", "i02", "i03"], "occasions": ["commute"], "reason": "冲突"},
-        ],
-        "note_proposals": [
-            # Duplicate of existing note
-            {"content": "工作日通勤避免露肩"},
-            # Fresh proposal
-            {"content": "九分直筒裤最显腿长"},
-        ],
-    }
+    raw_visible = json.dumps(
+        {
+            "blocks": [
+                {
+                    "type": "paragraph",
+                    "spans": [
+                        {"type": "text", "text": "建议"},
+                        {"type": "item", "alias": "i01"},
+                        {"type": "text", "text": "搭"},
+                        {"type": "item", "alias": "i02"},
+                        {"type": "text", "text": "，不要穿不存在的外套"},
+                        {"type": "item", "alias": "i99"},
+                        {"type": "text", "text": "。"},
+                    ],
+                }
+            ],
+            "outfits": [
+                {"title": "极简通勤", "item_ids": ["i01", "i02"], "occasions": ["commute"], "reason": "简洁"},
+                {"title": "幻觉组合", "item_ids": ["i01", "i99"], "occasions": ["commute"], "reason": "坏"},
+                {"title": "两条裤子", "item_ids": ["i01", "i02", "i03"], "occasions": ["commute"], "reason": "冲突"},
+            ],
+            "note_proposals": [
+                {"content": "工作日通勤避免露肩"},
+                {"content": "九分直筒裤最显腿长"},
+            ],
+        },
+        ensure_ascii=False,
+    )
     existing_notes = [{"content": "工作日通勤避免露肩装"}]
 
     clean, payload = await svc._validate_and_ground(
         raw_visible=raw_visible,
-        actions_data=actions_data,
         registry=reg,
         existing_notes=existing_notes,
     )
 
     assert "i99" not in clean
-    assert f"[[item:{top.id}]]" in clean
-    assert f"[[item:{bottom1.id}]]" in clean
+    assert str(top.id) not in clean
+    assert str(bottom1.id) not in clean
+    assert "白衬衫" in clean
+    assert "藏青西裤" in clean
+    assert payload["body"]["blocks"][0]["spans"][1] == {"type": "item", "item_id": str(top.id)}
     assert payload["referenced_item_ids"] == [str(top.id), str(bottom1.id)]
     assert len(payload["suggested_outfits"]) == 1
     assert payload["suggested_outfits"][0]["title"] == "极简通勤"
@@ -183,45 +239,10 @@ async def test_validate_and_ground_strips_hallucinations_and_validates_slots():
     assert payload["note_proposals"][0]["status"] == "pending"
 
 
-@pytest.mark.asyncio
-async def test_validate_and_ground_unwraps_backtick_item_refs():
-    svc = AssistantService(
-        session=None,  # type: ignore[arg-type]
-        settings=_make_settings(),
-        provider=None,  # type: ignore[arg-type]
-        images=None,  # type: ignore[arg-type]
-        weather=None,  # type: ignore[arg-type]
-        jobs=None,
-        user_id=uuid4(),
-    )
-    reg = AliasRegistry()
-    old_shirt = _item("浅灰雪纺衬衫", "shirt_casual", color="gray")
-    new_shirt = _item("浅灰雪纺衬衫", "shirt_casual", color="gray")
-    reg.register_many([old_shirt, new_shirt])
-
-    raw_visible = (
-        "你衣柜里其实有两件同名的浅灰雪纺衬衫——"
-        "`浅灰雪纺衬衫[[i01]]`和新录入的 `浅灰雪纺衬衫[[i02]]`。"
-        "下面默认用 `i02`，`i01` 可以轮换着穿。普通说明 `雪纺` 保持原样。"
-    )
-    clean, payload = await svc._validate_and_ground(
-        raw_visible=raw_visible,
-        actions_data=None,
-        registry=reg,
-        existing_notes=[],
-    )
-
-    assert "`浅灰雪纺衬衫" not in clean
-    assert "[[i01]]" not in clean
-    assert "[[i02]]" not in clean
-    assert f"[[item:{old_shirt.id}]]" in clean
-    assert f"[[item:{new_shirt.id}]]" in clean
-    assert "`i01`" not in clean
-    assert "`i02`" not in clean
-    assert "`雪纺`" in clean
-    assert payload["referenced_item_ids"] == [str(old_shirt.id), str(new_shirt.id)]
-    assert "反引号" in ASSISTANT_SYSTEM_PROMPT
-    assert "`单品名[[i01]]`" not in ASSISTANT_SYSTEM_PROMPT
+def test_assistant_prompt_requires_structured_item_spans():
+    assert '{"type":"item","alias":"i01"}' in ASSISTANT_SYSTEM_PROMPT
+    assert "[[i01]]" not in ASSISTANT_SYSTEM_PROMPT
+    assert "closet-actions" not in ASSISTANT_SYSTEM_PROMPT
 
 
 def test_styling_prompt_includes_personal_notes_and_invalidates_cache_key():
@@ -287,8 +308,8 @@ def test_format_session_preview_strips_markdown_without_corrupting_plain_text():
     rich = (
         "### 一、今晚穿搭方案\n\n"
         "> 注意防风，室内外温差大\n\n"
-        "- **外套**：`黑色皮夹克`[[item:11111111-1111-1111-1111-111111111111]]\n"
-        "- *围巾*：[蓝色羊毛围巾](https://example.com)[[i02]]（~~旧款~~）\n"
+        "- **外套**：`黑色皮夹克`\n"
+        "- *围巾*：[蓝色羊毛围巾](https://example.com)（~~旧款~~）\n"
         "---\n"
         "| 部位 | 保暖 |\n"
         "| --- | --- |\n"
@@ -411,9 +432,31 @@ class _ToolThenAnswerProvider(StylingProvider):
             }
             yield {"type": "usage", "model_name": "fake-model", "prompt_tokens": 50, "completion_tokens": 10}
             return
-        reply = (
-            "上海未来三天偏凉，建议穿白衬衫[[i01]]配藏青西裤[[i02]]。\n"
-            '```closet-actions\n{"outfits":[{"title":"上海出差套","item_ids":["i01","i02"],"occasions":["commute"],"reason":"轻便保暖"}],"note_proposals":[]}\n```'
+        reply = json.dumps(
+            {
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "spans": [
+                            {"type": "text", "text": "上海未来三天偏凉，建议穿"},
+                            {"type": "item", "alias": "i01"},
+                            {"type": "text", "text": "配"},
+                            {"type": "item", "alias": "i02"},
+                            {"type": "text", "text": "。"},
+                        ],
+                    }
+                ],
+                "outfits": [
+                    {
+                        "title": "上海出差套",
+                        "item_ids": ["i01", "i02"],
+                        "occasions": ["commute"],
+                        "reason": "轻便保暖",
+                    }
+                ],
+                "note_proposals": [],
+            },
+            ensure_ascii=False,
         )
         for i in range(0, len(reply), 7):
             yield {"type": "delta", "text": reply[i : i + 7]}
@@ -485,7 +528,7 @@ async def test_stream_reply_executes_tool_and_emits_grounded_cards(monkeypatch):
     parsed = _parse_sse(raw_events)
     event_names = [e for e, _ in parsed]
 
-    assert "aliases" in event_names
+    assert "aliases" not in event_names
     replies = [m for m in provider.calls[1]["messages"] if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in replies] == [f"call_{i}" for i in range(1, 6)]
     assert all(json.loads(m["content"])["error"] for m in replies[1:])
@@ -499,7 +542,9 @@ async def test_stream_reply_executes_tool_and_emits_grounded_cards(monkeypatch):
     assert len(cards_ev["suggested_outfits"]) == 1
     assert cards_ev["suggested_outfits"][0]["title"] == "上海出差套"
     assert len(cards_ev["suggested_outfits"][0]["suggested_layers"]) == 2
-    assert "closet-actions" not in cards_ev["clean_content"]
+    assert cards_ev["clean_content"] == "上海未来三天偏凉，建议穿白衬衫配藏青西裤。"
+    assert cards_ev["body"]["blocks"][0]["spans"][1]["item_id"] == str(top.id)
+    assert str(top.id) not in cards_ev["clean_content"]
     assert chat_session.preview == "上海未来三天偏凉，建议穿白衬衫配藏青西裤。"
 
 
@@ -553,6 +598,138 @@ async def test_stream_reply_falls_back_cleanly_when_tools_unsupported(monkeypatc
     assert provider.calls[1]["has_tools"] is False
     assert any(e == "done" for e, _ in parsed)
     assert not any(e == "error" for e, _ in parsed)
+
+
+def _reply(text: str) -> str:
+    return json.dumps(
+        {"blocks": [{"type": "paragraph", "spans": [{"type": "text", "text": text}]}]},
+        ensure_ascii=False,
+    )
+
+
+async def _run_advisor(monkeypatch, answers, *, history=(), catalog=()):
+    from unittest.mock import AsyncMock
+
+    calls = []
+
+    class Provider:
+        async def chat_stream(self, messages, **kwargs):
+            calls.append(list(messages))
+            yield {"type": "delta", "text": answers[len(calls) - 1]}
+
+    db = _FakeSession()
+    svc = AssistantService(
+        session=db, settings=_make_settings(), provider=Provider(), images=None,
+        weather=None, jobs=None, user_id=uuid4(),
+    )
+    monkeypatch.setattr(svc, "_load_catalog_items", AsyncMock(return_value=list(catalog)))
+    monkeypatch.setattr(svc, "_load_recent_history", AsyncMock(return_value=history))
+    monkeypatch.setattr(svc, "_load_display_items", AsyncMock(return_value={it.id: it for it in catalog}))
+    monkeypatch.setattr(WardrobeNoteService, "notes_for_prompt", AsyncMock(return_value=[]))
+    chat = SimpleNamespace(id=uuid4(), title="新对话", message_count=0, last_message_at=None)
+    prepared = {"session": chat, "content": "今天穿什么", "focused_ids": [], "attachment_asset": None}
+    events = _parse_sse([part async for part in svc.stream_reply(prepared)])
+    return svc, calls, events, db.added, chat
+
+
+@pytest.mark.parametrize("bad", [
+    _reply("今天通勤推荐选择这件白衬衫")[:-3],
+    '{"outfits": [], "text": "今天天气晴朗适合穿衬衫"}',
+    '{"blocks": []}',
+    '{"blocks":[{"type":"paragraph","spans":[{"type":"item","alias":"i99"}]}]}',
+    _reply("Let me check the wardrobe first."),
+    _reply("<think>先看用户的衣橱再决定给他推荐什么</think>"),
+    _reply("<think>检查今天的天气和衣橱"),
+    _reply("今天上班建议穿白衬衫[[i01]]。"),
+    _reply("今天上班建议穿白衬衫，搭配 i01。"),
+    _reply("今天上班穿这件衬衫 11111111-1111-1111-1111-111111111111。"),
+])
+async def test_invalid_replies_fail_closed_after_one_retry(monkeypatch, bad):
+    _, calls, events, saved, chat = await _run_advisor(monkeypatch, [bad, bad])
+    assert len(calls) == 2
+    assert [name for name, _ in events] == ["status", "error"]
+    assert events[-1][1]["code"] == "INVALID_ADVISOR_REPLY"
+    assert [m.role for m in saved] == ["user"]
+    assert chat.message_count == 1
+    assert chat.preview == "今天穿什么"
+
+
+async def test_retry_persists_only_valid_answer_and_preserves_valid_spans(monkeypatch):
+    raw = _reply("今天通勤推荐选择这件白衬衫")[:-3]
+    doc = {"blocks": [
+        {"type": []},
+        {"type": "bullet_list", "items": {"unexpected": True}},
+        {"type": "paragraph", "spans": [
+            {"type": "text", "text": {"alias": "i01"}},
+            {"type": "text", "text": "今天穿", "marks": [{"type": "strong"}, "em"]},
+            {"type": "text", "text": "白衬衫。", "marks": 42},
+        ]},
+    ]}
+    _, calls, events, saved, chat = await _run_advisor(monkeypatch, [raw, json.dumps(doc)])
+    assert len(calls) == 2
+    assert [name for name, _ in events] == ["status", "delta", "cards", "done"]
+    assert events[1][1]["text"] == saved[-1].content == chat.preview == "今天穿白衬衫。"
+    assert events[2][1]["body"]["blocks"] == [{
+        "type": "paragraph", "spans": [
+            {"type": "text", "text": "今天穿", "marks": ["em"]},
+            {"type": "text", "text": "白衬衫。"},
+        ],
+    }]
+
+
+async def test_history_resolves_only_message_uuids_and_never_rebinds_aliases(monkeypatch):
+    from app.models.assistant import AssistantMessage
+
+    old = _item("白衬衫", "shirt_casual")
+    new = _item("牛仔裤", "jeans")
+    content = (
+        f"推荐穿`白衬衫[[item:{old.id}]]`，可轮换`i01`。"
+        f"未知[[i02]]和[[item:{new.id}]]。"
+    )
+    msg = AssistantMessage(
+        id=uuid4(), role="assistant", content=content,
+        structured_payload={"referenced_item_ids": [str(old.id)]},
+    )
+    svc, calls, *_ = await _run_advisor(
+        monkeypatch, [_reply("好的。")], history=[msg], catalog=[new],
+    )
+    rendered = svc._serialize_message(msg, {old.id: old, new.id: new})
+    assert rendered["content"] == "推荐穿白衬衫，可轮换该单品。未知和。"
+    assert rendered["body"]["blocks"][0]["spans"] == [
+        {"type": "text", "text": "推荐穿"},
+        {"type": "item", "item_id": str(old.id)},
+        {"type": "text", "text": "，可轮换该单品。未知和。"},
+    ]
+    assert calls[0][1] == {"role": "assistant", "content": rendered["content"]}
+    assert format_session_preview(content) == rendered["content"]
+    deleted = svc._serialize_message(msg, {})
+    assert deleted["content"] == rendered["content"]
+    assert deleted["body"] is None
+    assert msg.content == content
+
+
+async def test_removed_item_becomes_snapshot_text_in_history(monkeypatch):
+    top = _item("白衬衫", "shirt_casual")
+    raw = json.dumps({"blocks": [{"type": "ordered_list", "items": [{"spans": [
+        {"type": "text", "text": "今天上班穿"},
+        {"type": "item", "alias": "i01"},
+        {"type": "text", "text": "就好。"},
+    ]}]}]})
+    svc, _, events, saved, _ = await _run_advisor(monkeypatch, [raw], catalog=[top])
+    assert events[-1][0] == "done"
+    msg = saved[-1]
+    top.name = "改名的衬衫"
+    top.deleted_at = date.today()
+    for items in ({top.id: top}, {}):
+        rendered = svc._serialize_message(msg, items)
+        assert rendered["referenced_items"] == []
+        spans = rendered["body"]["blocks"][0]["items"][0]["spans"]
+        assert all(span["type"] == "text" for span in spans)
+        assert "".join(s["text"] for s in spans) == "今天上班穿白衬衫就好。"
+    del msg.structured_payload["item_names"]
+    before_snapshot = svc._serialize_message(msg, {})
+    assert before_snapshot["body"] is None
+    assert before_snapshot["content"] == "今天上班穿白衬衫就好。"
 
 
 class _FakeRedis:
@@ -867,9 +1044,30 @@ class _ScratchThenAnswerProvider(StylingProvider):
             }
             yield {"type": "usage", "model_name": "fake-model", "prompt_tokens": 20, "completion_tokens": 8}
             return
-        reply = LEAKED_ADVISOR_REPLY + (
-            '\n```closet-actions\n{"outfits":[{"title":"通勤保暖","item_ids":["i01","i02"],'
-            '"occasions":["commute"],"reason":"厚实保暖"}],"note_proposals":[]}\n```'
+        reply = LEAKED_ADVISOR_REPLY + "\n" + json.dumps(
+            {
+                "blocks": [
+                    {
+                        "type": "paragraph",
+                        "spans": [
+                            {
+                                "type": "text",
+                                "text": "北京今天（12/28，周一）大部晴朗，气温零下。今天的关键是厚实内搭，进室内再脱掉外套。",
+                            }
+                        ],
+                    }
+                ],
+                "outfits": [
+                    {
+                        "title": "通勤保暖",
+                        "item_ids": ["i01", "i02"],
+                        "occasions": ["commute"],
+                        "reason": "厚实保暖",
+                    }
+                ],
+                "note_proposals": [],
+            },
+            ensure_ascii=False,
         )
         for i in range(0, len(reply), 11):
             yield {"type": "delta", "text": reply[i : i + 11]}
@@ -925,7 +1123,7 @@ async def test_stream_reply_hides_tool_round_scratch_and_persists_chinese_answer
     cards_ev = next(d for e, d in parsed if e == "cards")
 
     assert provider.calls[0]["thinking"] is True
-    assert "请用中文直接回答。" in provider.calls[0]["messages"][-1]["content"]
+    assert "请只用中文内容输出约定的 JSON 对象" in provider.calls[0]["messages"][-1]["content"]
     assert "Wait、Let me" not in ASSISTANT_SYSTEM_PROMPT
     followup = provider.calls[1]["messages"]
     assistant_tool_turn = next(m for m in followup if m.get("role") == "assistant" and m.get("tool_calls"))
@@ -935,7 +1133,7 @@ async def test_stream_reply_hides_tool_round_scratch_and_persists_chinese_answer
     assert "Write it out" not in deltas
     assert deltas.startswith("北京今天")
     assert cards_ev["clean_content"].startswith("北京今天")
-    assert "closet-actions" not in cards_ev["clean_content"]
+    assert cards_ev["body"]["blocks"][0]["type"] == "paragraph"
     saved = [m for m in fake_db.added if getattr(m, "role", None) == "assistant"]
     assert saved and saved[-1].content.startswith("北京今天")
 
