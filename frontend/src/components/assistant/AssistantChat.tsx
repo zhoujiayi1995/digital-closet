@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { motion } from 'framer-motion'
+import { motion, useReducedMotion } from 'framer-motion'
 import {
   AlertCircle,
   BookOpen,
@@ -31,6 +31,11 @@ import { useDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useCanvasStore } from '../../stores/canvasStore'
 import type { AdvisorAttachment, AdvisorIntent } from '../../lib/advisorIntent'
 import { extractApiError } from '../../lib/apiError'
+import {
+  computeHistoryOpenScrollTop,
+  computeSendScrollTop,
+  computeTurnSpacerHeight,
+} from '../../lib/assistantScroll'
 import { compressImage } from '../../lib/image'
 import { resolveBackdropKey, type PlacedLayoutLayer } from '../../lib/outfitLayout'
 import {
@@ -81,6 +86,7 @@ interface ToolTrace {
 
 interface ChatMessage {
   id: string
+  clientKey?: string
   role: 'user' | 'assistant'
   content: string
   body?: import('../../lib/assistantBody').AdvisorBody | null
@@ -95,6 +101,16 @@ interface ChatMessage {
 }
 
 const ATTACH_MAX_DIM = 1440
+
+interface ActiveTurn {
+  userKey: string
+  aiKey: string
+}
+
+type PendingScroll =
+  | { type: 'top' }
+  | { type: 'send'; userKey: string; aiKey: string; smooth: boolean }
+  | { type: 'history' }
 
 interface AssistantChatProps {
   open: boolean
@@ -143,13 +159,59 @@ export default function AssistantChat({
   const [wornOutfitKeys, setWornOutfitKeys] = useState<string[]>([])
   const [noteBusyKey, setNoteBusyKey] = useState<string | null>(null)
 
+  const reduceMotion = useReducedMotion()
+  const [activeTurn, setActiveTurn] = useState<ActiveTurn | null>(null)
+
   const abortRef = useRef<AbortController | null>(null)
   const expectedReply = useRef<string | null>(null)
   const thinkingSyncSeq = useRef(0)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const spacerRef = useRef<HTMLDivElement>(null)
+  const msgElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
+  const activeTurnRef = useRef<ActiveTurn | null>(null)
+  const pendingScrollRef = useRef<PendingScroll | null>(null)
+  const pendingSessionScrollRef = useRef<string | null>(null)
+  const messagesCountRef = useRef(0)
+  messagesCountRef.current = messages.length
   const fileRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const handledIntentRef = useRef<AdvisorIntent | null>(null)
+
+  const setMsgEl = useCallback((key: string, el: HTMLDivElement | null) => {
+    if (el) msgElsRef.current.set(key, el)
+    else msgElsRef.current.delete(key)
+  }, [])
+
+  const syncActiveTurnSpacer = useCallback(() => {
+    const spacer = spacerRef.current
+    if (!spacer) return
+    const turn = activeTurnRef.current
+    const el = scrollRef.current
+    if (!turn || !el || el.clientHeight <= 0) {
+      if (spacer.style.height !== '0px') spacer.style.height = '0px'
+      return
+    }
+    const userEl = msgElsRef.current.get(turn.userKey)
+    const aiEl = msgElsRef.current.get(turn.aiKey)
+    if (!userEl || !aiEl) {
+      if (spacer.style.height !== '0px') spacer.style.height = '0px'
+      return
+    }
+    const style = window.getComputedStyle(el)
+    const topPadding = Number.parseFloat(style.paddingTop) || 0
+    const bottomPadding = Number.parseFloat(style.paddingBottom) || 0
+    const containerTop = el.getBoundingClientRect().top + el.clientTop
+    const turnStart = userEl.getBoundingClientRect().top - containerTop + el.scrollTop
+    const turnEnd = aiEl.getBoundingClientRect().bottom - containerTop + el.scrollTop
+    const nextHeight = computeTurnSpacerHeight({
+      viewportHeight: el.clientHeight,
+      topPadding,
+      bottomPadding,
+      turnContentHeight: Math.max(0, turnEnd - turnStart),
+    })
+    const nextPx = `${nextHeight}px`
+    if (spacer.style.height !== nextPx) spacer.style.height = nextPx
+  }, [])
 
   const capsQ = useQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
   const daily = useDailySuggestions({ enabled: true })
@@ -183,11 +245,23 @@ export default function AssistantChat({
   useEffect(() => {
     if (!sessionId || sending) return
     if (detailQ.data) {
+      if (detailQ.data.session?.id && detailQ.data.session.id !== sessionId) return
       // A stale detail response must not overwrite a reply that just finished streaming.
       if (expectedReply.current && !detailQ.data.messages?.some((m: ChatMessage) => m.id === expectedReply.current)) return
       expectedReply.current = null
+      const loaded = (detailQ.data.messages || []) as ChatMessage[]
+      if (pendingSessionScrollRef.current === sessionId) {
+        pendingSessionScrollRef.current = null
+        pendingScrollRef.current = loaded.length ? { type: 'history' } : { type: 'top' }
+      }
       setSessionTitle(detailQ.data.session?.title || '衣橱顾问')
-      setMessages(detailQ.data.messages || [])
+      setMessages((prev) => {
+        const keysById = new Map(prev.map((m) => [m.id, m.clientKey ?? m.id]))
+        return loaded.map((m) => {
+          const existingKey = keysById.get(m.id)
+          return existingKey ? { ...m, clientKey: existingKey } : m
+        })
+      })
     }
   }, [sessionId, detailQ.data, sending])
 
@@ -251,13 +325,90 @@ export default function AssistantChat({
     return () => window.removeEventListener('keydown', onKey)
   }, [open, lightboxUrl, thinkingMenuOpen, pickerOpen, notesOpen, sessionsOpen, onClose])
 
-  // Auto-scroll when messages update
-  useEffect(() => {
+  // Keep the live turn's trailing spacer synced and execute only explicit scroll intents
+  // (new chat, sending a prompt, or first load of a history session). Answer updates,
+  // post-stream refetches, and card actions leave scrollTop untouched so replies expand naturally below.
+  useLayoutEffect(() => {
+    syncActiveTurnSpacer()
+    const intentToRun = pendingScrollRef.current
+    if (!intentToRun) return
+    pendingScrollRef.current = null
+
     const el = scrollRef.current
     if (!el) return
-    // Without messages this is the welcome screen, which reads from the top.
-    el.scrollTop = messages.length ? el.scrollHeight : 0
-  }, [messages])
+
+    if (intentToRun.type === 'top') {
+      el.scrollTop = 0
+      return
+    }
+
+    const style = window.getComputedStyle(el)
+    const topPadding = Number.parseFloat(style.paddingTop) || 0
+    const bottomPadding = Number.parseFloat(style.paddingBottom) || 0
+    const containerTop = el.getBoundingClientRect().top + el.clientTop
+
+    if (intentToRun.type === 'send') {
+      const userEl = msgElsRef.current.get(intentToRun.userKey)
+      const aiEl = msgElsRef.current.get(intentToRun.aiKey)
+      const target =
+        userEl && aiEl
+          ? computeSendScrollTop({
+              scrollHeight: el.scrollHeight,
+              viewportHeight: el.clientHeight,
+              topPadding,
+              bottomPadding,
+              turnStart: userEl.getBoundingClientRect().top - containerTop + el.scrollTop,
+              turnEnd: aiEl.getBoundingClientRect().bottom - containerTop + el.scrollTop,
+            })
+          : Math.max(0, el.scrollHeight - el.clientHeight)
+      if (intentToRun.smooth && !reduceMotion && typeof el.scrollTo === 'function') {
+        el.scrollTo({ top: target, behavior: 'smooth' })
+      } else {
+        el.scrollTop = target
+      }
+      return
+    }
+
+    const lastMsg = messages[messages.length - 1]
+    let lastAssistantTop: number | null = null
+    let lastUserTop: number | null = null
+    if (lastMsg?.role === 'assistant') {
+      const aiEl = msgElsRef.current.get(lastMsg.clientKey ?? lastMsg.id)
+      if (aiEl) {
+        lastAssistantTop = aiEl.getBoundingClientRect().top - containerTop + el.scrollTop
+        const prevMsg = messages[messages.length - 2]
+        if (prevMsg?.role === 'user') {
+          const userEl = msgElsRef.current.get(prevMsg.clientKey ?? prevMsg.id)
+          if (userEl) {
+            lastUserTop = userEl.getBoundingClientRect().top - containerTop + el.scrollTop
+          }
+        }
+      }
+    }
+    el.scrollTop = computeHistoryOpenScrollTop({
+      scrollHeight: el.scrollHeight,
+      viewportHeight: el.clientHeight,
+      topPadding,
+      lastAssistantTop,
+      lastUserTop,
+    })
+  }, [messages, reduceMotion, syncActiveTurnSpacer])
+
+  useEffect(() => {
+    syncActiveTurnSpacer()
+    if (!activeTurn || typeof ResizeObserver === 'undefined') return
+    const el = scrollRef.current
+    if (!el) return
+    const observer = new ResizeObserver(() => {
+      syncActiveTurnSpacer()
+    })
+    observer.observe(el)
+    const userEl = msgElsRef.current.get(activeTurn.userKey)
+    const aiEl = msgElsRef.current.get(activeTurn.aiKey)
+    if (userEl) observer.observe(userEl)
+    if (aiEl) observer.observe(aiEl)
+    return () => observer.disconnect()
+  }, [activeTurn, syncActiveTurnSpacer])
 
   const hasComposerAttachments = focusedItems.length > 0 || Boolean(attachment) || uploadingPhoto
 
@@ -297,6 +448,10 @@ export default function AssistantChat({
     abortRef.current?.abort()
     abortRef.current = null
     expectedReply.current = null
+    activeTurnRef.current = null
+    setActiveTurn(null)
+    pendingSessionScrollRef.current = null
+    pendingScrollRef.current = { type: 'top' }
     setSending(false)
     setSessionId(null)
     setSessionTitle('新对话')
@@ -309,8 +464,14 @@ export default function AssistantChat({
     abortRef.current?.abort()
     abortRef.current = null
     expectedReply.current = null
+    activeTurnRef.current = null
+    setActiveTurn(null)
     setSending(false)
-    if (id !== sessionId) setMessages([])
+    if (id !== sessionId) {
+      pendingSessionScrollRef.current = id
+      pendingScrollRef.current = { type: 'top' }
+      setMessages([])
+    }
     setSessionId(id)
     setSessionTitle(title)
     setError('')
@@ -425,6 +586,7 @@ export default function AssistantChat({
     const tempAiId = `temp-a-${Date.now()}`
     const optimisticUser: ChatMessage = {
       id: tempUserId,
+      clientKey: tempUserId,
       role: 'user',
       content: promptContent,
       focused_items: currentFocus.map((f) => ({ id: f.id, name: f.name, thumb_url: f.thumb_url })),
@@ -432,6 +594,7 @@ export default function AssistantChat({
     }
     const optimisticAi: ChatMessage = {
       id: tempAiId,
+      clientKey: tempAiId,
       role: 'assistant',
       content: '',
       tool_traces: [],
@@ -440,6 +603,17 @@ export default function AssistantChat({
       note_proposals: [],
       streaming: true,
       status_label: '正在连接衣橱顾问...',
+    }
+    const hadPreviousMessages = messagesCountRef.current > 0
+    const nextTurn: ActiveTurn = { userKey: tempUserId, aiKey: tempAiId }
+    activeTurnRef.current = nextTurn
+    setActiveTurn(nextTurn)
+    pendingSessionScrollRef.current = null
+    pendingScrollRef.current = {
+      type: 'send',
+      userKey: tempUserId,
+      aiKey: tempAiId,
+      smooth: hadPreviousMessages,
     }
     setMessages((prev) => [...prev, optimisticUser, optimisticAi])
 
@@ -517,6 +691,8 @@ export default function AssistantChat({
           onError: (d) => {
             hadError = true
             setError(d.message || '回答生成失败，请重试')
+            activeTurnRef.current = null
+            setActiveTurn(null)
             setMessages((prev) => prev.filter((m) => m.id !== tempAiId))
           },
         },
@@ -530,6 +706,8 @@ export default function AssistantChat({
         )
       } else if (!hadError) {
         setError(extractApiError(err, '连接中断，请重试'))
+        activeTurnRef.current = null
+        setActiveTurn(null)
         setMessages((prev) => prev.filter((m) => m.id !== tempAiId))
       }
     } finally {
@@ -946,9 +1124,15 @@ export default function AssistantChat({
             </div>
           </div>
         ) : (
-          messages.map((m) =>
-            m.role === 'user' ? (
-              <div key={m.id} className="flex flex-col items-end gap-1.5">
+          <>
+            {messages.map((m) => {
+              const msgKey = m.clientKey ?? m.id
+              return m.role === 'user' ? (
+                <div
+                  key={msgKey}
+                  ref={(el) => setMsgEl(msgKey, el)}
+                  className="flex flex-col items-end gap-1.5"
+                >
                 {m.focused_items && m.focused_items.length > 0 && (
                   <div className="flex flex-wrap justify-end gap-1 max-w-[88%]">
                     {m.focused_items.map((fi) => (
@@ -982,7 +1166,11 @@ export default function AssistantChat({
                 </div>
               </div>
             ) : (
-              <div key={m.id} className="space-y-2.5">
+              <div
+                key={msgKey}
+                ref={(el) => setMsgEl(msgKey, el)}
+                className="space-y-2.5"
+              >
                 <div className="rounded-2xl bg-elevated border border-line px-4 py-3.5 space-y-2.5">
                   {/* 仅在流式思考/调用工具阶段展示进度，完成后自动收起不干扰阅读 */}
                   {m.streaming && ((m.tool_traces && m.tool_traces.length > 0) || m.status_label) && (
@@ -1065,7 +1253,7 @@ export default function AssistantChat({
                       const isWearing = wearingOutfitKey === saveKey
                       const isWorn = wornOutfitKeys.includes(saveKey)
                       return (
-                        <article key={saveKey} className="sticker-card p-3 space-y-2.5">
+                        <article key={`${msgKey}:o:${o.index}`} className="sticker-card p-3 space-y-2.5">
                           <div className="flex gap-3">
                             <OutfitCollagePreview
                               items={o.items}
@@ -1143,7 +1331,7 @@ export default function AssistantChat({
                         .filter((p) => p.status !== 'dismissed')
                         .map((p) => (
                           <NoteProposalCardItem
-                            key={`${m.id}:n:${p.index}`}
+                            key={`${msgKey}:n:${p.index}`}
                             proposal={p}
                             busy={noteBusyKey === `${m.id}:${p.index}`}
                             onAccept={(overrides) => void acceptProposal(m.id, p, overrides)}
@@ -1153,8 +1341,10 @@ export default function AssistantChat({
                     </div>
                   )}
               </div>
-            ),
-          )
+              )
+            })}
+            <div ref={spacerRef} aria-hidden="true" className="!mt-0 shrink-0" />
+          </>
         )}
       </div>
 

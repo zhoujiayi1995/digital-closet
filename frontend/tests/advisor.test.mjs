@@ -24,6 +24,11 @@ const {
 const { advisorIntentFromParams } = await vite.ssrLoadModule('/src/lib/advisorIntent.ts')
 const { bodyToBlocks } = await vite.ssrLoadModule('/src/lib/assistantBody.ts')
 const {
+  computeHistoryOpenScrollTop,
+  computeSendScrollTop,
+  computeTurnSpacerHeight,
+} = await vite.ssrLoadModule('/src/lib/assistantScroll.ts')
+const {
   DEFAULT_ASSISTANT_THINKING_DEPTH,
   THINKING_DEPTH_OPTIONS,
   resolveThinkingDepth,
@@ -264,4 +269,149 @@ test('AdvisorSheet and AssistantChat render a unified violet header without a co
   assert.ok(header.includes('SquarePen'), 'new chat action should use SquarePen icon')
   assert.ok(header.includes('disabled={!canStartNewChat}'), 'new chat should disable when already on a clean chat')
   assert.equal(header.includes('btn-primary'), false, 'header must not use btn-primary and compete with Send')
+})
+
+test('computeTurnSpacerHeight reserves only enough space to keep the live prompt at the top and collapses once answer overflows', () => {
+  // Short prompt + loading bubble inside 580px viewport (16px top/bottom padding)
+  assert.equal(
+    computeTurnSpacerHeight({
+      viewportHeight: 580,
+      topPadding: 16,
+      bottomPadding: 16,
+      turnContentHeight: 156,
+    }),
+    392,
+  )
+  // Once answer + outfit cards exceed usable viewport height, trailing spacer drops to 0
+  assert.equal(
+    computeTurnSpacerHeight({
+      viewportHeight: 580,
+      topPadding: 16,
+      bottomPadding: 16,
+      turnContentHeight: 1120,
+    }),
+    0,
+  )
+  // Never produces negative height on tiny viewports (e.g. mobile keyboard open)
+  assert.equal(
+    computeTurnSpacerHeight({
+      viewportHeight: 20,
+      topPadding: 16,
+      bottomPadding: 16,
+      turnContentHeight: 140,
+    }),
+    0,
+  )
+})
+
+test('computeSendScrollTop aligns normal turns near viewport top while keeping tall prompts loading card visible', () => {
+  // Turn 1: prompt starts at topPadding=16, lands cleanly at 0
+  assert.equal(
+    computeSendScrollTop({
+      scrollHeight: 580,
+      viewportHeight: 580,
+      topPadding: 16,
+      bottomPadding: 16,
+      turnStart: 16,
+      turnEnd: 172,
+    }),
+    0,
+  )
+  // Turn 2+: previous history above (turnStart=1416), spacer makes scrollHeight=1980
+  // -> maxScroll=1400 === turnStart - topPadding, keeping Q2 at the top so A2 unfolds below with zero jump
+  assert.equal(
+    computeSendScrollTop({
+      scrollHeight: 1980,
+      viewportHeight: 580,
+      topPadding: 16,
+      bottomPadding: 16,
+      turnStart: 1416,
+      turnEnd: 1572,
+    }),
+    1400,
+  )
+  // Tall prompt (e.g. reference photo) in a half-height sheet (340px): keep loading card visible at bottom
+  assert.equal(
+    computeSendScrollTop({
+      scrollHeight: 1810,
+      viewportHeight: 340,
+      topPadding: 16,
+      bottomPadding: 16,
+      turnStart: 1416,
+      turnEnd: 1794,
+    }),
+    1470,
+  )
+})
+
+test('computeHistoryOpenScrollTop opens long replies at the start of the latest turn and clamps short replies to bottom', () => {
+  // Multi-turn history where last Q is short (62px) and last A is long (1200px)
+  assert.equal(
+    computeHistoryOpenScrollTop({
+      scrollHeight: 2700,
+      viewportHeight: 580,
+      topPadding: 16,
+      lastUserTop: 1416,
+      lastAssistantTop: 1478,
+    }),
+    1400,
+  )
+  // Multi-turn history where last Q has a tall photo (260px > 35% of 580px): align straight to assistant answer top
+  assert.equal(
+    computeHistoryOpenScrollTop({
+      scrollHeight: 2900,
+      viewportHeight: 580,
+      topPadding: 16,
+      lastUserTop: 1416,
+      lastAssistantTop: 1676,
+    }),
+    1660,
+  )
+  // Short last turn clamps cleanly to bottom (maxScroll = 1600 - 580 = 1020)
+  assert.equal(
+    computeHistoryOpenScrollTop({
+      scrollHeight: 1600,
+      viewportHeight: 580,
+      topPadding: 16,
+      lastUserTop: 1416,
+      lastAssistantTop: 1478,
+    }),
+    1020,
+  )
+  // Single-turn history with long answer starts right at the top (0)
+  assert.equal(
+    computeHistoryOpenScrollTop({
+      scrollHeight: 1500,
+      viewportHeight: 580,
+      topPadding: 16,
+      lastUserTop: 16,
+      lastAssistantTop: 78,
+    }),
+    0,
+  )
+  // Session ending in an unanswered user message falls back to bottom
+  assert.equal(
+    computeHistoryOpenScrollTop({
+      scrollHeight: 1200,
+      viewportHeight: 580,
+      topPadding: 16,
+      lastUserTop: null,
+      lastAssistantTop: null,
+    }),
+    620,
+  )
+})
+
+test('AssistantChat does not unconditionally jump to bottom on message updates and keeps stable message keys', () => {
+  const src = readFileSync(resolve(process.cwd(), 'src/components/assistant/AssistantChat.tsx'), 'utf-8')
+  assert.equal(
+    src.includes('el.scrollTop = messages.length ? el.scrollHeight : 0'),
+    false,
+    'AssistantChat must not unconditionally force scrollTop to scrollHeight whenever messages change',
+  )
+  assert.ok(src.includes('computeTurnSpacerHeight'), 'AssistantChat should reserve live turn space cleanly')
+  assert.ok(src.includes('computeSendScrollTop'), 'AssistantChat should scroll explicitly on send')
+  assert.ok(src.includes('computeHistoryOpenScrollTop'), 'AssistantChat should anchor history sessions on first load')
+  assert.ok(src.includes('const msgKey = m.clientKey ?? m.id'), 'message list should use stable clientKey across onDone/refetch')
+  assert.ok(src.includes('pendingSessionScrollRef'), 'history scroll should only run once per session switch')
 })
