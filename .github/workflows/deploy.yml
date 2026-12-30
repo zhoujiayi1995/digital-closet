@@ -1,0 +1,133 @@
+name: CI and production deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: digital-closet-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test and validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend test dependencies
+        working-directory: backend
+        run: pip install -e '.[dev]'
+
+      - name: Run backend tests
+        working-directory: backend
+        run: python -m pytest -q
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Typecheck frontend
+        working-directory: frontend
+        run: npx tsc --noEmit
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Validate Compose files
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose.yml -f docker-compose.production.yml config --quiet
+
+  deploy:
+    name: Build and redeploy production
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Require deploy secrets
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+        run: |
+          if [[ -z "${DEPLOY_SSH_KEY}" && -z "${DEPLOY_PASSWORD}" ]]; then
+            echo "Missing GitHub Actions secret DEPLOY_SSH_KEY or DEPLOY_PASSWORD." >&2
+            echo "Add an SSH private key or the server login password, then re-run this workflow." >&2
+            exit 1
+          fi
+
+      - name: Sync code and rebuild Docker services
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          HOST="${DEPLOY_HOST:-117.72.196.124}"
+          USER="${DEPLOY_USER:-root}"
+          PORT="${DEPLOY_PORT:-22}"
+          TARGET="${DEPLOY_PATH:-/opt/digital-closet}"
+
+          install -m 700 -d ~/.ssh
+          ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts
+
+          if [[ -n "${DEPLOY_SSH_KEY}" ]]; then
+            printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+            chmod 600 ~/.ssh/deploy_key
+            SSH=(ssh -i ~/.ssh/deploy_key -p "$PORT" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+            RSYNC_RSH="ssh -i ${HOME}/.ssh/deploy_key -p ${PORT} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass
+            export SSHPASS="$DEPLOY_PASSWORD"
+            SSH=(sshpass -e ssh -p "$PORT" -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes)
+            RSYNC_RSH="sshpass -e ssh -p ${PORT} -o PreferredAuthentications=password -o PubkeyAuthentication=no -o StrictHostKeyChecking=yes"
+          fi
+
+          "${SSH[@]}" "${USER}@${HOST}" "mkdir -p '${TARGET}'"
+
+          rsync -az --delete \
+            --exclude '.git/' \
+            --exclude '.env' \
+            --exclude '.env.local' \
+            --exclude 'docker-compose.prod.yml' \
+            --exclude 'node_modules/' \
+            --exclude 'frontend/dist/' \
+            --exclude 'frontend/.vite/' \
+            --exclude 'backend/.venv/' \
+            --exclude 'backend/data/' \
+            --exclude 'data/' \
+            --exclude '__pycache__/' \
+            --exclude '.pytest_cache/' \
+            --exclude '.ruff_cache/' \
+            --exclude '.mypy_cache/' \
+            -e "$RSYNC_RSH" \
+            ./ "${USER}@${HOST}:${TARGET}/"
+
+          "${SSH[@]}" "${USER}@${HOST}" "chmod +x '${TARGET}/scripts/deploy-production.sh' && '${TARGET}/scripts/deploy-production.sh'"
