@@ -1041,7 +1041,7 @@ export default function AssistantChat({
               </div>
               <h2 className="display-title text-h2">问你的私人衣橱知识库</h2>
               <p className="text-caption text-fg-secondary leading-relaxed">
-                我会结合你真实录入的单品、历史穿着、统计数据、天气和个人穿搭笔记来回答，不会编造衣柜里没有的衣服。
+                我会结合你真实录入的单品、历史穿着、统计数据、天气和个人穿搭笔记来回答。
               </p>
             </div>
 
