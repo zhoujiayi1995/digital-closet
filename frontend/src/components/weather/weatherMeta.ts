@@ -57,6 +57,7 @@ export interface WeatherCurrentData {
     skeleton?: string
     layers?: number
     warmth_range?: { min: number; max: number }
+    avoid_suede?: boolean
     notes?: string[]
   }
 }

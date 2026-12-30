@@ -25,10 +25,10 @@ import { WeatherCard } from '../../components/weather/WeatherCard'
 import { TodayPickCard } from '../../components/wear/TodayPickCard'
 import { WearLogEditorSheet, type WearLogEditorDraft } from '../../components/wear/WearLogEditorSheet'
 import { syncAfterCityChange } from '../../lib/city'
+import { buildHomeMarqueeItems } from '../../lib/homeMarquee'
 import { WEATHER_STALE_MS, shouldPrefetchTodayPick, todayPickQueryOptions } from '../../lib/homeQuery'
 import { SPRING_SNAPPY } from '../../lib/motion'
 import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
-import { formatTempRange } from '../../lib/temperature'
 
 interface LogItemBrief {
   id: string
@@ -195,17 +195,18 @@ export default function HomePage() {
   const hour = new Date().getHours()
   const greet = hour < 11 ? '早安' : hour < 18 ? '午安' : '晚安'
 
-  const marqueeItems = w
-    ? [
-        `${w.location?.name || 'LOCAL'} ${formatTempRange(w.today?.apparent_temp_min, w.today?.apparent_temp_max, '°C')}`,
-        w.today?.temperature_band_text || '',
-        w.advice?.headline || '',
-        w.current?.weather_text || '',
-        'OOTD READY',
-      ]
-    : hasCity && weather.isLoading
-      ? [`${me?.profile?.city_name || 'LOCAL'} WEATHER SYNCING`, 'OOTD STUDIO', 'MIX & MATCH', 'STREET COLLAGE']
-      : ['OOTD STUDIO', 'MIX & MATCH', 'STREET COLLAGE', 'STYLE FIRST']
+  const marqueeItems = useMemo(
+    () =>
+      buildHomeMarqueeItems({
+        today,
+        hasCity,
+        cityName: me?.profile?.city_name,
+        weather: w,
+        isLoading: hasCity && weather.isLoading,
+        isError: hasCity && weather.isError,
+      }),
+    [today, hasCity, me?.profile?.city_name, w, weather.isLoading, weather.isError],
+  )
 
   const showWeatherCard = hasCity || (!introActive && todayDecided && !showPick)
   const weatherCardNode = showWeatherCard ? (
@@ -244,7 +245,6 @@ export default function HomePage() {
           initial={w && !hadCachedWeatherRef.current ? { opacity: 0.35 } : false}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-          className="md:rounded-xl md:overflow-hidden md:border-x-2 md:border-line-hard"
         >
           <MarqueeTicker items={marqueeItems} />
         </motion.div>

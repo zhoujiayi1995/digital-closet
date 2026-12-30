@@ -137,7 +137,7 @@ export function HomeBootstrapSkeleton() {
         </div>
 
         <div
-          className="h-[31px] border-y-2 md:border-x-2 md:rounded-xl border-line bg-sunken home-shimmer"
+          className="h-[34px] border-y-2 md:border-2 md:rounded-md border-line bg-sunken home-shimmer"
           aria-hidden="true"
         />
 

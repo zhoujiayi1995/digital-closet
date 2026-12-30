@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { SPRING_SNAPPY } from '../../lib/motion'
@@ -304,24 +304,96 @@ export function SegmentedTabs<T extends string>({
   )
 }
 
-export function MarqueeTicker({ items, decorative = false }: { items: string[]; decorative?: boolean }) {
-  const joined = items.filter(Boolean)
-  if (!joined.length) return null
+export interface MarqueeEntry {
+  tag?: string
+  text: string
+}
+
+export type MarqueeItem = string | MarqueeEntry
+
+export function MarqueeTicker({
+  items,
+  decorative = false,
+  className = '',
+  ariaLabel = '今日天气与穿衣提醒',
+}: {
+  items: MarqueeItem[]
+  decorative?: boolean
+  className?: string
+  ariaLabel?: string
+}) {
+  const normalized: MarqueeEntry[] = items
+    .map((item) =>
+      typeof item === 'string'
+        ? { text: item.trim() }
+        : { tag: item.tag?.trim() || undefined, text: item.text.trim() },
+    )
+    .filter((entry) => entry.text.length > 0)
+
+  const itemsKey = normalized.map((entry) => `${entry.tag || ''}\0${entry.text}`).join('\n')
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const cycleRef = useRef<HTMLDivElement>(null)
+  const [repeatCount, setRepeatCount] = useState(2)
+  const [durationSec, setDurationSec] = useState(24)
+
+  useEffect(() => {
+    if (!itemsKey) return
+    const measure = () => {
+      const vw = viewportRef.current?.clientWidth ?? 0
+      const cw = cycleRef.current?.getBoundingClientRect().width ?? 0
+      if (vw <= 0 || cw <= 0) return
+      const needed = Math.max(1, Math.min(8, Math.ceil((vw + 24) / cw)))
+      const nextDuration = Math.max(12, Math.round(((cw * needed) / 42) * 10) / 10)
+      setRepeatCount((prev) => (prev === needed ? prev : needed))
+      setDurationSec((prev) => (prev === nextDuration ? prev : nextDuration))
+    }
+
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    if (viewportRef.current) ro.observe(viewportRef.current)
+    if (cycleRef.current) ro.observe(cycleRef.current)
+    return () => ro.disconnect()
+  }, [itemsKey])
+
+  if (!normalized.length) return null
+
   return (
     <div
-      className="marquee-wrap bg-accent text-[#0b0c0f] border-y-2 border-[#0b0c0f] py-1.5 font-mono text-[11px] font-bold tracking-wider uppercase"
+      role={decorative ? undefined : 'region'}
+      aria-label={decorative ? undefined : ariaLabel}
       aria-hidden={decorative || undefined}
+      className={`marquee-bar ${className}`.trim()}
     >
-      {[0, 1].map((dup) => (
-        <div key={dup} className="marquee-track" aria-hidden={dup === 1}>
-          {joined.map((text, idx) => (
-            <span key={`${dup}-${idx}`} className="inline-flex items-center gap-4 whitespace-nowrap">
-              <span>{text}</span>
-              <span className="opacity-50">✦</span>
-            </span>
-          ))}
-        </div>
-      ))}
+      <div ref={viewportRef} className="marquee-viewport">
+        {[0, 1].map((dup) => (
+          <div
+            key={dup}
+            className="marquee-track"
+            data-marquee-dup={dup === 1 ? 'true' : undefined}
+            aria-hidden={dup === 1 || undefined}
+            style={{ '--marquee-duration': `${durationSec}s` } as CSSProperties}
+          >
+            {Array.from({ length: repeatCount }).map((_, rep) => (
+              <div
+                key={rep}
+                ref={dup === 0 && rep === 0 ? cycleRef : undefined}
+                className="marquee-cycle"
+                data-marquee-cycle-dup={rep > 0 ? 'true' : undefined}
+                aria-hidden={rep > 0 || undefined}
+              >
+                {normalized.map((item, idx) => (
+                  <span key={idx} className="marquee-item">
+                    {item.tag && <span className="marquee-tag">{item.tag}</span>}
+                    <span className="marquee-text">{item.text}</span>
+                    <span className="marquee-sep" aria-hidden="true">✦</span>
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
