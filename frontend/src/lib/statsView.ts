@@ -21,6 +21,7 @@ export interface StatsOverview {
     average_cost_per_wear: string | null
     total_wears: number
   }
+  total_outfits?: number
 }
 
 function resolveEligibleItems(overview: StatsOverview): number {

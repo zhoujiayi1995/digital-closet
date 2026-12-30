@@ -49,6 +49,7 @@ function overview(overrides = {}) {
       total_wears: 0,
       ...overrides.cost,
     },
+    total_outfits: overrides.total_outfits ?? 0,
   }
 }
 

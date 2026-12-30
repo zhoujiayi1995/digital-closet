@@ -205,7 +205,6 @@ function WardrobeContent() {
   )
 
   const items = (itemsQuery.data?.pages.flatMap((p) => p.items) || []) as ItemCard[]
-  const total = itemsQuery.data?.pages[0]?.total
   const uncategorized = useMemo(
     () => items.filter((it) => it.status !== 'processing' && !activeJobByItemId[it.id] && isUncategorized(it)),
     [items, activeJobByItemId],
@@ -292,7 +291,6 @@ function WardrobeContent() {
   return (
     <div className="px-4 pt-6">
       <SectionHead
-        en={total != null ? `${total} PCS` : 'CLOSET'}
         zh="衣橱"
         extra={
           <button

@@ -112,7 +112,6 @@ export default function OutfitsPage() {
   }, [outfitsQuery.hasNextPage, outfitsQuery.isFetchingNextPage])
 
   const outfits = (outfitsQuery.data?.pages.flatMap((p) => p.items) || []) as OutfitCard[]
-  const total = outfitsQuery.data?.pages[0]?.total
   const jobsById = useAiJobStore((s) => s.jobsById)
   const renderingOutfitIds = useMemo(() => {
     const ids = new Set<string>()
@@ -144,7 +143,6 @@ export default function OutfitsPage() {
   return (
     <div className="px-4 pt-6">
       <SectionHead
-        en="LOOKBOOK"
         zh="搭配"
         extra={
           <button
@@ -270,8 +268,7 @@ export default function OutfitsPage() {
           ))}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <span className="label tabular">{total != null ? `${total} LOOKS` : ''}</span>
+        <div className="flex items-center justify-end gap-2">
           <SortSelect
             ariaLabel="搭配排序"
             value={sort}

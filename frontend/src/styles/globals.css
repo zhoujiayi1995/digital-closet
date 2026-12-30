@@ -598,10 +598,10 @@
   }
 
   .label {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-family: 'PingFang SC', 'Noto Sans SC', -apple-system, 'Microsoft YaHei', sans-serif;
     font-size: var(--text-label-size);
     line-height: var(--text-label-leading);
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: var(--text-label-tracking);
     text-transform: uppercase;
     color: var(--fg-tertiary);

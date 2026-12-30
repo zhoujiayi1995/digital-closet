@@ -173,22 +173,26 @@ export default function StatsPage() {
             hint={utilizationMetric?.hint || ''}
           />
 
-          {hasPricedItems && (
-            <div className="grid grid-cols-2 gap-3">
-              <Metric
-                label="平均每次成本"
-                loading={false}
-                value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
-                hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
-              />
-              <Metric
-                label="衣橱总价"
-                loading={false}
-                value={`¥${o.wardrobe.total_value || '0'}`}
-                hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
-              />
-            </div>
-          )}
+          <div className="grid grid-cols-2 gap-3">
+            <Metric label="单品总数" loading={false} value={`${totalItems} 件`} />
+            <Metric label="搭配总数" loading={false} value={`${o.total_outfits || 0} 套`} />
+            {hasPricedItems && (
+              <>
+                <Metric
+                  label="平均每次成本"
+                  loading={false}
+                  value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
+                  hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
+                />
+                <Metric
+                  label="衣橱总价"
+                  loading={false}
+                  value={`¥${o.wardrobe.total_value || '0'}`}
+                  hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
+                />
+              </>
+            )}
+          </div>
 
           {activeItems === 0 || idleCount === 0 ? (
             <Panel
@@ -280,6 +284,10 @@ function StatsLoadingSkeleton() {
   return (
     <div className="space-y-4">
       <UtilizationHero loading value="" percent={null} hint="" />
+      <div className="grid grid-cols-2 gap-3">
+        <Metric label="单品总数" loading value="" />
+        <Metric label="搭配总数" loading value="" />
+      </div>
       <Panel zh="该轮到它们了">
         <Skeleton className="h-40 w-full" />
       </Panel>
@@ -377,7 +385,7 @@ function Metric({
 }: {
   label: string
   value: string
-  hint: string
+  hint?: string
   loading: boolean
 }) {
   return (
@@ -388,7 +396,7 @@ function Metric({
       ) : (
         <>
           <div className="metric text-[24px] leading-tight mt-2 tabular break-all">{value}</div>
-          <p className="text-micro text-fg-tertiary mt-1 tabular">{hint}</p>
+          {hint && <p className="text-caption text-fg-tertiary mt-1 tabular">{hint}</p>}
         </>
       )}
     </div>
@@ -497,7 +505,7 @@ function TemperatureBands({ bands, onOpen }: { bands: TemperatureBand[]; onOpen:
                 <ItemThumb src={i.thumb_url || undefined} alt="" className="w-9 h-11" flat />
               </button>
             ))}
-            <span className="text-micro text-fg-tertiary flex-1 text-right">
+            <span className="text-caption text-fg-tertiary flex-1 text-right tabular">
               {b.gap_level === 'severe'
                 ? `厚薄合适的只有 ${b.available_items} 件，确实缺`
                 : b.gap_level === 'few'
