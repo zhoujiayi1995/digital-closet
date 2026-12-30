@@ -147,9 +147,12 @@ export default function AppShell() {
 
         <AiJobDock isCanvas={isCanvas} />
 
-        {/* 悬浮潮酷胶囊底栏：距底安全留白，彻底避免被 iOS Safari 底部地址栏遮挡 */}
+        {/* layoutScroll 让 Motion 按固定底栏的视口坐标测量胶囊，避免切页回顶时产生纵向位移。 */}
         {!isCanvas && (
-          <div className="fixed bottom-[max(14px,env(safe-area-inset-bottom))] left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[406px] flex items-center gap-2.5">
+          <motion.div
+            layoutScroll
+            className="fixed bottom-[max(14px,env(safe-area-inset-bottom))] left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[406px] flex items-center gap-2.5"
+          >
             <nav
               aria-label="主导航"
               className="dock-glass flex-1 min-w-0 h-16 rounded-full p-[7px] flex items-center justify-between gap-1"
@@ -180,7 +183,7 @@ export default function AppShell() {
                 </motion.div>
               )}
             </AnimatePresence>
-          </div>
+          </motion.div>
         )}
 
         <AdvisorSheet

@@ -64,8 +64,6 @@ const GENDER_OPTIONS = [
   { key: 'neutral', label: '中性' },
 ] as const
 
-const mutedDangerIconClass = 'text-[color:color-mix(in_srgb,var(--semantic-danger)_45%,var(--fg-secondary))]'
-
 const accountRowClass =
   'w-full flex items-center gap-3 px-4 py-3 text-left first:rounded-t-lg last:rounded-b-lg transition-colors enabled:hover:bg-sunken enabled:active:bg-sunken disabled:opacity-50'
 
@@ -649,7 +647,7 @@ export default function MePage() {
                     className="btn-ghost min-h-[34px] px-2.5 text-caption"
                     onClick={() => void handleDeletePortrait()}
                   >
-                    <Trash2 size={13} strokeWidth={2} className={mutedDangerIconClass} aria-hidden />
+                    <Trash2 size={13} strokeWidth={2} className="text-danger-muted" aria-hidden />
                     {portraitBusy === 'delete' ? '移除中' : '移除'}
                   </button>
                 )}
@@ -1273,7 +1271,7 @@ export default function MePage() {
           }}
         >
           <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
-            <Trash2 size={18} strokeWidth={2.2} className={mutedDangerIconClass} aria-hidden />
+            <Trash2 size={18} strokeWidth={2.2} className="text-danger-muted" aria-hidden />
           </span>
           <span id="clear-data-title" className="flex-1 text-body font-bold">清空数据</span>
           <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />

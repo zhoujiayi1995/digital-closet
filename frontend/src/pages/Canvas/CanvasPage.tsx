@@ -1035,7 +1035,7 @@ export default function CanvasPage() {
             <button
               type="button"
               disabled={saving}
-              className="btn-danger btn-danger-match-shadow pressable min-h-[42px] px-3 text-caption bg-elevated"
+              className="btn-danger btn-danger-muted pressable min-h-[42px] px-3 text-caption bg-elevated"
               onClick={() => setDeleteOpen(true)}
             >
               <Trash2 size={14} strokeWidth={2.2} aria-hidden />
@@ -1100,7 +1100,7 @@ export default function CanvasPage() {
               <button type="button" className="btn-ghost" onClick={() => setDeleteOpen(false)}>
                 取消
               </button>
-              <button type="button" className="btn-danger btn-danger-match-shadow pressable" disabled={saving} onClick={() => void deleteCurrent()}>
+              <button type="button" className="btn-danger btn-danger-muted pressable" disabled={saving} onClick={() => void deleteCurrent()}>
                 {saving ? '处理中' : '确认删除'}
               </button>
             </div>

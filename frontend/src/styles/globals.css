@@ -1200,11 +1200,17 @@
     pointer-events: none;
   }
 
-  .btn-danger-match-shadow {
-    box-shadow: 2px 2px 0 var(--accent-alt);
+  .btn-danger-muted {
+    @apply text-danger-muted;
+    border-color: currentColor;
+    box-shadow: 2px 2px 0 currentColor;
   }
 
-  [data-theme='dark'] .btn-danger-match-shadow {
+  .btn-danger-muted:hover:not(:disabled) {
+    background: color-mix(in srgb, currentColor 16%, var(--bg-elevated));
+  }
+
+  [data-theme='dark'] .btn-danger-muted {
     box-shadow: var(--shadow-hard-sm);
   }
 

@@ -440,11 +440,11 @@ export default function ItemDetailPage() {
           )}
           <button
             type="button"
-            className="btn-icon min-w-[38px] min-h-[38px] text-fg-tertiary hover:text-danger"
+            className="btn-icon min-w-[38px] min-h-[38px]"
             aria-label="删除单品"
             onClick={() => setConfirmDelete((v) => !v)}
           >
-            <Trash2 size={16} strokeWidth={2} />
+            <Trash2 size={16} strokeWidth={2} className="text-danger-muted" aria-hidden />
           </button>
         </div>
       </header>
@@ -482,7 +482,7 @@ export default function ItemDetailPage() {
       )}
 
       {confirmDelete && (
-        <div className="sticker-card p-4 border-danger space-y-3">
+        <div className="sticker-card p-4 shadow-none space-y-3">
           <p className="text-body-sm font-bold">
             确认删除「{item.name}」？
             {relatedOutfits.length > 0 ? `它正被 ${relatedOutfits.length} 套搭配使用。` : ''}
@@ -493,7 +493,7 @@ export default function ItemDetailPage() {
             </button>
             <button
               type="button"
-              className="btn-danger min-h-[40px]"
+              className="btn-danger btn-danger-muted pressable min-h-[40px]"
               onClick={async () => {
                 const res = await itemsApi.remove(item.id)
                 qc.invalidateQueries({ queryKey: ['items'] })
@@ -562,10 +562,10 @@ export default function ItemDetailPage() {
             </div>
 
             {canToggleOriginal && (
-              <div className="flex gap-1 p-1 rounded-lg bg-[#0b0c0f]/85 border border-line-strong backdrop-blur-sm pointer-events-auto">
+              <div className="flex gap-1 p-1 rounded-lg bg-[#0b0c0f]/85 border border-line-strong backdrop-blur-sm pointer-events-auto [&>button]:rounded-[calc(var(--radius-lg)-0.25rem-1px)]">
                 <button
                   type="button"
-                  className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                  className={`px-2.5 py-1 text-[11px] font-bold ${
                     !viewOriginal ? 'bg-accent text-[#0b0c0f]' : 'text-[#f6f7f2]'
                   }`}
                   onClick={() => setViewOriginal(false)}
@@ -574,7 +574,7 @@ export default function ItemDetailPage() {
                 </button>
                 <button
                   type="button"
-                  className={`px-2.5 py-1 rounded text-[11px] font-bold ${
+                  className={`px-2.5 py-1 text-[11px] font-bold ${
                     viewOriginal ? 'bg-accent text-[#0b0c0f]' : 'text-[#f6f7f2]'
                   }`}
                   onClick={() => setViewOriginal(true)}

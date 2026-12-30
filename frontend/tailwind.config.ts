@@ -33,6 +33,7 @@ export default {
         success: 'var(--semantic-success)',
         warning: 'var(--semantic-warning)',
         danger: 'var(--semantic-danger)',
+        'danger-muted': 'color-mix(in srgb, var(--semantic-danger) 45%, var(--fg-secondary))',
         info: 'var(--semantic-info)',
         band: {
           frigid: 'var(--band-frigid)',
