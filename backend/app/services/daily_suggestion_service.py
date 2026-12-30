@@ -39,9 +39,14 @@ from app.providers.styling.openai_compatible import _sanitize_text
 from app.providers.weather.base import WeatherProvider
 from app.services.ai_preferences import ai_enabled, require_ai
 from app.services.serializers import iso
+from app.services.stats_service import dormant_cutoff_date
 from app.services.weather_service import WeatherService
 
 logger = structlog.get_logger(__name__)
+
+def _format_dormant_span(days: int) -> str:
+    return "1 年" if days == 365 else f"{days} 天"
+
 
 WEEKDAY_ZH = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 GENDER_ZH = {"female": "女性", "male": "男性", "neutral": "中性"}
@@ -425,7 +430,7 @@ class DailySuggestionService:
             if user_settings and user_settings.dormant_threshold_days
             else self.settings.DORMANT_DEFAULT_DAYS
         )
-        dormant_cutoff = target_date - timedelta(days=dormant_days)
+        dormant_cutoff = dormant_cutoff_date(target_date, dormant_days)
         recent_added_cutoff = datetime.now(UTC) - timedelta(days=14)
 
         slot_counts: Counter[str] = Counter()
@@ -745,7 +750,9 @@ class DailySuggestionService:
             lines.append(f"- 从未穿过：{wd['never_worn_count']} 件{samples}")
         if wd["dormant_count"] > 0:
             samples = f"（如：{'、'.join(wd['dormant_samples'])}）" if wd["dormant_samples"] else ""
-            lines.append(f"- 超过 {wd['dormant_days']} 天未穿：{wd['dormant_count']} 件{samples}")
+            lines.append(
+                f"- 超过 {_format_dormant_span(wd['dormant_days'])}未穿：{wd['dormant_count']} 件{samples}"
+            )
 
         lines.append("\n## 近 14 天穿着行为")
         lines.append(f"- 记录次数：{wr['log_count_14d']} 次")
@@ -916,7 +923,10 @@ class DailySuggestionService:
             p2 = {
                 "tag": "AUDIT",
                 "title": "盘点闲置与久未上身的衣服",
-                "text": f"帮我盘点衣柜里超过 {wd['dormant_days']} 天没穿的衣服，看看哪些还能救活，哪些建议断舍离？",
+                "text": (
+                    f"帮我盘点衣柜里超过 {_format_dormant_span(wd['dormant_days'])}没穿的衣服，"
+                    "看看哪些还能救活，哪些建议断舍离？"
+                ),
             }
 
         # Slot 3: Weekday / Scene

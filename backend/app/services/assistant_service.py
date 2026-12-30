@@ -299,7 +299,7 @@ ASSISTANT_TOOLS: list[dict] = [
         "type": "function",
         "function": {
             "name": "get_wardrobe_stats",
-            "description": "获取衣橱精准统计分析：总览(总件数/总价/90天利用率/闲置数/平均单次穿着成本)、维度分布、闲置/从未穿过/最常穿/CPW榜单、温度带缺口分析、30次穿着达标进度。",
+            "description": "获取衣橱精准统计分析：总览(总件数/总价/近1年(365天)利用率(含已收纳)/闲置数/平均单次穿着成本)、维度分布、闲置/从未穿过/最常穿/CPW榜单、温度带缺口分析、30次穿着达标进度。",
             "parameters": {
                 "type": "object",
                 "properties": {

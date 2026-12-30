@@ -105,7 +105,7 @@ class SettingsPatch(BaseModel):
     theme_mode: str | None = None
     temperature_unit: str | None = None
     week_start: int | None = None
-    dormant_threshold_days: int | None = None
+    dormant_threshold_days: Literal[30, 60, 90, 180, 365] | None = None
     canvas_background: str | None = None
     ai_enabled: bool | None = None
     daily_ai_enabled: bool | None = None
@@ -210,7 +210,11 @@ async def me(
             "theme_mode": user_settings.theme_mode if user_settings else "system",
             "temperature_unit": user_settings.temperature_unit if user_settings else "C",
             "week_start": user_settings.week_start if user_settings else 1,
-            "dormant_threshold_days": user_settings.dormant_threshold_days if user_settings else 90,
+            "dormant_threshold_days": (
+                user_settings.dormant_threshold_days
+                if user_settings
+                else settings.DORMANT_DEFAULT_DAYS
+            ),
             "canvas_background": resolve_canvas_background(
                 user_settings.canvas_background if user_settings else DEFAULT_CANVAS_BACKGROUND
             ),
@@ -233,7 +237,7 @@ async def me(
             "total_items": stats["wardrobe"]["total_items"],
             "active_items": stats["wardrobe"]["active_items"],
             "total_outfits": stats["total_outfits"],
-            "utilization_rate": stats["utilization"]["rate_90d"],
+            "utilization_rate": stats["utilization"]["rate_365d"],
         },
     }
 

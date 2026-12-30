@@ -77,7 +77,7 @@ class UserSettings(Base, TimestampMixin):
         CheckConstraint("theme_mode IN ('light','dark','system')", name="ck_theme"),
         CheckConstraint("temperature_unit IN ('C','F')", name="ck_temp_unit"),
         CheckConstraint("week_start IN (0,1)", name="ck_week_start"),
-        CheckConstraint("dormant_threshold_days IN (30,60,90,180)", name="ck_dormant"),
+        CheckConstraint("dormant_threshold_days IN (30,60,90,180,365)", name="ck_dormant"),
         CheckConstraint("upload_cloud_mode IN ('ask','always','never')", name="ck_upload_cloud_mode"),
         CheckConstraint("render_quality IN ('standard','high')", name="ck_render_quality"),
         CheckConstraint(
@@ -90,7 +90,9 @@ class UserSettings(Base, TimestampMixin):
     theme_mode: Mapped[str] = mapped_column(String(8), nullable=False, default="system")
     temperature_unit: Mapped[str] = mapped_column(String(1), nullable=False, default="C")
     week_start: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
-    dormant_threshold_days: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=90)
+    dormant_threshold_days: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=365, server_default="365"
+    )
     canvas_background: Mapped[str] = mapped_column(String(16), nullable=False, default="grid_dark")
     ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     daily_ai_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")

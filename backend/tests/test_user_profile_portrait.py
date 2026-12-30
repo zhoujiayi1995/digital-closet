@@ -493,7 +493,7 @@ async def test_delete_portrait_and_me_response(monkeypatch):
         theme_mode="dark",
         temperature_unit="C",
         week_start=1,
-        dormant_threshold_days=90,
+        dormant_threshold_days=365,
         canvas_background="kinari",
         ai_enabled=True,
         daily_ai_enabled=False,
@@ -510,7 +510,7 @@ async def test_delete_portrait_and_me_response(monkeypatch):
         return {
             "wardrobe": {"total_items": 10, "active_items": 8},
             "total_outfits": 3,
-            "utilization": {"rate_90d": 0.5},
+            "utilization": {"rate_365d": 0.5},
         }
 
     monkeypatch.setattr("app.api.v1.users.StatsService.overview", _fake_overview)

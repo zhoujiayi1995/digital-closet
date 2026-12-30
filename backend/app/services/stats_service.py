@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -24,6 +24,12 @@ from app.services.serializers import cost_per_wear, money
 
 # Bags and accessories mostly default to warmth 1 and would hide real gaps in hot weather.
 WARMTH_RELEVANT_SLOTS = {Slot.TOP, Slot.BOTTOM, Slot.OUTER, Slot.ONEPIECE, Slot.SHOES}
+UTILIZATION_WINDOW_DAYS = 365
+
+
+def dormant_cutoff_date(today: date, threshold_days: int) -> date:
+    """Items with last_worn_at earlier than this date fall outside the active window."""
+    return today - timedelta(days=max(threshold_days - 1, 0))
 
 
 def _gap_level(available: int) -> str | None:
@@ -47,13 +53,14 @@ class StatsService:
         counted = [i for i in items if i.status in ("active", "stored", "pending_disposal")]
         active = [i for i in counted if i.status == "active"]
         stored = [i for i in counted if i.status == "stored"]
+        eligible = [i for i in counted if i.status in ("active", "stored")]
         disposed = [i for i in items if i.status == "disposed"]
         total_value = sum((i.purchase_price or Decimal("0")) for i in counted)
         without_price = sum(1 for i in counted if i.purchase_price is None)
         profile = await self.session.get(UserProfile, self.user_id)
         today = resolve_local_now(profile.timezone if profile else None, self.settings.ASSISTANT_DAILY_DEFAULT_TIMEZONE).date()
-        cutoff = today - timedelta(days=89)
-        worn_90 = {
+        cutoff = today - timedelta(days=UTILIZATION_WINDOW_DAYS - 1)
+        worn_365 = {
             r[0]
             for r in (
                 await self.session.execute(
@@ -68,13 +75,17 @@ class StatsService:
                 )
             ).all()
         }
-        active_ids = {i.id for i in active}
-        worn_in_active = len(active_ids & worn_90)
-        rate = (worn_in_active / len(active)) if active else 0
+        eligible_ids = {i.id for i in eligible}
+        worn_in_eligible = len(eligible_ids & worn_365)
+        rate = (worn_in_eligible / len(eligible)) if eligible else 0
         never_worn = sum(1 for i in active if i.wear_count == 0)
         settings = await self.session.get(UserSettings, self.user_id)
-        threshold = settings.dormant_threshold_days if settings else 90
-        dormant_cut = today - timedelta(days=threshold)
+        threshold = (
+            settings.dormant_threshold_days
+            if settings and settings.dormant_threshold_days
+            else self.settings.DORMANT_DEFAULT_DAYS
+        )
+        dormant_cut = dormant_cutoff_date(today, threshold)
         dormant = sum(
             1
             for i in active
@@ -101,8 +112,10 @@ class StatsService:
                 "items_without_price": without_price,
             },
             "utilization": {
-                "rate_90d": round(rate, 4),
-                "worn_items_90d": worn_in_active,
+                "window_days": UTILIZATION_WINDOW_DAYS,
+                "rate_365d": round(rate, 4),
+                "worn_items_365d": worn_in_eligible,
+                "eligible_items": len(eligible),
                 "never_worn_count": never_worn,
                 "dormant_count": dormant,
                 "dormant_threshold_days": threshold,
@@ -173,7 +186,11 @@ class StatsService:
 
     async def items(self, kind: str) -> dict:
         settings = await self.session.get(UserSettings, self.user_id)
-        threshold = settings.dormant_threshold_days if settings else 90
+        threshold = (
+            settings.dormant_threshold_days
+            if settings and settings.dormant_threshold_days
+            else self.settings.DORMANT_DEFAULT_DAYS
+        )
         items = (
             await self.session.execute(
                 select(Item).where(
@@ -185,7 +202,7 @@ class StatsService:
         ).scalars().all()
         profile = await self.session.get(UserProfile, self.user_id)
         today = resolve_local_now(profile.timezone if profile else None, self.settings.ASSISTANT_DAILY_DEFAULT_TIMEZONE).date()
-        dormant_cut = today - timedelta(days=threshold)
+        dormant_cut = dormant_cutoff_date(today, threshold)
         if kind == "never_worn":
             picked = [i for i in items if i.wear_count == 0]
         elif kind == "dormant":

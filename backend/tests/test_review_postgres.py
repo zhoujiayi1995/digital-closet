@@ -1008,7 +1008,7 @@ async def test_wear_history_dates_and_confirmation(db):
             await svc.confirm(UUID(plan["id"]), force=True)
         with pytest.raises(AppError, match="未来日期"):
             await svc.create({**body, "log_type": "actual"}, force=True)
-        assert (await StatsService(session, cfg, uid).overview())["utilization"]["worn_items_90d"] == 0
+        assert (await StatsService(session, cfg, uid).overview())["utilization"]["worn_items_365d"] == 0
         due = await svc.create({**body, "worn_date": today.isoformat()})
         await svc.confirm(UUID(due["id"]))
         yesterday = today - timedelta(days=1)
@@ -1019,6 +1019,74 @@ async def test_wear_history_dates_and_confirmation(db):
         assert (item.wear_count, item.last_worn_at) == (1, yesterday)
         await svc.delete(UUID(backfill["id"]))
         assert (item.wear_count, item.last_worn_at) == (0, None)
+
+
+async def test_annual_utilization_includes_stored_and_defaults_dormant_to_365d(db):
+    from app.core.local_time import resolve_local_now
+    from app.services.stats_service import StatsService
+    from app.services.wear_log_service import WearLogService
+
+    sessions, cfg, uid, iid = db
+    stored_summer = uuid4()
+    old_active = uuid4()
+    pending_item = uuid4()
+    async with sessions() as session:
+        profile = await session.get(UserProfile, uid)
+        today = resolve_local_now(profile.timezone if profile else None).date()
+        session.add_all(
+            [
+                Item(id=stored_summer, user_id=uid, category_id=111, status="active", name="夏款短袖"),
+                Item(id=old_active, user_id=uid, category_id=321, status="active", name="去年大衣"),
+                Item(
+                    id=pending_item,
+                    user_id=uid,
+                    category_id=211,
+                    status="pending_disposal",
+                    name="待出清长裤",
+                ),
+            ]
+        )
+        await session.flush()
+
+        wear_svc = WearLogService(session, cfg, None, uid)
+        # Worn 180 days ago while active, then packed away into stored
+        await wear_svc.create(
+            {
+                "item_ids": [str(stored_summer)],
+                "worn_date": (today - timedelta(days=180)).isoformat(),
+                "log_type": "actual",
+            }
+        )
+        # Worn exactly 365 days ago -> outside rolling 365-day window & counts as dormant
+        await wear_svc.create(
+            {
+                "item_ids": [str(old_active)],
+                "worn_date": (today - timedelta(days=365)).isoformat(),
+                "log_type": "actual",
+            }
+        )
+        summer_row = await session.get(Item, stored_summer)
+        summer_row.status = "stored"
+        await session.commit()
+
+        user_settings = await session.get(UserSettings, uid)
+        assert user_settings is not None
+        assert user_settings.dormant_threshold_days == 365
+
+        overview = await StatsService(session, cfg, uid).overview()
+        util = overview["utilization"]
+        # Eligible = iid (active, never worn) + old_active (active, 365d ago) + stored_summer (stored, 180d ago) = 3
+        # pending_item is excluded from utilization
+        assert util["window_days"] == 365
+        assert util["eligible_items"] == 3
+        assert util["worn_items_365d"] == 1
+        assert util["rate_365d"] == pytest.approx(round(1 / 3, 4))
+        assert util["dormant_threshold_days"] == 365
+        assert util["dormant_count"] == 1
+        assert util["never_worn_count"] == 1
+
+        dormant_items = await StatsService(session, cfg, uid).items("dormant")
+        assert [row["id"] for row in dormant_items["items"]] == [str(old_active)]
 
 
 async def test_duplicate_wear_set_is_order_independent_and_serialized(db):

@@ -135,7 +135,7 @@ class Settings(BaseSettings):
     JOB_MAX_ATTEMPTS: int = 3
 
     AI_STYLING_MIN_ITEMS: int = 8
-    DORMANT_DEFAULT_DAYS: int = 90
+    DORMANT_DEFAULT_DAYS: int = 365
     TEMPERATURE_INSIGHT_MIN_SAMPLES: int = 10
 
     @model_validator(mode="after")

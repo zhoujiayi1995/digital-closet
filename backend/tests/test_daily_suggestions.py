@@ -215,7 +215,7 @@ def _sample_snapshot(
             "never_worn_count": 3,
             "never_worn_samples": ["焦糖色灯芯绒衬衫", "灰色羊绒围巾"],
             "dormant_count": 2,
-            "dormant_days": 90,
+            "dormant_days": 365,
             "dormant_samples": ["墨绿百褶裙"],
             "recent_added_samples": ["焦糖色灯芯绒衬衫"],
             "current_band_available": 4,
@@ -675,3 +675,34 @@ async def test_background_opt_in_is_separate_from_manual_requests(monkeypatch):
     assert not provider.calls and redis.chat_day_used(uid) == 0
     assert (await svc.refresh_today())["generation_mode"] == "ai"
     assert len(provider.calls) == 1 and redis.chat_day_used(uid) == 1
+
+
+def test_dormant_span_formats_365_days_as_one_year():
+    svc = DailySuggestionService(
+        session=None,  # type: ignore[arg-type]
+        settings=_make_settings(),
+        provider=_FakeProvider(),
+        weather=None,  # type: ignore[arg-type]
+        user_id=uuid4(),
+        redis=None,
+    )
+
+    ctx_year = _sample_snapshot(target_date=date(2026, 12, 30))
+    ctx_year["wardrobe"]["never_worn_count"] = 0
+    ctx_year["wardrobe"]["recent_added_samples"] = []
+    ctx_year["wardrobe"]["dormant_days"] = 365
+
+    prompt_year = svc._format_user_prompt(ctx_year)
+    assert "超过 1 年未穿：2 件" in prompt_year
+    fallback_year = svc._build_fallback_items(ctx_year)
+    assert any("超过 1 年没穿" in p["text"] for p in fallback_year)
+
+    ctx_custom = _sample_snapshot(target_date=date(2026, 12, 30))
+    ctx_custom["wardrobe"]["never_worn_count"] = 0
+    ctx_custom["wardrobe"]["recent_added_samples"] = []
+    ctx_custom["wardrobe"]["dormant_days"] = 60
+
+    prompt_custom = svc._format_user_prompt(ctx_custom)
+    assert "超过 60 天未穿：2 件" in prompt_custom
+    fallback_custom = svc._build_fallback_items(ctx_custom)
+    assert any("超过 60 天没穿" in p["text"] for p in fallback_custom)

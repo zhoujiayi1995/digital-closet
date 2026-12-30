@@ -1,5 +1,5 @@
 import { LoadError } from '../../components/ui/LoadError'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Award, BarChart3, Clock3, Plus, Thermometer } from 'lucide-react'
@@ -7,7 +7,7 @@ import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, XAxis, YA
 import { statsApi } from '../../api'
 import { ItemThumb, Panel, Skeleton, bandColor } from '../../components/ui/primitives'
 import {
-  buildIdleMetric,
+  buildIdlePanelBadge,
   buildUtilizationMetric,
   idleEmptyMessage,
   type StatsOverview,
@@ -43,7 +43,7 @@ interface ListTab {
 }
 
 const EMPTY_TEXT: Record<ListKind, string> = {
-  dormant: '穿过的衣服最近都轮到了',
+  dormant: '穿过的衣服都在轮换着穿',
   never_worn: '每件衣服都穿过啦',
   most_worn: '记录几次穿搭后就能看到排行',
   best_cpw: '给穿过的衣服填上购入价，就能算出每次成本',
@@ -131,7 +131,7 @@ export default function StatsPage() {
   ]
 
   const utilizationMetric = o ? buildUtilizationMetric(o) : null
-  const idleMetric = o ? buildIdleMetric(o) : null
+  const idlePanelBadge = o ? buildIdlePanelBadge(o) : null
 
   return (
     <div className="px-4 pt-5 space-y-4">
@@ -166,45 +166,49 @@ export default function StatsPage() {
         <EmptyWardrobeStats onAdd={() => navigate('/wardrobe')} />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3">
-            <Metric
-              label="近 90 天利用率"
-              loading={false}
-              value={utilizationMetric?.value || '—'}
-              hint={utilizationMetric?.hint || ''}
-              accent
-            />
-            <Metric
-              label="放着没穿"
-              loading={false}
-              value={idleMetric?.value || '—'}
-              hint={idleMetric?.hint || ''}
-            />
-            {hasPricedItems && (
-              <>
-                <Metric
-                  label="平均每次成本"
-                  loading={false}
-                  value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
-                  hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
-                />
-                <Metric
-                  label="衣橱总价"
-                  loading={false}
-                  value={`¥${o.wardrobe.total_value || '0'}`}
-                  hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
-                />
-              </>
-            )}
-          </div>
+          <UtilizationHero
+            loading={false}
+            value={utilizationMetric?.value || '—'}
+            percent={utilizationMetric?.percent ?? null}
+            hint={utilizationMetric?.hint || ''}
+          />
+
+          {hasPricedItems && (
+            <div className="grid grid-cols-2 gap-3">
+              <Metric
+                label="平均每次成本"
+                loading={false}
+                value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
+                hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
+              />
+              <Metric
+                label="衣橱总价"
+                loading={false}
+                value={`¥${o.wardrobe.total_value || '0'}`}
+                hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
+              />
+            </div>
+          )}
 
           {activeItems === 0 || idleCount === 0 ? (
-            <Panel zh="该轮到它们了">
+            <Panel
+              zh="该轮到它们了"
+              extra={
+                idlePanelBadge ? (
+                  <span className="text-caption text-fg-tertiary tabular">{idlePanelBadge}</span>
+                ) : undefined
+              }
+            >
               <p className="text-body-sm text-fg-secondary">{idleEmptyMessage(o)}</p>
             </Panel>
           ) : (
             <ItemListPanel
               title={idleTitle}
+              extra={
+                idlePanelBadge ? (
+                  <span className="text-caption text-fg-tertiary tabular">{idlePanelBadge}</span>
+                ) : undefined
+              }
               tabs={idleTabs}
               onOpen={(id) => navigate(`/items/${id}`)}
             />
@@ -275,14 +279,57 @@ export default function StatsPage() {
 function StatsLoadingSkeleton() {
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3">
-        <Metric label="近 90 天利用率" loading value="" hint="" accent />
-        <Metric label="放着没穿" loading value="" hint="" />
-      </div>
+      <UtilizationHero loading value="" percent={null} hint="" />
       <Panel zh="该轮到它们了">
         <Skeleton className="h-40 w-full" />
       </Panel>
     </div>
+  )
+}
+
+function UtilizationHero({
+  value,
+  percent,
+  hint,
+  loading,
+}: {
+  value: string
+  percent: number | null
+  hint: string
+  loading: boolean
+}) {
+  return (
+    <section className="sticker-card card-hero p-5 min-w-0">
+      <div className="label">近 1 年利用率</div>
+      {loading ? (
+        <div className="mt-2.5 space-y-3">
+          <Skeleton className="h-9 w-24" />
+          <Skeleton className="h-2.5 w-full rounded-full" />
+        </div>
+      ) : (
+        <>
+          <div className="mt-2 flex items-baseline justify-between gap-3 flex-wrap">
+            <div className="metric text-[36px] leading-none tabular text-accent-fg">{value}</div>
+            <p className="text-caption text-fg-secondary tabular">{hint}</p>
+          </div>
+          {percent !== null && (
+            <div
+              className="mt-3.5 h-2.5 rounded-full bg-sunken overflow-hidden"
+              role="progressbar"
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="近 1 年利用率"
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-300"
+                style={{ width: `${percent}%`, background: 'var(--accent-fg)' }}
+              />
+            </div>
+          )}
+        </>
+      )}
+    </section>
   )
 }
 
@@ -327,24 +374,20 @@ function Metric({
   value,
   hint,
   loading,
-  accent = false,
 }: {
   label: string
   value: string
   hint: string
   loading: boolean
-  accent?: boolean
 }) {
   return (
-    <div className={`sticker-card p-4 min-w-0 ${accent ? 'card-hero' : 'card-flat'}`}>
+    <div className="sticker-card card-flat p-4 min-w-0">
       <div className="label">{label}</div>
       {loading ? (
         <Skeleton className="h-9 w-20 mt-2" />
       ) : (
         <>
-          <div className={`metric text-[24px] leading-tight mt-2 tabular break-all ${accent ? 'text-accent-fg' : ''}`}>
-            {value}
-          </div>
+          <div className="metric text-[24px] leading-tight mt-2 tabular break-all">{value}</div>
           <p className="text-micro text-fg-tertiary mt-1 tabular">{hint}</p>
         </>
       )}
@@ -354,11 +397,13 @@ function Metric({
 
 function ItemListPanel({
   title,
+  extra,
   tabs,
   initial = tabs[0].key,
   onOpen,
 }: {
   title: string
+  extra?: ReactNode
   tabs: ListTab[]
   initial?: ListKind
   onOpen: (id: string) => void
@@ -374,7 +419,7 @@ function ItemListPanel({
   const shown = expanded ? items : items.slice(0, PREVIEW_COUNT)
 
   return (
-    <Panel zh={title}>
+    <Panel zh={title} extra={extra}>
       {tabs.length > 1 && (
         <div className="flex flex-wrap gap-2 mb-3">
           {tabs.map((t) => (

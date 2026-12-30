@@ -200,7 +200,7 @@ Authorization: Bearer <access_token>
     "theme_mode": "system",
     "temperature_unit": "C",
     "week_start": 1,
-    "dormant_threshold_days": 90,
+    "dormant_threshold_days": 365,
     "canvas_background": "kinari",
     "ai_enabled": false,
     "daily_ai_enabled": false,
@@ -954,11 +954,13 @@ GET /api/v1/calendar?start_date=2026-09-01&end_date=2026-09-30
     "items_without_price": 23
   },
   "utilization": {
-    "rate_90d": 0.58,
-    "worn_items_90d": 65,
+    "window_days": 365,
+    "rate_365d": 0.7222,
+    "worn_items_365d": 91,
+    "eligible_items": 126,
     "never_worn_count": 18,
-    "dormant_count": 29,
-    "dormant_threshold_days": 90
+    "dormant_count": 11,
+    "dormant_threshold_days": 365
   },
   "cost": {
     "average_cost_per_wear": "38.42",

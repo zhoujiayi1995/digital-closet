@@ -9,8 +9,10 @@ export interface StatsOverview {
     items_without_price: number
   }
   utilization: {
-    rate_90d: number
-    worn_items_90d: number
+    window_days: number
+    rate_365d: number
+    worn_items_365d: number
+    eligible_items: number
     never_worn_count: number
     dormant_count: number
     dormant_threshold_days: number
@@ -19,6 +21,17 @@ export interface StatsOverview {
     average_cost_per_wear: string | null
     total_wears: number
   }
+}
+
+function resolveEligibleItems(overview: StatsOverview): number {
+  if (typeof overview.utilization.eligible_items === 'number') {
+    return overview.utilization.eligible_items
+  }
+  return overview.wardrobe.active_items + overview.wardrobe.stored_items
+}
+
+function formatDormantSpan(days: number): string {
+  return days === 365 ? '1 年' : `${days} 天`
 }
 
 export function hasStatsItems(overview: StatsOverview | undefined, fallbackCount = 0): boolean {
@@ -37,44 +50,57 @@ export function shouldShowWardrobeStatsEntry(
 
 export function formatWardrobeUtilizationBadge(overview: StatsOverview | undefined): string {
   if (!overview) return '—'
-  if (overview.wardrobe.active_items <= 0) return '—'
-  if (overview.cost.total_wears <= 0 && overview.utilization.worn_items_90d <= 0) return '—'
-  return `${Math.round(overview.utilization.rate_90d * 100)}%`
+  if (resolveEligibleItems(overview) <= 0) return '—'
+  if (overview.cost.total_wears <= 0 && overview.utilization.worn_items_365d <= 0) return '—'
+  return `${Math.round(overview.utilization.rate_365d * 100)}%`
 }
 
-export function buildUtilizationMetric(overview: StatsOverview): { value: string; hint: string } {
-  const { active_items: activeItems, stored_items: storedItems } = overview.wardrobe
-  if (activeItems <= 0) {
+export function buildUtilizationMetric(overview: StatsOverview): {
+  value: string
+  percent: number | null
+  hint: string
+} {
+  const eligibleItems = resolveEligibleItems(overview)
+  const { stored_items: storedItems } = overview.wardrobe
+  if (eligibleItems <= 0) {
     return {
       value: '—',
-      hint: storedItems > 0 ? `当前无在柜衣物（${storedItems} 件已收纳）` : '当前无在柜衣物',
+      percent: null,
+      hint: '暂无可统计衣物',
     }
   }
-  if (overview.cost.total_wears <= 0 && overview.utilization.worn_items_90d <= 0) {
+  if (overview.cost.total_wears <= 0 && overview.utilization.worn_items_365d <= 0) {
     return {
       value: '—',
-      hint: `共 ${activeItems} 件在柜 · 记下穿搭后开始统计`,
+      percent: null,
+      hint:
+        storedItems > 0
+          ? `共 ${eligibleItems} 件（含 ${storedItems} 件收纳）· 记下穿搭后开始统计`
+          : `共 ${eligibleItems} 件 · 记下穿搭后开始统计`,
     }
   }
+  const percent = Math.max(0, Math.min(100, Math.round(overview.utilization.rate_365d * 100)))
   return {
-    value: `${Math.round(overview.utilization.rate_90d * 100)}%`,
-    hint: `穿过 ${overview.utilization.worn_items_90d} / ${activeItems} 件`,
+    value: `${percent}%`,
+    percent,
+    hint:
+      storedItems > 0
+        ? `穿过 ${overview.utilization.worn_items_365d} / ${eligibleItems} 件 · 含已收纳`
+        : `穿过 ${overview.utilization.worn_items_365d} / ${eligibleItems} 件`,
   }
 }
 
-export function buildIdleMetric(overview: StatsOverview): { value: string; hint: string } {
-  if (overview.wardrobe.active_items <= 0) {
-    return { value: '—', hint: '仅统计在柜衣物' }
-  }
+export function buildIdlePanelBadge(overview: StatsOverview): string | null {
+  if (overview.wardrobe.active_items <= 0) return null
   const dormant = overview.utilization.dormant_count || 0
   const neverWorn = overview.utilization.never_worn_count || 0
-  const thresholdDays = overview.utilization.dormant_threshold_days || 90
+  const thresholdDays = overview.utilization.dormant_threshold_days || 365
+  const span = formatDormantSpan(thresholdDays)
   const idleCount = dormant + neverWorn
-  let hint = '在柜衣物近期都穿过'
-  if (dormant > 0 && neverWorn > 0) hint = `${dormant} 件超 ${thresholdDays} 天 · ${neverWorn} 件没穿过`
-  else if (dormant > 0) hint = `超过 ${thresholdDays} 天没穿过`
-  else if (neverWorn > 0) hint = '从没穿过'
-  return { value: `${idleCount} 件`, hint }
+  if (idleCount <= 0) return '0 件'
+  if (dormant > 0 && neverWorn > 0) return `共 ${idleCount} 件`
+  if (dormant > 0) return `超 ${span} · ${dormant} 件`
+  return `${neverWorn} 件`
 }
 
 export function idleEmptyMessage(overview: StatsOverview): string {
@@ -83,5 +109,6 @@ export function idleEmptyMessage(overview: StatsOverview): string {
       ? '目前没有在柜衣物，已换季收纳的衣物不计入闲置提醒'
       : '目前没有在柜衣物'
   }
-  return '在柜的衣服最近都轮到了'
+  const thresholdDays = overview.utilization.dormant_threshold_days || 365
+  return thresholdDays === 365 ? '在柜的衣服近 1 年都轮到了' : '在柜的衣服最近都轮到了'
 }
