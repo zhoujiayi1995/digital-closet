@@ -13,6 +13,7 @@ import { PAGE_TRANSITION, SPRING_SNAPPY, TAB_TRANSITION } from '../../lib/motion
 import { useAiJobStore } from '../../stores/aiJobStore'
 import { isThemeMode, useThemeStore } from '../../stores/themeStore'
 import { AmbientBackdrop, resolveBackdropVariant } from './AmbientBackdrop'
+import { SideNav } from './SideNav'
 import { AdvisorSheet } from '../assistant/AdvisorSheet'
 import { HomeBootstrapSkeleton } from '../home/HomeSkeletons'
 import { AiJobDock } from '../ui/AiJobDock'
@@ -38,6 +39,7 @@ function resolveActiveTab(pathname: string): TabKey {
   if (
     pathname.startsWith('/outfits') ||
     pathname.startsWith('/styling') ||
+    pathname.startsWith('/canvas') ||
     pathname.startsWith('/calendar')
   ) {
     return 'outfits'
@@ -87,8 +89,8 @@ export default function AppShell() {
 
   if (!data) {
     return (
-      <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
-        <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
+      <div className="min-h-[100dvh] w-full bg-base sm:bg-outer md:bg-base flex justify-center md:block">
+        <div className="w-full max-w-[430px] md:max-w-none min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md md:border-x-0 md:shadow-none overflow-x-clip">
           <AmbientBackdrop variant={backdropVariant} />
           <div
             aria-hidden="true"
@@ -115,12 +117,12 @@ export default function AppShell() {
       {...(isTabPage ? TAB_TRANSITION : PAGE_TRANSITION)}
       className={`relative ${
         isCanvas
-          ? 'pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))]'
-          : 'pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))]'
+          ? 'pt-[env(safe-area-inset-top)] pb-[max(16px,env(safe-area-inset-bottom))] md:pb-0 md:pl-[var(--nav-rail-w)] lg:pl-[var(--nav-sidebar-w)]'
+          : 'pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))] md:pb-10 md:pl-[var(--nav-rail-w)] lg:pl-[var(--nav-sidebar-w)]'
       }`}
     >
       {monitor.needsRefresh && (
-        <div role="status" className="relative px-4 py-2 text-body-sm">
+        <div role="status" className="relative px-4 md:px-6 lg:px-8 py-2 text-body-sm">
           任务状态更新超时
           <button className="btn-ghost" disabled={monitor.isFetching} onClick={() => void monitor.refetch()}>
             刷新状态
@@ -132,15 +134,25 @@ export default function AppShell() {
   )
 
   return (
-    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
-      <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md overflow-x-clip">
+    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer md:bg-base flex justify-center md:block">
+      <div className="w-full max-w-[430px] md:max-w-none min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md md:border-x-0 md:shadow-none overflow-x-clip">
         <AmbientBackdrop variant={backdropVariant} />
         <div
           aria-hidden="true"
           className="pwa-status-shield fixed top-0 inset-x-0 z-40 pointer-events-none"
         />
 
-        {/* 懒加载和淡入淡出只影响正文，底栏保持挂载。 */}
+        <SideNav
+          tabs={TABS}
+          activeTab={activeTab}
+          pathname={location.pathname}
+          canAsk={Boolean(canAsk)}
+          advisorOpen={advisor.open}
+          onNavigate={(to) => navigate(to)}
+          onOpenAdvisor={() => advisor.openAdvisor()}
+        />
+
+        {/* 懒加载和淡入淡出只影响正文，底栏/侧栏保持挂载。 */}
         <Suspense fallback={null}>
           {isTabPage ? <AnimatePresence mode="wait">{page}</AnimatePresence> : page}
         </Suspense>
@@ -151,7 +163,7 @@ export default function AppShell() {
         {!isCanvas && (
           <motion.div
             layoutScroll
-            className="fixed bottom-[max(14px,env(safe-area-inset-bottom))] left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[406px] flex items-center gap-2.5"
+            className="md:hidden fixed bottom-[max(14px,env(safe-area-inset-bottom))] left-[calc(50%-var(--sheet-scrollbar-comp,0px)/2)] -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[406px] flex items-center gap-2.5"
           >
             <nav
               aria-label="主导航"

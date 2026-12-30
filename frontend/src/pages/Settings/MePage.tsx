@@ -482,11 +482,13 @@ export default function MePage() {
   const hasExhaustedQuota = configuredQuotas.some((q) => q.remaining === 0)
 
   return (
-    <div className="px-4 pt-6 space-y-4">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-6 md:pt-7 space-y-4">
       <SectionHead zh="我的" size="h1" />
 
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+        <div className="contents lg:flex lg:flex-col lg:gap-4 lg:col-span-5">
       {/* 合并后的个人名片与形象编辑卡 */}
-      <section className="sticker-card card-hero p-4" aria-label="个人资料与形象">
+      <section className="order-1 sticker-card card-hero p-4" aria-label="个人资料与形象">
         <input
           ref={portraitInputRef}
           type="file"
@@ -812,9 +814,125 @@ export default function MePage() {
           </div>
         )}
       </section>
+      {/* 关闭云端 AI 时不显示笔记卡片 */}
+      {aiOn && (
+        <Panel
+          className="order-3 card-flat"
+          zh="个人穿搭笔记"
+          extra={
+            <InfoPopover label="个人穿搭笔记说明">
+              <p>在这里记录你的穿搭习惯和风格偏好。「衣橱顾问」回答问题、推荐搭配时会自动参考这些笔记。</p>
+            </InfoPopover>
+          }
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-body-sm font-bold flex items-center gap-1.5">
+              <BookOpen size={15} strokeWidth={2.2} className="text-accent-violet shrink-0" />
+              <span>已记录 {notesQ.data?.total ?? 0} 条笔记</span>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
+              onClick={() => setNotesOpen(true)}
+            >
+              管理
+            </button>
+          </div>
+          {showHistoryEntry && (
+            <button
+              type="button"
+              onClick={() => openAdvisor({ openSessions: true })}
+              className="mt-3 w-full btn-ghost min-h-[38px] text-caption"
+            >
+              <MessageSquare size={14} strokeWidth={2.2} className="text-accent-violet" />
+              查看历史对话
+            </button>
+          )}
+        </Panel>
+      )}
 
+      {/* 外观切换 */}
+      <Panel className="order-4 card-flat" zh="界面风格">
+        <div className="grid grid-cols-3 gap-2">
+          {(
+            [
+              { key: 'system', label: '跟随系统', icon: Monitor },
+              { key: 'light', label: '潮白街头', icon: Sun },
+              { key: 'dark', label: '暗黑街头', icon: Moon },
+            ] as const
+          ).map((m) => {
+            const Icon = m.icon
+            return (
+              <button
+                key={m.key}
+                type="button"
+                aria-pressed={theme.mode === m.key}
+                className={`chip flex-col py-2.5 min-h-[58px] gap-1 text-caption ${theme.mode === m.key ? 'chip-on' : ''}`}
+                onClick={() => {
+                  theme.setMode(m.key)
+                  void themeSyncQueue.enqueue(m.key, currentSession())
+                }}
+              >
+                <Icon size={16} strokeWidth={2} />
+                <span>{m.label}</span>
+              </button>
+            )
+          })}
+        </div>
+        {theme.syncError && (
+          <div role="alert" className="mt-3 flex items-center justify-between gap-2 text-caption text-danger">
+            <span>{theme.syncError}</span>
+            <button
+              type="button"
+              className="btn-text text-caption shrink-0"
+              onClick={() => {
+                theme.setSyncError('')
+                void themeSyncQueue.enqueue(theme.mode, currentSession())
+              }}
+            >
+              重试同步
+            </button>
+          </div>
+        )}
+      </Panel>
+
+      {/* 常驻城市 */}
+      <Panel className="order-5 card-flat" zh="常驻城市">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <MapPin size={16} strokeWidth={2} className="text-accent-fg shrink-0" />
+            <span className="text-body font-bold truncate">
+              {profile?.city_name || (hasCity ? '已设置定位' : '尚未设置城市')}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
+            onClick={() => setCityOpen(true)}
+          >
+            {hasCity ? '切换' : '设置'}
+          </button>
+        </div>
+      </Panel>
+
+      {/* 衣柜统计 */}
+      <button
+        type="button"
+        onClick={() => navigate('/stats')}
+        className="order-6 w-full sticker-card card-flat px-4 py-3 flex items-center gap-3 text-left pressable"
+      >
+        <span className="w-10 h-10 rounded-xl bg-sunken text-accent-violet border-2 border-line-hard flex items-center justify-center shrink-0">
+          <BarChart3 size={18} strokeWidth={2} aria-hidden />
+        </span>
+        <span className="flex-1 text-body font-bold">衣柜数据概览</span>
+        <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
+      </button>
+
+        </div>
+
+        <div className="contents lg:flex lg:flex-col lg:gap-4 lg:col-span-7">
       <Panel
-        className="card-flat"
+        className="order-2 card-flat"
         zh="云端 AI"
         extra={
           <InfoPopover label="云端 AI 说明" widthClass="w-[284px]">
@@ -1024,205 +1142,10 @@ export default function MePage() {
         </div>
       </Panel>
 
-      {/* 关闭云端 AI 时不显示笔记卡片 */}
-      {aiOn && (
-        <Panel
-          className="card-flat"
-          zh="个人穿搭笔记"
-          extra={
-            <InfoPopover label="个人穿搭笔记说明">
-              <p>在这里记录你的穿搭习惯和风格偏好。「衣橱顾问」回答问题、推荐搭配时会自动参考这些笔记。</p>
-            </InfoPopover>
-          }
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="text-body-sm font-bold flex items-center gap-1.5">
-              <BookOpen size={15} strokeWidth={2.2} className="text-accent-violet shrink-0" />
-              <span>已记录 {notesQ.data?.total ?? 0} 条笔记</span>
-            </div>
-            <button
-              type="button"
-              className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
-              onClick={() => setNotesOpen(true)}
-            >
-              管理
-            </button>
-          </div>
-          {showHistoryEntry && (
-            <button
-              type="button"
-              onClick={() => openAdvisor({ openSessions: true })}
-              className="mt-3 w-full btn-ghost min-h-[38px] text-caption"
-            >
-              <MessageSquare size={14} strokeWidth={2.2} className="text-accent-violet" />
-              查看历史对话
-            </button>
-          )}
-        </Panel>
-      )}
-
-      {/* 外观切换 */}
-      <Panel className="card-flat" zh="界面风格">
-        <div className="grid grid-cols-3 gap-2">
-          {(
-            [
-              { key: 'system', label: '跟随系统', icon: Monitor },
-              { key: 'light', label: '潮白街头', icon: Sun },
-              { key: 'dark', label: '暗黑街头', icon: Moon },
-            ] as const
-          ).map((m) => {
-            const Icon = m.icon
-            return (
-              <button
-                key={m.key}
-                type="button"
-                aria-pressed={theme.mode === m.key}
-                className={`chip flex-col py-2.5 min-h-[58px] gap-1 text-caption ${theme.mode === m.key ? 'chip-on' : ''}`}
-                onClick={() => {
-                  theme.setMode(m.key)
-                  void themeSyncQueue.enqueue(m.key, currentSession())
-                }}
-              >
-                <Icon size={16} strokeWidth={2} />
-                <span>{m.label}</span>
-              </button>
-            )
-          })}
-        </div>
-        {theme.syncError && (
-          <div role="alert" className="mt-3 flex items-center justify-between gap-2 text-caption text-danger">
-            <span>{theme.syncError}</span>
-            <button
-              type="button"
-              className="btn-text text-caption shrink-0"
-              onClick={() => {
-                theme.setSyncError('')
-                void themeSyncQueue.enqueue(theme.mode, currentSession())
-              }}
-            >
-              重试同步
-            </button>
-          </div>
-        )}
-      </Panel>
-
-      {/* 常驻城市 */}
-      <Panel className="card-flat" zh="常驻城市">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <MapPin size={16} strokeWidth={2} className="text-accent-fg shrink-0" />
-            <span className="text-body font-bold truncate">
-              {profile?.city_name || (hasCity ? '已设置定位' : '尚未设置城市')}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="btn-ghost min-h-[36px] px-3.5 text-caption shrink-0"
-            onClick={() => setCityOpen(true)}
-          >
-            {hasCity ? '切换' : '设置'}
-          </button>
-        </div>
-      </Panel>
-
-      <WardrobeNotesDrawer open={notesOpen} onClose={() => setNotesOpen(false)} />
-
-      <CityPickerModal
-        open={cityOpen}
-        currentName={profile?.city_name}
-        onClose={() => setCityOpen(false)}
-        onSaved={(location) => syncAfterCityChange(queryClient, location)}
-      />
-
-      <PortraitCropSheet
-        file={pendingPortraitFile}
-        cropKey={portraitCropKey}
-        portraitValidationEnabled={portraitValidationRequired}
-        onClose={() => setPendingPortraitFile(null)}
-        onSelectFile={(nextFile) => {
-          setPendingPortraitFile(nextFile)
-          setPortraitCropKey((k) => k + 1)
-        }}
-        onConfirmUpload={handleConfirmPortraitUpload}
-      />
-
-      {/* 肖像大图预览弹窗 */}
-      {portraitPreviewOpen && hasPortrait && createPortal(
-        <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-5"
-          onClick={() => setPortraitPreviewOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="个人肖像预览"
-            className="w-full max-w-[360px] safe-dialog overlay-surface rounded-2xl p-4 space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <span className="label">MY PORTRAIT</span>
-              <button
-                type="button"
-                className="btn-icon min-w-[34px] min-h-[34px]"
-                aria-label="关闭"
-                onClick={() => setPortraitPreviewOpen(false)}
-              >
-                <X size={16} strokeWidth={2} />
-              </button>
-            </div>
-            <div className="aspect-[3/4] w-full rounded-xl overflow-hidden border-2 border-line-hard bg-sunken">
-              <img
-                src={portraitUrls?.large || portraitUrls?.medium || portraitUrls?.thumb}
-                alt="个人肖像大图"
-                className="w-full h-full object-cover object-top"
-              />
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="btn-ghost flex-1 min-h-[40px] text-caption"
-                onClick={() => {
-                  setPortraitPreviewOpen(false)
-                  portraitInputRef.current?.click()
-                }}
-              >
-                <Camera size={14} strokeWidth={2} />
-                更换肖像
-              </button>
-              <button
-                type="button"
-                className="btn-danger min-h-[40px] px-4 text-caption"
-                onClick={() => {
-                  setPortraitPreviewOpen(false)
-                  void handleDeletePortrait()
-                }}
-              >
-                <Trash2 size={14} strokeWidth={2} />
-                移除
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
-
-      {/* 衣柜统计 */}
-      <button
-        type="button"
-        onClick={() => navigate('/stats')}
-        className="w-full sticker-card card-flat px-4 py-3 flex items-center gap-3 text-left pressable"
-      >
-        <span className="w-10 h-10 rounded-xl bg-accent-violet text-accent-violet-ink border-2 border-[#0b0c0f] flex items-center justify-center shrink-0">
-          <BarChart3 size={18} strokeWidth={2.2} aria-hidden />
-        </span>
-        <span className="flex-1 text-body font-bold">衣柜数据概览</span>
-        <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
-      </button>
-
       {passwordNotice && (
         <div
           role="status"
-          className="bg-[color-mix(in_srgb,var(--semantic-success)_12%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--semantic-success)_45%,transparent)] rounded-md px-3.5 py-2.5 text-caption font-bold text-fg flex items-center gap-2"
+          className="order-7 bg-[color-mix(in_srgb,var(--semantic-success)_12%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--semantic-success)_45%,transparent)] rounded-md px-3.5 py-2.5 text-caption font-bold text-fg flex items-center gap-2"
         >
           <Check size={15} strokeWidth={2.5} className="text-success shrink-0" aria-hidden="true" />
           <span>{passwordNotice}</span>
@@ -1238,14 +1161,14 @@ export default function MePage() {
       {dataNotice && (
         <div
           role="status"
-          className="bg-[color-mix(in_srgb,var(--semantic-success)_12%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--semantic-success)_45%,transparent)] rounded-md px-3.5 py-2.5 text-caption font-bold text-fg flex items-center gap-2"
+          className="order-7 bg-[color-mix(in_srgb,var(--semantic-success)_12%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--semantic-success)_45%,transparent)] rounded-md px-3.5 py-2.5 text-caption font-bold text-fg flex items-center gap-2"
         >
           <Check size={15} strokeWidth={2.5} className="text-success shrink-0" aria-hidden="true" />
           <span>{dataNotice}</span>
         </div>
       )}
 
-      <div className="sticker-card card-flat" role="group" aria-label="账号与数据">
+      <div className="order-7 sticker-card card-flat" role="group" aria-label="账号与数据">
         <button
           type="button"
           aria-haspopup="dialog"
@@ -1292,6 +1215,91 @@ export default function MePage() {
           <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
         </button>
       </div>
+        </div>
+      </div>
+
+      <WardrobeNotesDrawer open={notesOpen} onClose={() => setNotesOpen(false)} />
+
+      <CityPickerModal
+        open={cityOpen}
+        currentName={profile?.city_name}
+        onClose={() => setCityOpen(false)}
+        onSaved={(location) => syncAfterCityChange(queryClient, location)}
+      />
+
+      <PortraitCropSheet
+        file={pendingPortraitFile}
+        cropKey={portraitCropKey}
+        portraitValidationEnabled={portraitValidationRequired}
+        onClose={() => setPendingPortraitFile(null)}
+        onSelectFile={(nextFile) => {
+          setPendingPortraitFile(nextFile)
+          setPortraitCropKey((k) => k + 1)
+        }}
+        onConfirmUpload={handleConfirmPortraitUpload}
+      />
+
+      {/* 肖像大图预览弹窗 */}
+      {portraitPreviewOpen && hasPortrait && createPortal(
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-5"
+          onClick={() => setPortraitPreviewOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="个人肖像预览"
+            className="w-full max-w-[360px] safe-dialog overlay-surface rounded-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="display-title text-h3">个人肖像</span>
+              <button
+                type="button"
+                className="btn-icon min-w-[34px] min-h-[34px]"
+                aria-label="关闭"
+                onClick={() => setPortraitPreviewOpen(false)}
+              >
+                <X size={16} strokeWidth={2} />
+              </button>
+            </div>
+            <div className="aspect-[3/4] w-full rounded-xl overflow-hidden border-2 border-line-hard bg-sunken">
+              <img
+                src={portraitUrls?.large || portraitUrls?.medium || portraitUrls?.thumb}
+                alt="个人肖像大图"
+                className="w-full h-full object-cover object-top"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn-ghost flex-1 min-h-[40px] text-caption"
+                onClick={() => {
+                  setPortraitPreviewOpen(false)
+                  portraitInputRef.current?.click()
+                }}
+              >
+                <Camera size={14} strokeWidth={2} />
+                更换肖像
+              </button>
+              <button
+                type="button"
+                className="btn-danger min-h-[40px] px-4 text-caption"
+                onClick={() => {
+                  setPortraitPreviewOpen(false)
+                  void handleDeletePortrait()
+                }}
+              >
+                <Trash2 size={14} strokeWidth={2} />
+                移除
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+
 
       <ConfirmDialog
         open={clearDataConfirmOpen}

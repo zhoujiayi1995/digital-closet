@@ -87,14 +87,14 @@ export function SavedOutfitsShelfSkeleton({ count = 3 }: { count?: number }) {
         role="status"
         aria-busy="true"
         aria-label="正在加载存过的搭配"
-        className="flex gap-3 overflow-hidden pb-1 -mx-4 px-4"
+        className="flex gap-3 overflow-hidden pb-1 -mx-4 px-4 md:mx-0 md:px-0 md:grid md:grid-cols-3 lg:grid-cols-2"
       >
         {Array.from({ length: safeCount }).map((_, idx) => (
           <div
             key={idx}
             aria-hidden="true"
             data-tone="ink"
-            className="w-[152px] shrink-0 sticker-card card-flat home-shimmer overflow-hidden flex flex-col"
+            className="w-[152px] md:w-full shrink-0 sticker-card card-flat home-shimmer overflow-hidden flex flex-col"
           >
             <div className="p-2 pb-0">
               <div className="aspect-[3/4] rounded-sm border border-line collage-stage-skeleton" />
@@ -121,10 +121,10 @@ export function HomeBootstrapSkeleton() {
     <main
       aria-busy="true"
       aria-label="正在加载今日页面"
-      className="relative pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))]"
+      className="relative pt-[env(safe-area-inset-top)] pb-[calc(112px+env(safe-area-inset-bottom))] md:pb-10 md:pl-[var(--nav-rail-w)] lg:pl-[var(--nav-sidebar-w)]"
     >
-      <div className="pt-5 space-y-5">
-        <div className="px-4 space-y-3">
+      <div className="max-w-[var(--workspace-max-w)] mx-auto md:px-6 lg:px-8 pt-5 md:pt-7 space-y-5">
+        <div className="px-4 md:px-0 space-y-3">
           <header className="flex items-center justify-between gap-2">
             <div className="skeleton-bone home-shimmer h-[30px] w-40 rounded-md" aria-hidden="true" />
             <span className="sticker-badge sticker-badge-dark shrink-0">
@@ -132,22 +132,24 @@ export function HomeBootstrapSkeleton() {
             </span>
           </header>
 
-          <WeatherCard
-            expandable
-            hasCity
-            isLoading
-            isError={false}
-            onRetry={() => {}}
-          />
+          <div className="lg:hidden">
+            <WeatherCard
+              expandable
+              hasCity
+              isLoading
+              isError={false}
+              onRetry={() => {}}
+            />
+          </div>
         </div>
 
         <div
-          className="h-[31px] border-y-2 border-line bg-sunken home-shimmer"
+          className="h-[31px] border-y-2 md:border-x-2 md:rounded-xl border-line bg-sunken home-shimmer"
           aria-hidden="true"
         />
 
-        <div className="px-4 space-y-5">
-          <section className="space-y-3.5">
+        <div className="px-4 md:px-0 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+          <section className="lg:col-span-7 space-y-3.5">
             <div className="skeleton-bone home-shimmer h-[24px] w-28 rounded-md" aria-hidden="true" />
             <TodayPickSkeleton />
             <div className="grid grid-cols-2 gap-3" aria-hidden="true">
@@ -155,6 +157,15 @@ export function HomeBootstrapSkeleton() {
               <div className="min-h-[48px] skeleton-btn-ghost bg-elevated home-shimmer" />
             </div>
           </section>
+          <div className="hidden lg:block lg:col-span-5 space-y-5">
+            <WeatherCard
+              expandable
+              hasCity
+              isLoading
+              isError={false}
+              onRetry={() => {}}
+            />
+          </div>
         </div>
       </div>
     </main>

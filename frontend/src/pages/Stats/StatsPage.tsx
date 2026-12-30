@@ -134,7 +134,7 @@ export default function StatsPage() {
   const idlePanelBadge = o ? buildIdlePanelBadge(o) : null
 
   return (
-    <div className="px-4 pt-5 space-y-4">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-5 md:pt-7 space-y-4 md:space-y-5">
       <header className="flex items-center gap-2.5 mb-2">
         <button
           type="button"
@@ -166,114 +166,123 @@ export default function StatsPage() {
         <EmptyWardrobeStats onAdd={() => navigate('/wardrobe')} />
       ) : (
         <>
-          <UtilizationHero
-            loading={false}
-            value={utilizationMetric?.value || '—'}
-            percent={utilizationMetric?.percent ?? null}
-            hint={utilizationMetric?.hint || ''}
-          />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <div className="lg:col-span-5 flex flex-col">
+              <UtilizationHero
+                loading={false}
+                value={utilizationMetric?.value || '—'}
+                percent={utilizationMetric?.percent ?? null}
+                hint={utilizationMetric?.hint || ''}
+              />
+            </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <Metric label="单品总数" loading={false} value={`${totalItems} 件`} />
-            <Metric label="搭配总数" loading={false} value={`${o.total_outfits || 0} 套`} />
-            {hasPricedItems && (
-              <>
-                <Metric
-                  label="平均每次成本"
-                  loading={false}
-                  value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
-                  hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
-                />
-                <Metric
-                  label="衣橱总价"
-                  loading={false}
-                  value={`¥${o.wardrobe.total_value || '0'}`}
-                  hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
-                />
-              </>
+            <div className="lg:col-span-7 grid grid-cols-2 gap-3 content-stretch">
+              <Metric label="单品总数" loading={false} value={`${totalItems} 件`} />
+              <Metric label="搭配总数" loading={false} value={`${o.total_outfits || 0} 套`} />
+              {hasPricedItems && (
+                <>
+                  <Metric
+                    label="平均每次成本"
+                    loading={false}
+                    value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
+                    hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
+                  />
+                  <Metric
+                    label="衣橱总价"
+                    loading={false}
+                    value={`¥${o.wardrobe.total_value || '0'}`}
+                    hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            {activeItems === 0 || idleCount === 0 ? (
+              <Panel
+                className="h-full"
+                zh="该轮到它们了"
+                extra={
+                  idlePanelBadge ? (
+                    <span className="text-caption text-fg-tertiary tabular">{idlePanelBadge}</span>
+                  ) : undefined
+                }
+              >
+                <p className="text-body-sm text-fg-secondary">{idleEmptyMessage(o)}</p>
+              </Panel>
+            ) : (
+              <ItemListPanel
+                title={idleTitle}
+                extra={
+                  idlePanelBadge ? (
+                    <span className="text-caption text-fg-tertiary tabular">{idlePanelBadge}</span>
+                  ) : undefined
+                }
+                tabs={idleTabs}
+                onOpen={(id) => navigate(`/items/${id}`)}
+              />
+            )}
+
+            {activeItems === 0 ? (
+              <Panel className="h-full" zh={rankTabs.length > 1 ? '穿着排行' : '最常穿'}>
+                <p className="text-body-sm text-fg-secondary">目前没有在柜衣物，恢复在柜后会继续参与排行</p>
+              </Panel>
+            ) : (
+              <ItemListPanel
+                title={rankTabs.length > 1 ? '穿着排行' : '最常穿'}
+                tabs={rankTabs}
+                onOpen={(id) => navigate(`/items/${id}`)}
+              />
             )}
           </div>
 
-          {activeItems === 0 || idleCount === 0 ? (
-            <Panel
-              zh="该轮到它们了"
-              extra={
-                idlePanelBadge ? (
-                  <span className="text-caption text-fg-tertiary tabular">{idlePanelBadge}</span>
-                ) : undefined
-              }
-            >
-              <p className="text-body-sm text-fg-secondary">{idleEmptyMessage(o)}</p>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <Panel className="h-full" zh="什么温度穿什么">
+              {temperature.isLoading ? (
+                <Skeleton className="h-32 w-full" />
+              ) : temperature.isError || !temperature.data ? (
+                <p className="text-body-sm text-fg-secondary">数据没加载出来，请稍后再试</p>
+              ) : !temperature.data.sufficient ? (
+                <p className="text-body-sm text-fg-secondary">
+                  已有 {temperature.data.sample_size} 次带天气的穿着记录，再记 {temperature.data.required - temperature.data.sample_size}{' '}
+                  次就能看到规律
+                </p>
+              ) : (
+                <TemperatureBands bands={temperature.data.bands} onOpen={(id) => navigate(`/items/${id}`)} />
+              )}
             </Panel>
-          ) : (
-            <ItemListPanel
-              title={idleTitle}
-              extra={
-                idlePanelBadge ? (
-                  <span className="text-caption text-fg-tertiary tabular">{idlePanelBadge}</span>
-                ) : undefined
-              }
-              tabs={idleTabs}
-              onOpen={(id) => navigate(`/items/${id}`)}
-            />
-          )}
 
-          {activeItems === 0 ? (
-            <Panel zh={rankTabs.length > 1 ? '穿着排行' : '最常穿'}>
-              <p className="text-body-sm text-fg-secondary">目前没有在柜衣物，恢复在柜后会继续参与排行</p>
+            <Panel className="h-full" zh="部位分布">
+              {dist.isError && !dist.data ? (
+                <LoadError label="部位分布" retry={() => void dist.refetch()} />
+              ) : dist.isLoading ? (
+                <Skeleton className="h-44 w-full" />
+              ) : buckets.length ? (
+                <div style={{ height: Math.max(150, buckets.length * 34) }}>
+                  <ResponsiveContainer>
+                    <BarChart data={buckets} layout="vertical" margin={{ top: 4, right: 32, bottom: 4, left: 0 }}>
+                      <CartesianGrid horizontal={false} stroke="var(--line-hairline)" />
+                      <XAxis type="number" hide domain={[0, 'dataMax']} />
+                      <YAxis
+                        type="category"
+                        dataKey="label"
+                        width={68}
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: 'var(--fg-secondary)', fontSize: 12, fontWeight: 700 }}
+                      />
+                      <Bar dataKey="count" fill="var(--accent)" radius={[0, 6, 6, 0]} barSize={14} isAnimationActive={false}>
+                        <LabelList dataKey="count" position="right" fill="var(--fg-primary)" fontSize={12} fontWeight={700} />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <p className="text-fg-secondary text-body-sm">上传几件衣服后即可看到分布</p>
+              )}
             </Panel>
-          ) : (
-            <ItemListPanel
-              title={rankTabs.length > 1 ? '穿着排行' : '最常穿'}
-              tabs={rankTabs}
-              onOpen={(id) => navigate(`/items/${id}`)}
-            />
-          )}
-
-          <Panel zh="什么温度穿什么">
-            {temperature.isLoading ? (
-              <Skeleton className="h-32 w-full" />
-            ) : temperature.isError || !temperature.data ? (
-              <p className="text-body-sm text-fg-secondary">数据没加载出来，请稍后再试</p>
-            ) : !temperature.data.sufficient ? (
-              <p className="text-body-sm text-fg-secondary">
-                已有 {temperature.data.sample_size} 次带天气的穿着记录，再记 {temperature.data.required - temperature.data.sample_size}{' '}
-                次就能看到规律
-              </p>
-            ) : (
-              <TemperatureBands bands={temperature.data.bands} onOpen={(id) => navigate(`/items/${id}`)} />
-            )}
-          </Panel>
-
-          <Panel zh="部位分布">
-            {dist.isError && !dist.data ? (
-              <LoadError label="部位分布" retry={() => void dist.refetch()} />
-            ) : dist.isLoading ? (
-              <Skeleton className="h-44 w-full" />
-            ) : buckets.length ? (
-              <div style={{ height: Math.max(150, buckets.length * 34) }}>
-                <ResponsiveContainer>
-                  <BarChart data={buckets} layout="vertical" margin={{ top: 4, right: 32, bottom: 4, left: 0 }}>
-                    <CartesianGrid horizontal={false} stroke="var(--line-hairline)" />
-                    <XAxis type="number" hide domain={[0, 'dataMax']} />
-                    <YAxis
-                      type="category"
-                      dataKey="label"
-                      width={68}
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fill: 'var(--fg-secondary)', fontSize: 12, fontWeight: 700 }}
-                    />
-                    <Bar dataKey="count" fill="var(--accent)" radius={[0, 6, 6, 0]} barSize={14} isAnimationActive={false}>
-                      <LabelList dataKey="count" position="right" fill="var(--fg-primary)" fontSize={12} fontWeight={700} />
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            ) : (
-              <p className="text-fg-secondary text-body-sm">上传几件衣服后即可看到分布</p>
-            )}
-          </Panel>
+          </div>
         </>
       )}
     </div>
@@ -307,7 +316,7 @@ function UtilizationHero({
   loading: boolean
 }) {
   return (
-    <section className="sticker-card card-hero p-5 min-w-0">
+    <section className="sticker-card card-hero p-5 min-w-0 flex-1 flex flex-col justify-center">
       <div className="label">近 1 年利用率</div>
       {loading ? (
         <div className="mt-2.5 space-y-3">
@@ -427,7 +436,7 @@ function ItemListPanel({
   const shown = expanded ? items : items.slice(0, PREVIEW_COUNT)
 
   return (
-    <Panel zh={title} extra={extra}>
+    <Panel className="h-full" zh={title} extra={extra}>
       {tabs.length > 1 && (
         <div className="flex flex-wrap gap-2 mb-3">
           {tabs.map((t) => (

@@ -12,6 +12,7 @@ import { Check, Palette, Pencil, Shuffle, Trash2 } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { itemsApi, statsApi, wearApi, weatherApi } from '../../api'
 import { useMe } from '../../hooks/useMe'
+import { useViewportMode } from '../../hooks/useViewportMode'
 import { isJobActive, useAiJobStore } from '../../stores/aiJobStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { AiSpinner } from '../../components/ui/AiLoading'
@@ -61,6 +62,7 @@ interface QuickOutfit {
 
 export default function HomePage() {
   const { data: me } = useMe()
+  const { isDesktop } = useViewportMode()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const effectiveTheme = useThemeStore((s) => s.effectiveTheme)
@@ -207,13 +209,28 @@ export default function HomePage() {
       ? [`${me?.profile?.city_name || 'LOCAL'} WEATHER SYNCING`, 'OOTD STUDIO', 'MIX & MATCH', 'STREET COLLAGE']
       : ['OOTD STUDIO', 'MIX & MATCH', 'STREET COLLAGE', 'STYLE FIRST']
 
+  const showWeatherCard = hasCity || (!introActive && todayDecided && !showPick)
+  const weatherCardNode = showWeatherCard ? (
+    <WeatherCard
+      expandable
+      data={w}
+      cityName={me?.profile?.city_name}
+      hasCity={hasCity}
+      isLoading={hasCity && weather.isLoading}
+      isFetching={hasCity && weather.isFetching}
+      isError={hasCity && weather.isError}
+      onRetry={() => void weather.refetch()}
+      onOpenCityPicker={() => setCityOpen(true)}
+    />
+  ) : null
+
   return (
-    <div className="pt-5 space-y-5">
-      {/* 顶部问候 + 紧凑潮流天气头卡 */}
-      <div className="px-4 space-y-3">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto md:px-6 lg:px-8 pt-5 md:pt-7 space-y-5">
+      {/* 顶部问候 + （移动端）紧凑潮流天气头卡 */}
+      <div className="px-4 md:px-0 space-y-3">
         <header className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="display-title text-h1 truncate">
+            <h1 className="display-title text-h1 md:text-display truncate">
               {greet}，{me?.profile?.nickname || '造型师'}
             </h1>
           </div>
@@ -222,19 +239,7 @@ export default function HomePage() {
           </span>
         </header>
 
-        {(hasCity || (!introActive && todayDecided && !showPick)) && (
-          <WeatherCard
-            expandable
-            data={w}
-            cityName={me?.profile?.city_name}
-            hasCity={hasCity}
-            isLoading={hasCity && weather.isLoading}
-            isFetching={hasCity && weather.isFetching}
-            isError={hasCity && weather.isError}
-            onRetry={() => void weather.refetch()}
-            onOpenCityPicker={() => setCityOpen(true)}
-          />
-        )}
+        {!isDesktop && weatherCardNode}
       </div>
 
       {/* 流动潮标跑马灯 */}
@@ -244,12 +249,13 @@ export default function HomePage() {
           initial={w && !hadCachedWeatherRef.current ? { opacity: 0.35 } : false}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          className="md:rounded-xl md:overflow-hidden md:border-x-2 md:border-line-hard"
         >
           <MarqueeTicker items={marqueeItems} />
         </motion.div>
       )}
 
-      <div className="px-4 space-y-5">
+      <div className="px-4 md:px-0 space-y-5">
         {notice && (
           <motion.div
             role="status"
@@ -263,270 +269,291 @@ export default function HomePage() {
 
         <input {...uploadPicker.inputProps} />
 
-        {/* 今日计划提醒 */}
-        {plannedToday && (
-          <motion.div
-            initial={hadCachedSuggestionsRef.current ? false : { opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="sticker-card p-3.5 border-accent-violet flex items-center justify-between gap-3"
-          >
-            <button
-              type="button"
-              aria-label={`编辑 ${logTitle(plannedToday)}`}
-              disabled={busyId === plannedToday.id}
-              onClick={() => openLogEditor(plannedToday)}
-              className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
-            >
-              <LogThumbs log={plannedToday} />
-              <div className="min-w-0">
-                <span className="sticker-badge sticker-badge-violet mb-1">PLANNED</span>
-                <div className="text-body-sm font-bold truncate">{logTitle(plannedToday)}</div>
-              </div>
-            </button>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                className="btn-primary min-h-[34px] px-3 text-caption"
-                disabled={busyId === plannedToday.id}
-                onClick={async () => {
-                  setBusyId(plannedToday.id)
-                  try {
-                    await wearApi.confirm(plannedToday.id)
-                    await syncAfterWear('已确认今日穿搭')
-                  } catch (err) {
-                    setNotice(extractApiError(err, '确认失败，请重试'))
-                  } finally {
-                    setBusyId(null)
-                  }
-                }}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+          {/* 主栏：今日计划 / 今日 OOTD / 核心推荐 */}
+          <div className="lg:col-span-7 space-y-5 min-w-0">
+            {/* 今日计划提醒 */}
+            {plannedToday && (
+              <motion.div
+                initial={hadCachedSuggestionsRef.current ? false : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                className="sticker-card p-3.5 border-accent-violet flex items-center justify-between gap-3"
               >
-                穿了
-              </button>
-              <button
-                type="button"
-                aria-label="编辑今日计划"
-                className="btn-icon min-w-[34px] min-h-[34px]"
-                disabled={busyId === plannedToday.id}
-                onClick={() => openLogEditor(plannedToday)}
-              >
-                <Pencil size={14} strokeWidth={2} />
-              </button>
-              <button
-                type="button"
-                aria-label="删除今日计划"
-                className="btn-icon min-w-[34px] min-h-[34px] text-fg-tertiary hover:text-danger"
-                disabled={busyId === plannedToday.id}
-                onClick={() => void deleteLog(plannedToday.id)}
-              >
-                <Trash2 size={14} strokeWidth={2} />
-              </button>
-            </div>
-          </motion.div>
-        )}
-
-        {/* 今日已穿视觉套装卡 */}
-        {todayActual.length > 0 && (
-          <motion.section
-            initial={hadCachedSuggestionsRef.current ? false : { opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            className="space-y-2.5"
-          >
-            <div className="flex items-center gap-2">
-              <h2 className="display-title text-h2">今日 OOTD</h2>
-              <span className="sticker-badge sticker-badge-acid">{todayActual.length} 套</span>
-            </div>
-
-            {todayActual.map((log) => (
-              <div key={log.id} data-tone="ink" className="sticker-card card-flat p-3 flex items-center justify-between gap-3">
                 <button
                   type="button"
-                  aria-label={`编辑 ${logTitle(log)}`}
-                  disabled={busyId === log.id}
-                  onClick={() => openLogEditor(log)}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                  aria-label={`编辑 ${logTitle(plannedToday)}`}
+                  disabled={busyId === plannedToday.id}
+                  onClick={() => openLogEditor(plannedToday)}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                 >
-                  <LogThumbs log={log} />
+                  <LogThumbs log={plannedToday} />
                   <div className="min-w-0">
-                    <div className="text-body-sm font-bold truncate">{logTitle(log)}</div>
-                    <div className="text-micro text-fg-tertiary mt-0.5">
-                      {log.items?.length ? `${log.items.length} 件单品 · 点击改单品` : '已记入今日'}
-                    </div>
+                    <span className="sticker-badge sticker-badge-violet mb-1">PLANNED</span>
+                    <div className="text-body-sm font-bold truncate">{logTitle(plannedToday)}</div>
                   </div>
                 </button>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    aria-label="编辑今日穿搭"
-                    disabled={busyId === log.id}
-                    onClick={() => openLogEditor(log)}
-                    className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
+                    className="btn-primary min-h-[34px] px-3 text-caption"
+                    disabled={busyId === plannedToday.id}
+                    onClick={async () => {
+                      setBusyId(plannedToday.id)
+                      try {
+                        await wearApi.confirm(plannedToday.id)
+                        await syncAfterWear('已确认今日穿搭')
+                      } catch (err) {
+                        setNotice(extractApiError(err, '确认失败，请重试'))
+                      } finally {
+                        setBusyId(null)
+                      }
+                    }}
                   >
-                    <Pencil size={15} strokeWidth={2} />
+                    穿了
                   </button>
                   <button
                     type="button"
-                    aria-label="删除今日记录"
-                    disabled={busyId === log.id}
-                    onClick={() => void deleteLog(log.id)}
-                    className="btn-icon min-w-[36px] min-h-[36px] shrink-0 text-fg-tertiary hover:text-danger"
+                    aria-label="编辑今日计划"
+                    className="btn-icon min-w-[34px] min-h-[34px]"
+                    disabled={busyId === plannedToday.id}
+                    onClick={() => openLogEditor(plannedToday)}
                   >
-                    <Trash2 size={15} strokeWidth={2} />
+                    <Pencil size={14} strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="删除今日计划"
+                    className="btn-icon min-w-[34px] min-h-[34px] text-fg-tertiary hover:text-danger"
+                    disabled={busyId === plannedToday.id}
+                    onClick={() => void deleteLog(plannedToday.id)}
+                  >
+                    <Trash2 size={14} strokeWidth={2} />
                   </button>
                 </div>
-              </div>
-            ))}
-          </motion.section>
-        )}
+              </motion.div>
+            )}
 
-        {/* 核心主角：今天穿哪套？ */}
-        <section className="space-y-3.5">
-          {(!introActive || (showIntro && (starter.total > 0 || todayDecided))) && (
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="display-title text-h2">
-                {showIntro ? (todayDecided ? '继续探索' : '从今天开始') : '今天穿哪套？'}
-              </h2>
+            {/* 今日已穿视觉套装卡 */}
+            {todayActual.length > 0 && (
+              <motion.section
+                initial={hadCachedSuggestionsRef.current ? false : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                className="space-y-2.5"
+              >
+                <div className="flex items-center gap-2">
+                  <h2 className="display-title text-h2">今日 OOTD</h2>
+                  <span className="sticker-badge sticker-badge-acid">{todayActual.length} 套</span>
+                </div>
+
+                {todayActual.map((log) => (
+                  <div key={log.id} data-tone="ink" className="sticker-card card-flat p-3 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      aria-label={`编辑 ${logTitle(log)}`}
+                      disabled={busyId === log.id}
+                      onClick={() => openLogEditor(log)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      <LogThumbs log={log} />
+                      <div className="min-w-0">
+                        <div className="text-body-sm font-bold truncate">{logTitle(log)}</div>
+                        <div className="text-micro text-fg-tertiary mt-0.5">
+                          {log.items?.length ? `${log.items.length} 件单品 · 点击改单品` : '已记入今日'}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        aria-label="编辑今日穿搭"
+                        disabled={busyId === log.id}
+                        onClick={() => openLogEditor(log)}
+                        className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
+                      >
+                        <Pencil size={15} strokeWidth={2} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="删除今日记录"
+                        disabled={busyId === log.id}
+                        onClick={() => void deleteLog(log.id)}
+                        className="btn-icon min-w-[36px] min-h-[36px] shrink-0 text-fg-tertiary hover:text-danger"
+                      >
+                        <Trash2 size={15} strokeWidth={2} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </motion.section>
+            )}
+
+            {/* 核心主角：今天穿哪套？ */}
+            <section className="space-y-3.5">
+              {(!introActive || (showIntro && (starter.total > 0 || todayDecided))) && (
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="display-title text-h2">
+                    {showIntro ? (todayDecided ? '继续探索' : '从今天开始') : '今天穿哪套？'}
+                  </h2>
+                </div>
+              )}
+
+              <div className="space-y-3.5">
+                {suggestions.isLoading || guideLoading ? (
+                  guideEnabled ? <StarterGuideSkeleton /> : <TodayPickSkeleton />
+                ) : showIntro ? (
+                  <motion.div
+                    initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  >
+                    <StarterGuide
+                      progress={starter}
+                      showRecordedLook={!todayActual.length}
+                      pending={facets.data?.pending_count}
+                      onRecorded={syncAfterWear}
+                      onUpload={uploadPicker.openPicker}
+                    />
+                  </motion.div>
+                ) : todayDecided && !showPick ? (
+                  <motion.button
+                    type="button"
+                    initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                    className="btn-ghost w-full min-h-[44px] text-body-sm"
+                    onClick={() => setShowPick(true)}
+                  >
+                    {todayActual.length > 0 ? '再看看今天的推荐' : '不想穿计划的？看看今天的推荐'}
+                  </motion.button>
+                ) : (
+                  <TodayPickCard
+                    date={today}
+                    onAdopted={syncAfterWear}
+                    onCustomize={({ items, occasions }) =>
+                      setEditorDraft({
+                        mode: 'customize',
+                        wornDate: today,
+                        logType: 'actual',
+                        occasions,
+                        initialItems: items,
+                      })
+                    }
+                    onSetCity={() => setCityOpen(true)}
+                  />
+                )}
+
+                {showIntro && todayDecided && !hasCity && (
+                  <button className="btn-text w-full text-caption" onClick={() => setCityOpen(true)}>
+                    需要参考天气？设置城市
+                  </button>
+                )}
+
+                {/* Secondary entries stay outlined so "wear this" is the only solid button on screen. */}
+                {!introActive && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      data-tone="lime"
+                      className="btn-ghost w-full min-h-[48px] text-body-sm"
+                      onClick={() => navigate('/canvas')}
+                    >
+                      <Palette size={16} strokeWidth={2.3} className="text-accent-fg" />
+                      自由画布
+                    </button>
+                    <button
+                      type="button"
+                      data-tone="violet"
+                      className="btn-ghost w-full min-h-[48px] text-body-sm"
+                      onClick={() => navigate('/styling')}
+                    >
+                      <Shuffle size={16} strokeWidth={2.3} className="text-accent-violet" />
+                      灵感试搭
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* 右副栏：宽屏天气卡 + 存过的搭配精品画册 */}
+          {(isDesktop || showOutfitsSkeleton || outfitPool.length > 0) && (
+            <div className="lg:col-span-5 lg:sticky lg:top-6 space-y-5 min-w-0">
+              {isDesktop && weatherCardNode}
+
+              {showOutfitsSkeleton ? (
+                <SavedOutfitsShelfSkeleton count={Math.min(3, expectedSavedOutfits)} />
+              ) : outfitPool.length > 0 ? (
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 pt-1 lg:pt-0">
+                    <h3 className="display-title text-h3">存过的搭配</h3>
+                    <button
+                      type="button"
+                      className="hidden md:inline-flex btn-text text-caption"
+                      onClick={() => navigate('/outfits')}
+                    >
+                      查看全部 →
+                    </button>
+                  </div>
+                  <motion.div
+                    initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                    className="flex gap-3 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 md:mx-0 md:px-0 md:grid md:grid-cols-3 lg:grid-cols-2 md:overflow-visible"
+                  >
+                    {(isDesktop ? outfitPool.slice(0, 4) : outfitPool).map((o, idx) => (
+                      <motion.div
+                        key={o.id}
+                        whileTap={{ scale: 0.97 }}
+                        transition={SPRING_SNAPPY}
+                        onClick={() => navigate(`/canvas?outfit=${o.id}`)}
+                        data-tone="ink"
+                        className="w-[152px] md:w-full shrink-0 sticker-card card-flat overflow-hidden cursor-pointer flex flex-col"
+                      >
+                        <div className="relative p-2 pb-0">
+                          <ItemThumb
+                            src={resolveThemedCoverUrl(o, effectiveTheme)}
+                            alt={o.name}
+                            className="aspect-[3/4]"
+                            flat
+                            fit="cover"
+                            priority={idx < 3}
+                          />
+                          {renderingOutfitIds.has(o.id) ? (
+                            <span className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold border border-[#0b0c0f]">
+                              <AiSpinner size={9} />
+                              AI 渲染中
+                            </span>
+                          ) : o.cover_is_ai ? (
+                            <span className="absolute top-3.5 right-3.5 z-10 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold">
+                              AI
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="p-2.5 flex flex-col gap-2">
+                          <div className="text-body-sm font-bold truncate">{o.name}</div>
+                          <button
+                            type="button"
+                            disabled={busyId === o.id}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void recordOutfit(o)
+                            }}
+                            className="btn-ghost min-h-[36px] px-2 text-caption w-full"
+                          >
+                            <Check size={13} strokeWidth={2.5} className="text-accent-fg" />
+                            {busyId === o.id ? '记录中' : '穿这套'}
+                          </button>
+                        </div>
+                      </motion.div>
+                    ))}
+                  </motion.div>
+                </section>
+              ) : null}
             </div>
           )}
-
-          <div className="space-y-3.5">
-            {suggestions.isLoading || guideLoading ? (
-              guideEnabled ? <StarterGuideSkeleton /> : <TodayPickSkeleton />
-            ) : showIntro ? (
-              <motion.div
-                initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              >
-                <StarterGuide
-                  progress={starter}
-                  showRecordedLook={!todayActual.length}
-                  pending={facets.data?.pending_count}
-                  onRecorded={syncAfterWear}
-                  onUpload={uploadPicker.openPicker}
-                />
-              </motion.div>
-            ) : todayDecided && !showPick ? (
-              <motion.button
-                type="button"
-                initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                className="btn-ghost w-full min-h-[44px] text-body-sm"
-                onClick={() => setShowPick(true)}
-              >
-                {todayActual.length > 0 ? '再看看今天的推荐' : '不想穿计划的？看看今天的推荐'}
-              </motion.button>
-            ) : (
-              <TodayPickCard
-                date={today}
-                onAdopted={syncAfterWear}
-                onCustomize={({ items, occasions }) =>
-                  setEditorDraft({
-                    mode: 'customize',
-                    wornDate: today,
-                    logType: 'actual',
-                    occasions,
-                    initialItems: items,
-                  })
-                }
-                onSetCity={() => setCityOpen(true)}
-              />
-            )}
-
-            {showIntro && todayDecided && !hasCity && (
-              <button className="btn-text w-full text-caption" onClick={() => setCityOpen(true)}>
-                需要参考天气？设置城市
-              </button>
-            )}
-
-            {/* Secondary entries stay outlined so "wear this" is the only solid button on screen. */}
-            {!introActive && (
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  data-tone="lime"
-                  className="btn-ghost w-full min-h-[48px] text-body-sm"
-                  onClick={() => navigate('/canvas')}
-                >
-                  <Palette size={16} strokeWidth={2.3} className="text-accent-fg" />
-                  自由画布
-                </button>
-                <button
-                  type="button"
-                  data-tone="violet"
-                  className="btn-ghost w-full min-h-[48px] text-body-sm"
-                  onClick={() => navigate('/styling')}
-                >
-                  <Shuffle size={16} strokeWidth={2.3} className="text-accent-violet" />
-                  灵感试搭
-                </button>
-              </div>
-            )}
-
-            {showOutfitsSkeleton ? (
-              <SavedOutfitsShelfSkeleton count={Math.min(3, expectedSavedOutfits)} />
-            ) : outfitPool.length > 0 ? (
-              <>
-                <h3 className="display-title text-h3 pt-1">存过的搭配</h3>
-                <motion.div
-                  initial={hadCachedSuggestionsRef.current ? false : { opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                  className="flex gap-3 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4"
-                >
-                  {outfitPool.map((o, idx) => (
-                    <motion.div
-                      key={o.id}
-                      whileTap={{ scale: 0.97 }}
-                      transition={SPRING_SNAPPY}
-                      onClick={() => navigate(`/canvas?outfit=${o.id}`)}
-                      data-tone="ink"
-                      className="w-[152px] shrink-0 sticker-card card-flat overflow-hidden cursor-pointer flex flex-col"
-                    >
-                      <div className="relative p-2 pb-0">
-                        <ItemThumb
-                          src={resolveThemedCoverUrl(o, effectiveTheme)}
-                          alt={o.name}
-                          className="aspect-[3/4]"
-                          flat
-                          fit="cover"
-                          priority={idx < 3}
-                        />
-                        {renderingOutfitIds.has(o.id) ? (
-                          <span className="absolute top-3.5 right-3.5 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold border border-[#0b0c0f]">
-                            <AiSpinner size={9} />
-                            AI 渲染中
-                          </span>
-                        ) : o.cover_is_ai ? (
-                          <span className="absolute top-3.5 right-3.5 z-10 px-1.5 py-0.5 rounded-md bg-accent-violet text-accent-violet-ink font-mono text-[9px] font-bold">
-                            AI
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="p-2.5 flex flex-col gap-2">
-                        <div className="text-body-sm font-bold truncate">{o.name}</div>
-                        <button
-                          type="button"
-                          disabled={busyId === o.id}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void recordOutfit(o)
-                          }}
-                          className="btn-ghost min-h-[36px] px-2 text-caption w-full"
-                        >
-                          <Check size={13} strokeWidth={2.5} className="text-accent-fg" />
-                          {busyId === o.id ? '记录中' : '穿这套'}
-                        </button>
-                      </div>
-                    </motion.div>
-                  ))}
-                </motion.div>
-              </>
-            ) : null}
-          </div>
-        </section>
+        </div>
       </div>
 
       <WearLogEditorSheet

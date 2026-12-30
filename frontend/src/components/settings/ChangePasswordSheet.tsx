@@ -108,11 +108,10 @@ function ChangePasswordContent({
     <div className="flex-auto min-h-0 flex flex-col">
       <motion.header
         {...drag}
-        className="px-4 pb-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
+        className="px-4 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
       >
         <div className="min-w-0">
-          <div className="label">SECURITY</div>
-          <h2 id="change-password-title" className="display-title text-h2 leading-tight mt-0.5">
+          <h2 id="change-password-title" className="display-title text-h2 leading-tight">
             修改密码
           </h2>
         </div>

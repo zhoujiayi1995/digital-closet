@@ -538,7 +538,7 @@ function PortraitCropContent({
       />
       <motion.header
         {...drag}
-        className="px-4 pb-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
+        className="px-4 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
       >
         <div className="min-w-0">
           <h2 id="portrait-crop-title" className="display-title text-h2 leading-tight">

@@ -56,7 +56,7 @@ export default function StylingPage() {
   const focusItemId = params.get('item') || ''
 
   return (
-    <div className="px-4 pt-5">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-5 md:pt-7">
       <header className="flex items-center justify-between gap-2 mb-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -367,239 +367,246 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
         </motion.div>
       )}
 
-      {/* 实时拼贴舞台 */}
-      <div className="sticker-card card-hero p-3">
-        <div
-          className="relative h-[clamp(190px,32dvh,320px)] w-full rounded-xl border-2 border-line-hard overflow-hidden"
-          style={{ backgroundColor: mixBgInfo.fallbackHex }}
-        >
-          <img
-            src={backdropUrl(mixBg)}
-            alt=""
-            aria-hidden
-            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-          />
-          <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
-            <span className="sticker-badge sticker-badge-dark">MIX STAGE · {currentItems.length} PCS</span>
-            {lockedCount > 0 && (
-              <motion.span
-                key={lockedCount}
-                initial={{ scale: 0.75, rotate: -6 }}
-                animate={{ scale: 1, rotate: -2 }}
-                transition={SPRING_STAMP}
-                className="sticker-badge sticker-badge-acid"
-              >
-                <Lock size={10} strokeWidth={2.5} />
-                锁定 {lockedCount}
-              </motion.span>
-            )}
-          </div>
-
-          {/* The layout is computed for a 3:4 canvas; the backdrop alone fills the wider stage. */}
-          <div className="relative h-full aspect-[3/4] mx-auto">
-            <AnimatePresence mode="popLayout">
-              {mixPlaced.map((layer, idx) => {
-                const entry = mixItemById.get(layer.item_id)
-                if (!entry) return null
-                const { slot, item } = entry
-                // Position by the top-left corner: framer-motion owns `transform`, so centring there is lost.
-                const leftPct = ((layer.pos_x - layer.width / 2) / CANVAS_WIDTH) * 100
-                const topPct = ((layer.pos_y - layer.height / 2) / CANVAS_HEIGHT) * 100
-                const widthPct = (layer.width / CANVAS_WIDTH) * 100
-                const heightPct = (layer.height / CANVAS_HEIGHT) * 100
-                return (
-                  <motion.div
-                    key={`${slot}-${item.id}-${shuffleTick}`}
-                    initial={{ opacity: 0, scale: 0.88, y: 10 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.88, y: -10 }}
-                    transition={{ ...SPRING_CARD, delay: idx * 0.03 }}
-                    style={{
-                      position: 'absolute',
-                      left: `${leftPct}%`,
-                      top: `${topPct}%`,
-                      width: `${widthPct}%`,
-                      height: `${heightPct}%`,
-                      rotate: layer.rotation,
-                      zIndex: layer.z_index,
-                    }}
-                    className="pointer-events-none flex items-center justify-center"
-                  >
-                    {item.image_urls?.medium || item.image_urls?.thumb ? (
-                      <img
-                        src={item.image_urls?.medium || item.image_urls?.thumb}
-                        alt={item.name}
-                        className="w-full h-full object-contain"
-                        style={{ filter: mixGarmentShadow }}
-                      />
-                    ) : null}
-                  </motion.div>
-                )
-              })}
-            </AnimatePresence>
-          </div>
-        </div>
-
-        {/* 洗牌按钮 */}
-        <div className="mt-3 flex gap-2">
-          {canSwap || (canSwitch && !lockedCount) ? <motion.button
-            type="button"
-            whileTap={{ x: 2, y: 2 }}
-            transition={SPRING_SNAPPY}
-            onClick={canSwap ? shuffleAll : switchBody}
-            className="btn-primary flex-1"
-          >
-            <motion.span
-              key={shuffleTick}
-              initial={{ rotate: -180 }}
-              animate={{ rotate: 0 }}
-              transition={SPRING_SNAPPY}
-              className="inline-flex"
-            >
-              <Shuffle size={17} strokeWidth={2.5} />
-            </motion.span>
-            {canSwap ? '随机换一套' : bodyType === 'onepiece' ? '换成上装和下装' : '换成连体装'}
-          </motion.button> : lockedCount ? (
-            <p className="text-caption py-2">先解锁想换的单品，或到衣橱添加同类衣物。</p>
-          ) : (
-            <button type="button" className="btn-ghost w-full text-caption" onClick={() => navigate('/wardrobe')}>
-              {bodyType === 'onepiece' ? '再加一件连体装，试试换搭' : '再加一件上装或下装，试试换搭'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-3 gap-2">
-        <button type="button" className="btn-ghost px-2 text-body-sm" onClick={pushToCanvas}>
-          <Palette size={15} strokeWidth={2.2} className="text-accent-fg" />
-          进画布
-        </button>
-        <button
-          type="button"
-          className="btn-ghost px-2 text-body-sm"
-          disabled={busy === 'save'}
-          onClick={() => void saveDirect()}
-        >
-          <Save size={15} strokeWidth={2} />
-          {busy === 'save' ? '保存中' : '存画册'}
-        </button>
-        <button
-          type="button"
-          className="btn-ghost px-2 text-body-sm"
-          disabled={busy === 'wear'}
-          onClick={() => void wearDirect()}
-        >
-          <Check size={15} strokeWidth={2.3} className="text-accent-fg" />
-          {busy === 'wear' ? '记录中' : '今天穿'}
-        </button>
-      </div>
-
-      {/* 叠穿槽位开关 */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 empty:hidden">
-        {hasBoth && (
-          <button
-            type="button"
-            className={`chip shrink-0 ${bodyType === 'onepiece' ? 'chip-violet-on' : ''}`}
-            onClick={switchBody}
-          >
-            {bodyType === 'onepiece' ? '切上装和下装' : '切连体装'}
-          </button>
-        )}
-        {OPTIONAL_SLOTS.map((slot) => {
-          const count = bySlot[slot]?.length || 0
-          if (!count) return null
-          const on = enabledExtras.includes(slot)
-          return (
-            <button
-              key={slot}
-              type="button"
-              className={`chip shrink-0 ${on ? 'chip-on' : ''}`}
-              onClick={() => toggleExtra(slot)}
-            >
-              {on ? '✓ ' : '+ '}
-              {SLOT_BY_KEY[slot].short}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* 部位轮盘行 */}
-      <div className="space-y-2.5">
-        {currentItems.map(({ slot, item, idx, total }) => {
-          const isLocked = Boolean(locked[slot])
-          const dir = directions[slot] || 1
-          return (
+      {/* 宽屏左右双栏试搭台 */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-6 items-start">
+        <div className="md:col-span-5 md:sticky md:top-6 space-y-3.5 min-w-0">
+          {/* 实时拼贴舞台 */}
+          <div className="sticker-card card-hero p-3">
             <div
-              key={slot}
-              className={`p-2.5 rounded-xl bg-elevated border-2 transition-colors flex items-center gap-2.5 ${
-                isLocked ? 'border-accent shadow-[2px_2px_0_var(--accent)]' : 'border-line-hard shadow-hard-sm'
-              }`}
+              className="relative flex items-center justify-center [container-type:size] h-[clamp(190px,32dvh,320px)] md:h-[clamp(360px,54dvh,520px)] w-full rounded-xl border-2 border-line-hard overflow-hidden"
+              style={{ backgroundColor: mixBgInfo.fallbackHex }}
             >
-              <button
-                type="button"
-                aria-label={`上一件${SLOT_BY_KEY[slot].label}`}
-                disabled={total <= 1 || isLocked}
-                onClick={() => stepSlot(slot, -1)}
-                className="btn-icon min-w-[36px] min-h-[36px] shrink-0 disabled:opacity-30"
-              >
-                <ChevronLeft size={18} strokeWidth={2.2} />
-              </button>
-
-              <div className="flex-1 min-w-0 overflow-hidden">
-                <AnimatePresence mode="wait" initial={false}>
-                  <motion.div
-                    key={item.id}
-                    initial={{ opacity: 0, x: dir * 24 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: dir * -24 }}
-                    transition={SPRING_CARD}
-                    className="flex items-center gap-2.5 min-w-0"
+              <img
+                src={backdropUrl(mixBg)}
+                alt=""
+                aria-hidden
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              />
+              <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
+                <span className="sticker-badge sticker-badge-dark">MIX STAGE · {currentItems.length} PCS</span>
+                {lockedCount > 0 && (
+                  <motion.span
+                    key={lockedCount}
+                    initial={{ scale: 0.75, rotate: -6 }}
+                    animate={{ scale: 1, rotate: -2 }}
+                    transition={SPRING_STAMP}
+                    className="sticker-badge sticker-badge-acid"
                   >
-                    <ItemThumb src={item.image_urls?.thumb} alt={item.name} className="w-11 h-14 shrink-0" flat />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-sunken text-fg-secondary">
-                          {SLOT_BY_KEY[slot].short}
-                        </span>
-                        <span className="font-mono text-[10px] text-fg-tertiary tabular">
-                          {idx + 1}/{total}
-                        </span>
-                      </div>
-                      <div className="text-body-sm font-bold truncate mt-1">{item.name}</div>
-                    </div>
-                  </motion.div>
-                </AnimatePresence>
+                    <Lock size={10} strokeWidth={2.5} />
+                    锁定 {lockedCount}
+                  </motion.span>
+                )}
               </div>
 
+              {/* Fit the 3:4 layout inside both stage dimensions, even in a tall, narrow column. */}
+              <div className="relative w-[min(100%,75cqh)] aspect-[3/4]">
+                <AnimatePresence mode="popLayout">
+                  {mixPlaced.map((layer, idx) => {
+                    const entry = mixItemById.get(layer.item_id)
+                    if (!entry) return null
+                    const { slot, item } = entry
+                    // Position by the top-left corner: framer-motion owns `transform`, so centring there is lost.
+                    const leftPct = ((layer.pos_x - layer.width / 2) / CANVAS_WIDTH) * 100
+                    const topPct = ((layer.pos_y - layer.height / 2) / CANVAS_HEIGHT) * 100
+                    const widthPct = (layer.width / CANVAS_WIDTH) * 100
+                    const heightPct = (layer.height / CANVAS_HEIGHT) * 100
+                    return (
+                      <motion.div
+                        key={`${slot}-${item.id}-${shuffleTick}`}
+                        initial={{ opacity: 0, scale: 0.88, y: 10 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.88, y: -10 }}
+                        transition={{ ...SPRING_CARD, delay: idx * 0.03 }}
+                        style={{
+                          position: 'absolute',
+                          left: `${leftPct}%`,
+                          top: `${topPct}%`,
+                          width: `${widthPct}%`,
+                          height: `${heightPct}%`,
+                          rotate: layer.rotation,
+                          zIndex: layer.z_index,
+                        }}
+                        className="pointer-events-none flex items-center justify-center"
+                      >
+                        {item.image_urls?.medium || item.image_urls?.thumb ? (
+                          <img
+                            src={item.image_urls?.medium || item.image_urls?.thumb}
+                            alt={item.name}
+                            className="w-full h-full object-contain"
+                            style={{ filter: mixGarmentShadow }}
+                          />
+                        ) : null}
+                      </motion.div>
+                    )
+                  })}
+                </AnimatePresence>
+              </div>
+            </div>
+
+            {/* 洗牌按钮 */}
+            <div className="mt-3 flex gap-2">
+              {canSwap || (canSwitch && !lockedCount) ? <motion.button
+                type="button"
+                whileTap={{ x: 2, y: 2 }}
+                transition={SPRING_SNAPPY}
+                onClick={canSwap ? shuffleAll : switchBody}
+                className="btn-primary flex-1"
+              >
+                <motion.span
+                  key={shuffleTick}
+                  initial={{ rotate: -180 }}
+                  animate={{ rotate: 0 }}
+                  transition={SPRING_SNAPPY}
+                  className="inline-flex"
+                >
+                  <Shuffle size={17} strokeWidth={2.5} />
+                </motion.span>
+                {canSwap ? '随机换一套' : bodyType === 'onepiece' ? '换成上装和下装' : '换成连体装'}
+              </motion.button> : lockedCount ? (
+                <p className="text-caption py-2">先解锁想换的单品，或到衣橱添加同类衣物。</p>
+              ) : (
+                <button type="button" className="btn-ghost w-full text-caption" onClick={() => navigate('/wardrobe')}>
+                  {bodyType === 'onepiece' ? '再加一件连体装，试试换搭' : '再加一件上装或下装，试试换搭'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <button type="button" className="btn-ghost px-2 text-body-sm" onClick={pushToCanvas}>
+              <Palette size={15} strokeWidth={2.2} className="text-accent-fg" />
+              进画布
+            </button>
+            <button
+              type="button"
+              className="btn-ghost px-2 text-body-sm"
+              disabled={busy === 'save'}
+              onClick={() => void saveDirect()}
+            >
+              <Save size={15} strokeWidth={2} />
+              {busy === 'save' ? '保存中' : '存画册'}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost px-2 text-body-sm"
+              disabled={busy === 'wear'}
+              onClick={() => void wearDirect()}
+            >
+              <Check size={15} strokeWidth={2.3} className="text-accent-fg" />
+              {busy === 'wear' ? '记录中' : '今天穿'}
+            </button>
+          </div>
+        </div>
+
+        <div className="md:col-span-7 space-y-3.5 min-w-0">
+          {/* 叠穿槽位开关 */}
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar md:flex-wrap pb-0.5 empty:hidden">
+            {hasBoth && (
               <button
                 type="button"
-                aria-label={`下一件${SLOT_BY_KEY[slot].label}`}
-                disabled={total <= 1 || isLocked}
-                onClick={() => stepSlot(slot, 1)}
-                className="btn-icon min-w-[36px] min-h-[36px] shrink-0 disabled:opacity-30"
+                className={`chip shrink-0 ${bodyType === 'onepiece' ? 'chip-violet-on' : ''}`}
+                onClick={switchBody}
               >
-                <ChevronRight size={18} strokeWidth={2.2} />
+                {bodyType === 'onepiece' ? '切上装和下装' : '切连体装'}
               </button>
+            )}
+            {OPTIONAL_SLOTS.map((slot) => {
+              const count = bySlot[slot]?.length || 0
+              if (!count) return null
+              const on = enabledExtras.includes(slot)
+              return (
+                <button
+                  key={slot}
+                  type="button"
+                  className={`chip shrink-0 ${on ? 'chip-on' : ''}`}
+                  onClick={() => toggleExtra(slot)}
+                >
+                  {on ? '✓ ' : '+ '}
+                  {SLOT_BY_KEY[slot].short}
+                </button>
+              )
+            })}
+          </div>
 
-              <motion.button
-                type="button"
-                aria-label={isLocked ? `解锁${SLOT_BY_KEY[slot].label}` : `锁定${SLOT_BY_KEY[slot].label}`}
-                aria-pressed={isLocked}
-                whileTap={{ scale: 0.88 }}
-                animate={isLocked ? { scale: [1, 1.15, 1] } : { scale: 1 }}
-                transition={SPRING_STAMP}
-                onClick={() => toggleLock(slot)}
-                className={`min-w-[38px] min-h-[38px] rounded-lg border-[1.5px] flex items-center justify-center shrink-0 transition-colors ${
-                  isLocked
-                    ? 'bg-accent text-[#0b0c0f] border-[#0b0c0f]'
-                    : 'bg-sunken text-fg-tertiary border-line-strong hover:text-fg'
-                }`}
-              >
-                {isLocked ? <Lock size={15} strokeWidth={2.4} /> : <LockOpen size={15} strokeWidth={1.8} />}
-              </motion.button>
-            </div>
-          )
-        })}
+          {/* 部位轮盘行 */}
+          <div className="space-y-2.5">
+            {currentItems.map(({ slot, item, idx, total }) => {
+              const isLocked = Boolean(locked[slot])
+              const dir = directions[slot] || 1
+              return (
+                <div
+                  key={slot}
+                  className={`p-2.5 md:p-3 rounded-xl bg-elevated border-2 transition-colors flex items-center gap-2.5 md:gap-3 ${
+                    isLocked ? 'border-accent shadow-[2px_2px_0_var(--accent)]' : 'border-line-hard shadow-hard-sm'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-label={`上一件${SLOT_BY_KEY[slot].label}`}
+                    disabled={total <= 1 || isLocked}
+                    onClick={() => stepSlot(slot, -1)}
+                    className="btn-icon min-w-[36px] min-h-[36px] shrink-0 disabled:opacity-30"
+                  >
+                    <ChevronLeft size={18} strokeWidth={2.2} />
+                  </button>
+
+                  <div className="flex-1 min-w-0 overflow-hidden">
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.div
+                        key={item.id}
+                        initial={{ opacity: 0, x: dir * 24 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: dir * -24 }}
+                        transition={SPRING_CARD}
+                        className="flex items-center gap-2.5 md:gap-3 min-w-0"
+                      >
+                        <ItemThumb src={item.image_urls?.thumb} alt={item.name} className="w-11 h-14 md:w-14 md:h-[72px] shrink-0" flat />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-sunken text-fg-secondary">
+                              {SLOT_BY_KEY[slot].short}
+                            </span>
+                            <span className="font-mono text-[10px] text-fg-tertiary tabular">
+                              {idx + 1}/{total}
+                            </span>
+                          </div>
+                          <div className="text-body-sm font-bold truncate mt-1">{item.name}</div>
+                        </div>
+                      </motion.div>
+                    </AnimatePresence>
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label={`下一件${SLOT_BY_KEY[slot].label}`}
+                    disabled={total <= 1 || isLocked}
+                    onClick={() => stepSlot(slot, 1)}
+                    className="btn-icon min-w-[36px] min-h-[36px] shrink-0 disabled:opacity-30"
+                  >
+                    <ChevronRight size={18} strokeWidth={2.2} />
+                  </button>
+
+                  <motion.button
+                    type="button"
+                    aria-label={isLocked ? `解锁${SLOT_BY_KEY[slot].label}` : `锁定${SLOT_BY_KEY[slot].label}`}
+                    aria-pressed={isLocked}
+                    whileTap={{ scale: 0.88 }}
+                    animate={isLocked ? { scale: [1, 1.15, 1] } : { scale: 1 }}
+                    transition={SPRING_STAMP}
+                    onClick={() => toggleLock(slot)}
+                    className={`min-w-[38px] min-h-[38px] rounded-lg border-[1.5px] flex items-center justify-center shrink-0 transition-colors ${
+                      isLocked
+                        ? 'bg-accent text-[#0b0c0f] border-[#0b0c0f]'
+                        : 'bg-sunken text-fg-tertiary border-line-strong hover:text-fg'
+                    }`}
+                  >
+                    {isLocked ? <Lock size={15} strokeWidth={2.4} /> : <LockOpen size={15} strokeWidth={1.8} />}
+                  </motion.button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
       </div>
     </div>
   )

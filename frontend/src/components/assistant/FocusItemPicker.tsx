@@ -79,7 +79,7 @@ export function FocusItemPicker({
         onClick={onClose}
       />
       <div
-        className="absolute left-0 flex items-end justify-center pointer-events-none"
+        className="absolute left-0 flex items-end md:items-center justify-center md:p-6 pointer-events-none"
         style={{
           top: viewport.offsetTop
             ? `calc(max(8px, env(safe-area-inset-top, 0px)) + ${viewport.offsetTop}px)`
@@ -89,7 +89,7 @@ export function FocusItemPicker({
         }}
       >
         <div
-          className="pointer-events-auto w-full max-w-[430px] max-h-[min(82dvh,100%)] bg-base border-t-2 sm:border-x-2 border-line-hard rounded-t-2xl flex flex-col overflow-hidden"
+          className="pointer-events-auto w-full max-w-[430px] md:max-w-[640px] max-h-[min(82dvh,100%)] bg-base border-t-2 sm:border-x-2 md:border-2 border-line-hard rounded-t-2xl md:rounded-2xl md:shadow-hard flex flex-col overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
         <div className="px-4 py-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2">
@@ -149,11 +149,11 @@ export function FocusItemPicker({
           {itemsQ.isError ? (
             <button className="btn-text" onClick={() => void itemsQ.refetch()}>加载失败，重试</button>
           ) : itemsQ.isLoading ? (
-            <SkeletonGrid count={6} className="grid grid-cols-3 gap-2.5" />
+            <SkeletonGrid count={6} className="grid grid-cols-3 md:grid-cols-4 gap-2.5" />
           ) : filtered.length === 0 ? (
             <p className="text-center text-body-sm text-fg-tertiary py-10">没有匹配的单品</p>
           ) : (
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-3 md:grid-cols-4 gap-2.5">
               {filtered.map((it) => {
                 const on = selectedMap.has(it.id)
                 const disabled = !on && selected.length >= maxSelect

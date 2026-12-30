@@ -99,8 +99,8 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       : 'mt-[calc(var(--text-caption-leading)+6px)]'
 
   return (
-    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
-      <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md flex flex-col overflow-x-clip">
+    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer md:bg-base flex justify-center md:block">
+      <div className="w-full max-w-[430px] md:max-w-none min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md md:border-x-0 md:shadow-none flex flex-col overflow-x-clip">
         <AmbientBackdrop variant="auth" />
         <div
           aria-hidden="true"
@@ -112,13 +112,26 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             initial={PAGE_TRANSITION.initial}
             animate={PAGE_TRANSITION.animate}
             transition={PAGE_TRANSITION.transition}
-            className="px-5 py-8 my-auto"
+            className="w-full max-w-[430px] lg:max-w-[920px] mx-auto px-5 py-8 my-auto"
           >
-            <NeonSignboard
-              brand="OOTD Studio"
-              title={mode === 'login' ? '欢迎回来' : '开启灵感衣橱'}
-              className="mb-7"
-            />
+            <div className="grid grid-cols-1 lg:grid-cols-[1fr_420px] gap-7 lg:gap-12 items-center">
+              <div className="lg:text-left">
+                <NeonSignboard
+                  brand="OOTD Studio"
+                  title={mode === 'login' ? '欢迎回来' : '开启灵感衣橱'}
+                  className="lg:mb-6"
+                />
+                <div className="hidden lg:flex flex-wrap justify-center gap-2 mt-5">
+                  <span className="sticker-badge sticker-badge-acid -rotate-2">WEATHER SMART</span>
+                  <span className="sticker-badge sticker-badge-violet rotate-1">AI STYLIST</span>
+                  <span className="sticker-badge sticker-badge-dark -rotate-1">COLLAGE STUDIO</span>
+                </div>
+                <p className="hidden lg:block text-body-sm text-fg-secondary text-center mt-5 max-w-[340px] mx-auto leading-relaxed">
+                  把每一件衣服装进数字画布，按温度与场合一键试搭、记录灵感与穿着规律。
+                </p>
+              </div>
+
+              <div>
 
             {expiredNotice && (
               <div
@@ -309,6 +322,8 @@ export default function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                 </>
               )}
             </p>
+              </div>
+            </div>
           </motion.main>
 
           <div className="pb-6 text-center font-mono text-[10px] text-fg-tertiary">PRIVATE STYLING STUDIO</div>

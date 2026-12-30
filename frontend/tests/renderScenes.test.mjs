@@ -15,6 +15,7 @@ const {
   filterVisibleRenders,
   readRenderModePref,
   readUsePortraitPref,
+  resolveAdjacentRenderId,
   resolveInitialRenderMode,
   resolveInitialUsePortrait,
   resolveNextPreviewIdAfterDelete,
@@ -102,7 +103,7 @@ test('AI render sheet aligns with CityPickerModal BottomSheet, keeps equal mode 
   assert.equal(src.includes('scene_hint'), false)
   assert.equal(src.includes('<BottomSheet'), true)
   assert.equal(src.includes('ariaLabelledBy="ai-render-sheet-title"'), true)
-  assert.equal(src.includes('<div className="label">AI LOOKBOOK</div>'), true)
+  assert.equal(src.includes('<div className="label">AI LOOKBOOK</div>'), false)
   assert.equal(src.includes('flex-auto min-h-0 overflow-y-auto overscroll-contain'), true)
   assert.equal(src.includes('基于画布中的真实单品生成高保真杂志大片'), false)
   assert.equal(src.includes('filterVisibleRenders'), true)
@@ -159,6 +160,20 @@ test('resolveNextPreviewIdAfterDelete picks adjacent remaining render or null wh
   assert.equal(resolveNextPreviewIdAfterDelete(renders, 'r1'), 'r2')
   assert.equal(resolveNextPreviewIdAfterDelete([{ id: 'only', status: 'succeeded', is_featured: true }], 'only'), null)
   assert.equal(resolveNextPreviewIdAfterDelete(renders, 'unknown'), 'r2')
+})
+
+test('resolveAdjacentRenderId navigates safely with boundary clamping and fallbacks', () => {
+  const renders = [{ id: 'r3' }, { id: 'r2' }, { id: 'r1' }]
+  assert.equal(resolveAdjacentRenderId([], 'r1', -1), null)
+  assert.equal(resolveAdjacentRenderId([{ id: 'only' }], 'only', 1), null)
+  assert.equal(resolveAdjacentRenderId(renders, 'r3', -1), null)
+  assert.equal(resolveAdjacentRenderId(renders, 'r3', 1), 'r2')
+  assert.equal(resolveAdjacentRenderId(renders, 'r2', -1), 'r3')
+  assert.equal(resolveAdjacentRenderId(renders, 'r2', 1), 'r1')
+  assert.equal(resolveAdjacentRenderId(renders, 'r1', 1), null)
+  assert.equal(resolveAdjacentRenderId(renders, 'r1', -1), 'r2')
+  assert.equal(resolveAdjacentRenderId(renders, 'unknown', 1), 'r3')
+  assert.equal(resolveAdjacentRenderId(renders, null, -1), 'r3')
 })
 
 test('filterVisibleRenders drops failed records while keeping active and succeeded ones', () => {

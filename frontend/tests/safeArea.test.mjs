@@ -13,9 +13,26 @@ const vite = await createServer({
 })
 
 const { computeVisibleViewport } = await vite.ssrLoadModule('/src/hooks/useVisibleViewport.ts')
+const { datePickerPosition } = await vite.ssrLoadModule('/src/components/ui/DatePicker.tsx')
 
 after(async () => {
   await vite.close()
+})
+
+test('wide date picker follows the field and flips above when the calendar cannot fit below', () => {
+  const viewport = { width: 1024, height: 900, paddingTop: 12, paddingBottom: 12 }
+  const panel = { width: 400, height: 393 }
+  const field = { top: 440, bottom: 480, right: 960 }
+  assert.deepEqual(datePickerPosition(field, panel, viewport), { left: 560, top: 488, maxHeight: 400 })
+  assert.deepEqual(datePickerPosition(field, { ...panel, height: 437 }, viewport), {
+    left: 560, bottom: 468, maxHeight: 420,
+  })
+  assert.deepEqual(datePickerPosition({ top: 800, bottom: 840, right: 1024 }, panel, viewport), {
+    left: 612, bottom: 108, maxHeight: 780,
+  })
+  assert.deepEqual(datePickerPosition({ top: 180, bottom: 220, right: 360 }, panel, {
+    ...viewport, height: 500, paddingBottom: 32,
+  }), { left: 12, top: 228, maxHeight: 240 })
 })
 
 test('computeVisibleViewport tracks keyboard inset and iOS visualViewport.offsetTop', () => {
@@ -80,9 +97,11 @@ test('all bottom sheets, drawers, lightboxes, and dialogs respect top and bottom
   assert.match(chat, /max-h-\[min\(85dvh,100%\)\]/)
 
   const datePicker = read('src/components/ui/DatePicker.tsx')
+  assert.match(datePicker, /items-end justify-center/, 'date picker should bottom-align on phones')
+  assert.match(datePicker, /style=\{isWide \? position : undefined\}/)
   assert.match(datePicker, /pt-\[max\(12px,env\(safe-area-inset-top\)\)\]/)
   assert.match(datePicker, /pb-\[max\(12px,env\(safe-area-inset-bottom\)\)\]/)
-  assert.match(datePicker, /max-h-full overflow-y-auto/)
+  assert.match(datePicker, /max-h-full overflow-y-auto no-scrollbar/)
 
   const wardrobe = read('src/pages/Wardrobe/WardrobePage.tsx')
   assert.match(wardrobe, /filterOpen && createPortal\(/)

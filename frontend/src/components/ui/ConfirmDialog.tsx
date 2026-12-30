@@ -17,7 +17,7 @@ export interface ConfirmDialogProps {
   busyLabel?: string
   busy?: boolean
   confirmDisabled?: boolean
-  tone?: 'danger' | 'neutral'
+  tone?: 'danger' | 'neutral' | 'violet'
   onConfirm: () => void | Promise<void>
 }
 
@@ -60,7 +60,7 @@ export function ConfirmDialog({
               />
             </Dialog.Overlay>
 
-            <div className="fixed inset-0 z-[101] flex items-center justify-center p-4 pointer-events-none">
+            <div className="fixed inset-0 z-[101] flex items-center justify-center px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(16px,env(safe-area-inset-bottom))] md:p-6 pointer-events-none">
               <Dialog.Content
                 asChild
                 forceMount
@@ -77,7 +77,7 @@ export function ConfirmDialog({
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
                   transition={reduceMotion ? { duration: 0.12 } : SPRING_SNAPPY}
-                  className="confirm-dialog-surface safe-dialog pointer-events-auto w-full max-w-[368px] text-fg p-5 space-y-4 outline-none"
+                  className="confirm-dialog-surface safe-dialog pointer-events-auto w-full max-w-[368px] md:max-w-[420px] text-fg p-5 md:p-6 space-y-4 outline-none"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
@@ -134,7 +134,13 @@ export function ConfirmDialog({
                     <button
                       type="button"
                       aria-busy={busy}
-                      className={tone === 'danger' ? 'btn-danger-solid min-h-[44px]' : 'btn-ink min-h-[44px]'}
+                      className={
+                        tone === 'danger'
+                          ? 'btn-danger-solid min-h-[44px]'
+                          : tone === 'violet'
+                            ? 'btn-violet min-h-[44px] px-[18px] text-body-sm'
+                            : 'btn-ink min-h-[44px]'
+                      }
                       disabled={busy || confirmDisabled}
                       onClick={() => void onConfirm()}
                     >

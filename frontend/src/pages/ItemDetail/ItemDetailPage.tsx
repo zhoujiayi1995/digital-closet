@@ -23,11 +23,14 @@ import { useMe } from '../../hooks/useMe'
 import { isJobActive, useAiJobStore, type JobRecord } from '../../stores/aiJobStore'
 import { useThemeStore } from '../../stores/themeStore'
 import { AiImageScanOverlay, AiSpinner, AiStageBanner, useElapsedSeconds } from '../../components/ui/AiLoading'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
 import { ItemThumb, Skeleton } from '../../components/ui/primitives'
 import { DatePicker } from '../../components/ui/DatePicker'
+import { extractApiError } from '../../lib/apiError'
 import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
 import { SLOT_LIST, THICKNESS_OPTIONS, warmthForThickness, warmthToThickness, type ThicknessKey } from '../../lib/slots'
 import { formatTempRange } from '../../lib/temperature'
+import { describeItemAiConfirm, type ItemAiConfirmAction } from '../../lib/uploadConsent'
 
 interface CategoryNode {
   id: number
@@ -99,6 +102,12 @@ export default function ItemDetailPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [submittingJob, setSubmittingJob] = useState<'segmentation' | 'attribute_recognition' | null>(null)
+  const [preparingResegment, setPreparingResegment] = useState(false)
+  const [aiConfirm, setAiConfirm] = useState<ItemAiConfirmAction | null>(null)
+  const [aiConfirmBusy, setAiConfirmBusy] = useState(false)
+  const [aiConfirmError, setAiConfirmError] = useState('')
+  const lastAiConfirmRef = useRef<ItemAiConfirmAction | null>(null)
+  if (aiConfirm) lastAiConfirmRef.current = aiConfirm
   const prevRunningRef = useRef<Record<string, JobRecord>>({})
 
   const [fineCatOpen, setFineCatOpen] = useState(false)
@@ -112,6 +121,12 @@ export default function ItemDetailPage() {
   const [noteDraft, setNoteDraft] = useState('')
   const skipNameBlur = useRef(false)
   const priceRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    setAiConfirm(null)
+    setAiConfirmError('')
+    lastAiConfirmRef.current = null
+  }, [id])
 
   useEffect(() => {
     if (!item) return
@@ -297,20 +312,9 @@ export default function ItemDetailPage() {
     window.setTimeout(() => priceRef.current?.focus(), 50)
   }
 
-  async function triggerResegment() {
-    if (hasRunningJob) return
-    setError('')
-    setNotice('')
+  async function executeResegment(allowCloud: boolean) {
     setSubmittingJob('segmentation')
     try {
-      const caps = await qc.fetchQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
-      const cloud = caps.segmentation_provider === 'image_gen'
-      if (cloud && !me?.settings?.ai_enabled) {
-        setError('云端 AI 已关闭，请在「我的」中开启。')
-        return
-      }
-      const allowCloud = Boolean(me?.settings?.ai_enabled && (cloud || caps.attribute_recognition_enabled))
-      if (allowCloud && !window.confirm('将单品图片发送给第三方 AI 服务进行抠图或属性识别，是否继续？')) return
       const res = await itemsApi.resegment(item.id, allowCloud)
       if (res.job_id) {
         trackJob(res.job_id, {
@@ -322,42 +326,88 @@ export default function ItemDetailPage() {
         })
       }
       invalidateAll()
-    } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
-      setError(msg || '重新抠图触发失败')
     } finally {
       setSubmittingJob(null)
     }
   }
 
-  async function triggerRecognize() {
-    if (hasRunningJob) return
+  async function triggerResegment() {
+    if (hasRunningJob || preparingResegment) return
     setError('')
     setNotice('')
+    setAiConfirmError('')
+    setPreparingResegment(true)
+    try {
+      const caps = await qc.fetchQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
+      const cloud = caps.segmentation_provider === 'image_gen'
+      if (cloud && !me?.settings?.ai_enabled) {
+        setError('云端 AI 已关闭，请在「我的」中开启。')
+        return
+      }
+      const allowCloud = Boolean(me?.settings?.ai_enabled && (cloud || caps.attribute_recognition_enabled))
+      if (allowCloud) {
+        setAiConfirm({ kind: 'resegment', cloudSeg: cloud, cloudAttr: Boolean(caps.attribute_recognition_enabled) })
+        return
+      }
+      await executeResegment(false)
+    } catch (e: unknown) {
+      setError(extractApiError(e, '重新抠图触发失败'))
+    } finally {
+      setPreparingResegment(false)
+    }
+  }
+
+  function triggerRecognize() {
+    if (hasRunningJob || preparingResegment) return
+    setError('')
+    setNotice('')
+    setAiConfirmError('')
     if (!me?.settings?.ai_enabled) {
       setError('云端 AI 已关闭，请在「我的」中开启。')
       return
     }
-    if (!window.confirm('将单品图片发送给第三方 AI 服务识别属性，是否继续？')) return
-    setSubmittingJob('attribute_recognition')
+    setAiConfirm({ kind: 'recognize' })
+  }
+
+  async function handleConfirmAiAction() {
+    if (!aiConfirm || aiConfirmBusy) return
+    setAiConfirmBusy(true)
+    setAiConfirmError('')
     try {
-      const res = await itemsApi.recognizeAttributes(item.id)
-      if (res.job_id) {
-        trackJob(res.job_id, {
-          job_type: 'attribute_recognition',
-          status: 'queued',
-          progress: 12,
-          target_type: 'item',
-          target_id: item.id,
-        })
+      if (aiConfirm.kind === 'resegment') {
+        await executeResegment(true)
+      } else {
+        setSubmittingJob('attribute_recognition')
+        try {
+          const res = await itemsApi.recognizeAttributes(item.id)
+          if (res.job_id) {
+            trackJob(res.job_id, {
+              job_type: 'attribute_recognition',
+              status: 'queued',
+              progress: 12,
+              target_type: 'item',
+              target_id: item.id,
+            })
+          }
+        } finally {
+          setSubmittingJob(null)
+        }
       }
+      setAiConfirm(null)
     } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
-      setError(msg || 'AI 属性识别暂不可用')
+      setAiConfirmError(
+        extractApiError(
+          e,
+          aiConfirm.kind === 'resegment' ? '重新抠图触发失败' : 'AI 属性识别暂不可用',
+        ),
+      )
     } finally {
-      setSubmittingJob(null)
+      setAiConfirmBusy(false)
     }
   }
+
+  const displayAiConfirm = aiConfirm || lastAiConfirmRef.current
+  const aiConfirmCopy = displayAiConfirm ? describeItemAiConfirm(displayAiConfirm) : null
 
   async function commitName() {
     const trimmed = nameDraft.trim()
@@ -397,7 +447,7 @@ export default function ItemDetailPage() {
   }
 
   return (
-    <div className="px-4 pt-5 space-y-5">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-5 md:pt-7 space-y-5">
       {/* 顶部返回 + 状态 */}
       <header className="flex items-center justify-between gap-2">
         <button
@@ -509,153 +559,193 @@ export default function ItemDetailPage() {
         </div>
       )}
 
-      {/* 大图贴纸卡 */}
-      <div className="relative sticker-card card-hero overflow-hidden">
-        <ItemThumb
-          src={displaySrc}
-          alt={item.name}
-          className="aspect-[3/4] max-h-[44dvh] w-full"
-          borderless
-          graffitiSeed={viewOriginal ? undefined : item.id}
-          graffitiDensity="hero"
-        />
-        {hasRunningJob && (
-          <AiImageScanOverlay
-            label={isSegmenting ? 'AI 抠图处理中' : 'AI 视觉识别中'}
-            sublabel={jobElapsed > 0 ? `已耗时 ${jobElapsed}s` : '后台异步处理中'}
-            progress={primaryActiveJob?.progress}
-            tone={isSegmenting ? 'acid' : 'violet'}
-          />
-        )}
-        {!hasRunningJob && (canResegment || canToggleOriginal || item.segmentation_status === 'failed') && (
-          <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 pointer-events-none">
-            <div className="flex items-center gap-1.5 pointer-events-auto">
-              {canResegment && (
+      {/* 宽屏左图右表 12 栏详情布局 */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-6 items-start">
+        <div className="md:col-span-5 md:sticky md:top-6 space-y-4 min-w-0">
+          {/* 大图贴纸卡 */}
+          <div className="relative sticker-card card-hero overflow-hidden">
+            <ItemThumb
+              src={displaySrc}
+              alt={item.name}
+              className="aspect-[3/4] max-h-[44dvh] md:max-h-[64dvh] w-full"
+              borderless
+              graffitiSeed={viewOriginal ? undefined : item.id}
+              graffitiDensity="hero"
+            />
+            {hasRunningJob && (
+              <AiImageScanOverlay
+                label={isSegmenting ? 'AI 抠图处理中' : 'AI 视觉识别中'}
+                sublabel={jobElapsed > 0 ? `已耗时 ${jobElapsed}s` : '后台异步处理中'}
+                progress={primaryActiveJob?.progress}
+                tone={isSegmenting ? 'acid' : 'violet'}
+              />
+            )}
+            {!hasRunningJob && (canResegment || canToggleOriginal || item.segmentation_status === 'failed') && (
+              <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="flex items-center gap-1.5 pointer-events-auto">
+                  {canResegment && (
+                    <button
+                      type="button"
+                      disabled={hasRunningJob || preparingResegment}
+                      onClick={() => void triggerResegment()}
+                      className={
+                        item.segmentation_status === 'failed'
+                          ? 'sticker-badge sticker-badge-acid min-h-[32px] px-2.5 text-[11px] font-bold cursor-pointer'
+                          : 'inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg bg-[#0b0c0f]/85 border border-line-strong text-[#f6f7f2] hover:border-accent text-[11px] font-bold backdrop-blur-sm transition-colors disabled:opacity-55'
+                      }
+                    >
+                      <Scissors
+                        size={12}
+                        strokeWidth={2.3}
+                        className={item.segmentation_status === 'failed' ? 'text-[#0b0c0f]' : 'text-accent'}
+                        aria-hidden
+                      />
+                      重新抠图
+                    </button>
+                  )}
+                  {item.segmentation_status === 'failed' && (
+                    <button
+                      type="button"
+                      className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#0b0c0f]/85 border border-line-strong text-[#f6f7f2] hover:border-accent text-[11px] font-bold backdrop-blur-sm transition-colors"
+                      onClick={() => itemsApi.skipSeg(item.id).then(() => invalidateAll())}
+                    >
+                      改用原图
+                    </button>
+                  )}
+                </div>
+
+                {canToggleOriginal && (
+                  <div className="flex gap-1 p-1 rounded-lg bg-[#0b0c0f]/85 border border-line-strong backdrop-blur-sm pointer-events-auto [&>button]:rounded-[calc(var(--radius-lg)-0.25rem-1px)]">
+                    <button
+                      type="button"
+                      className={`px-2.5 py-1 text-[11px] font-bold ${
+                        !viewOriginal ? 'bg-accent text-[#0b0c0f]' : 'text-[#f6f7f2]'
+                      }`}
+                      onClick={() => setViewOriginal(false)}
+                    >
+                      抠图
+                    </button>
+                    <button
+                      type="button"
+                      className={`px-2.5 py-1 text-[11px] font-bold ${
+                        viewOriginal ? 'bg-accent text-[#0b0c0f]' : 'text-[#f6f7f2]'
+                      }`}
+                      onClick={() => setViewOriginal(true)}
+                    >
+                      原图
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 宽屏下左侧放置快捷搭配按钮；移动端在右侧标题下方 */}
+          <div className="hidden md:block space-y-2.5">
+            <div className="grid grid-cols-2 gap-2 xl:gap-3">
+              <button
+                type="button"
+                className="btn-primary w-full min-h-[46px] px-1.5 text-body-sm xl:text-body"
+                onClick={() => navigate(`/canvas?add=${item.id}`)}
+              >
+                <Palette size={17} strokeWidth={2.3} />
+                用它自由搭配
+              </button>
+              <button
+                type="button"
+                className="btn-ghost w-full min-h-[46px] px-1.5 text-body-sm"
+                onClick={() => navigate(`/styling?item=${item.id}`)}
+              >
+                <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
+                用它灵感试搭
+              </button>
+            </div>
+            {me?.settings?.ai_enabled && capabilities.data?.assistant_enabled && (
+              <button
+                type="button"
+                data-tone="violet"
+                className="btn-ghost w-full min-h-[42px] text-body-sm"
+                onClick={() => openAdvisor({ item: item.id })}
+              >
+                <Sparkles size={15} strokeWidth={2.2} className="text-accent-violet" />
+                <span>问 AI 顾问：这件怎么搭<span className="hidden xl:inline"> / 适合什么场合</span>？</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="md:col-span-7 space-y-5 min-w-0">
+          {/* 单品名称 + （移动端）主角搭配动作 */}
+          <div className="space-y-3">
+            <div>
+              {editingName ? (
+                <input
+                  className="input py-1.5 text-body font-bold"
+                  value={nameDraft}
+                  maxLength={50}
+                  autoFocus
+                  aria-label="单品名称"
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onBlur={() => {
+                    if (skipNameBlur.current) {
+                      skipNameBlur.current = false
+                      return
+                    }
+                    void commitName()
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      skipNameBlur.current = true
+                      setNameDraft(item.name)
+                      setEditingName(false)
+                    }
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                  }}
+                />
+              ) : (
                 <button
                   type="button"
-                  disabled={hasRunningJob}
-                  onClick={() => void triggerResegment()}
-                  className={
-                    item.segmentation_status === 'failed'
-                      ? 'sticker-badge sticker-badge-acid min-h-[32px] px-2.5 text-[11px] font-bold cursor-pointer'
-                      : 'inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg bg-[#0b0c0f]/85 border border-line-strong text-[#f6f7f2] hover:border-accent text-[11px] font-bold backdrop-blur-sm transition-colors disabled:opacity-55'
-                  }
+                  onClick={() => setEditingName(true)}
+                  className="group flex items-center gap-2 max-w-full text-left"
                 >
-                  <Scissors
-                    size={12}
-                    strokeWidth={2.3}
-                    className={item.segmentation_status === 'failed' ? 'text-[#0b0c0f]' : 'text-accent'}
-                    aria-hidden
-                  />
-                  重新抠图
-                </button>
-              )}
-              {item.segmentation_status === 'failed' && (
-                <button
-                  type="button"
-                  className="inline-flex items-center min-h-[32px] px-2.5 rounded-lg bg-[#0b0c0f]/85 border border-line-strong text-[#f6f7f2] hover:border-accent text-[11px] font-bold backdrop-blur-sm transition-colors"
-                  onClick={() => itemsApi.skipSeg(item.id).then(() => invalidateAll())}
-                >
-                  改用原图
+                  <h1 className="display-title text-h1 md:text-display truncate">{item.name}</h1>
+                  <Pencil size={15} strokeWidth={2} className="text-fg-tertiary group-hover:text-accent-fg shrink-0" />
                 </button>
               )}
             </div>
 
-            {canToggleOriginal && (
-              <div className="flex gap-1 p-1 rounded-lg bg-[#0b0c0f]/85 border border-line-strong backdrop-blur-sm pointer-events-auto [&>button]:rounded-[calc(var(--radius-lg)-0.25rem-1px)]">
+            <div className="md:hidden space-y-2.5">
+              <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
-                  className={`px-2.5 py-1 text-[11px] font-bold ${
-                    !viewOriginal ? 'bg-accent text-[#0b0c0f]' : 'text-[#f6f7f2]'
-                  }`}
-                  onClick={() => setViewOriginal(false)}
+                  className="btn-primary w-full min-h-[48px]"
+                  onClick={() => navigate(`/canvas?add=${item.id}`)}
                 >
-                  抠图
+                  <Palette size={17} strokeWidth={2.3} />
+                  用它自由搭配
                 </button>
                 <button
                   type="button"
-                  className={`px-2.5 py-1 text-[11px] font-bold ${
-                    viewOriginal ? 'bg-accent text-[#0b0c0f]' : 'text-[#f6f7f2]'
-                  }`}
-                  onClick={() => setViewOriginal(true)}
+                  className="btn-ghost w-full min-h-[48px] text-body"
+                  onClick={() => navigate(`/styling?item=${item.id}`)}
                 >
-                  原图
+                  <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
+                  用它灵感试搭
                 </button>
               </div>
-            )}
+              {me?.settings?.ai_enabled && capabilities.data?.assistant_enabled && (
+                <button
+                  type="button"
+                  data-tone="violet"
+                  className="btn-ghost w-full min-h-[42px] text-body-sm"
+                  onClick={() => openAdvisor({ item: item.id })}
+                >
+                  <Sparkles size={15} strokeWidth={2.2} className="text-accent-violet" />
+                  问 AI 顾问：这件怎么搭 / 适合什么场合？
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </div>
-
-      {/* 单品名称 + 主角搭配动作（优先呈现「这是什么」和「怎么搭」） */}
-      <div className="space-y-3">
-        <div>
-          {editingName ? (
-            <input
-              className="input py-1.5 text-body font-bold"
-              value={nameDraft}
-              maxLength={50}
-              autoFocus
-              aria-label="单品名称"
-              onChange={(e) => setNameDraft(e.target.value)}
-              onBlur={() => {
-                if (skipNameBlur.current) {
-                  skipNameBlur.current = false
-                  return
-                }
-                void commitName()
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  skipNameBlur.current = true
-                  setNameDraft(item.name)
-                  setEditingName(false)
-                }
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-              }}
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={() => setEditingName(true)}
-              className="group flex items-center gap-2 max-w-full text-left"
-            >
-              <h1 className="display-title text-h1 truncate">{item.name}</h1>
-              <Pencil size={15} strokeWidth={2} className="text-fg-tertiary group-hover:text-accent-fg shrink-0" />
-            </button>
-          )}
-        </div>
-
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              className="btn-primary w-full min-h-[48px]"
-              onClick={() => navigate(`/canvas?add=${item.id}`)}
-            >
-              <Palette size={17} strokeWidth={2.3} />
-              用它自由搭配
-            </button>
-            <button
-              type="button"
-              className="btn-ghost w-full min-h-[48px] text-body"
-              onClick={() => navigate(`/styling?item=${item.id}`)}
-            >
-              <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
-              用它灵感试搭
-            </button>
-          </div>
-          {me?.settings?.ai_enabled && capabilities.data?.assistant_enabled && <button
-            type="button"
-            data-tone="violet"
-            className="btn-ghost w-full min-h-[42px] text-body-sm"
-            onClick={() => openAdvisor({ item: item.id })}
-          >
-            <Sparkles size={15} strokeWidth={2.2} className="text-accent-violet" />
-            问 AI 顾问：这件怎么搭 / 适合什么场合？
-          </button>}
-        </div>
-      </div>
 
       {/* 核心卡：影响搭配推荐的属性（主色 / 部位 / 厚薄与季节 / 场合） */}
       <section className={`sticker-card p-4 space-y-4 transition-all ${isRecognizing ? 'ai-field-scanning ai-shimmer' : ''}`}>
@@ -676,8 +766,8 @@ export default function ItemDetailPage() {
           </button>
           <button
             type="button"
-            disabled={hasRunningJob}
-            onClick={() => void triggerRecognize()}
+            disabled={hasRunningJob || preparingResegment}
+            onClick={triggerRecognize}
             className="inline-flex items-center gap-1 min-h-[32px] text-caption font-bold text-accent-fg disabled:opacity-55"
           >
             {isRecognizing ? <AiSpinner size={12} /> : <Sparkles size={13} strokeWidth={2.2} />}
@@ -945,11 +1035,11 @@ export default function ItemDetailPage() {
                 />
               </label>
 
-              <label className="block">
+              <label className="flex min-w-0 flex-col">
                 <span className="label block mb-1.5">购入价 (¥)</span>
                 <input
                   ref={priceRef}
-                  className="input py-2 text-body-sm tabular"
+                  className="input grow py-2 text-body-sm tabular"
                   type="number"
                   min="0"
                   step="0.01"
@@ -964,10 +1054,12 @@ export default function ItemDetailPage() {
                 />
               </label>
 
-              <div className="block">
+              <div className="flex min-w-0 flex-col">
                 <span className="label block mb-1.5">购入日期</span>
                 <DatePicker
-                  className="py-2 text-body-sm tabular"
+                  className={`grow py-2 text-body-sm tabular ${
+                    dateDraft ? 'max-md:px-2 max-md:gap-1 max-[383px]:text-caption max-[359px]:[&>svg]:hidden' : ''
+                  }`}
                   ariaLabel="选择购入日期"
                   max={todayStr}
                   value={dateDraft}
@@ -1004,11 +1096,11 @@ export default function ItemDetailPage() {
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="display-title text-h2">包含它的搭配</h2>
-          <span className="label tabular">{relatedOutfits.length} LOOKS</span>
+          <span className="label tabular">{relatedOutfits.length} 套</span>
         </div>
 
         {relatedOutfits.length > 0 ? (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
             {relatedOutfits.map((o) => (
               <button
                 key={o.id}
@@ -1041,6 +1133,48 @@ export default function ItemDetailPage() {
           </div>
         )}
       </section>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(aiConfirm)}
+        onOpenChange={(next) => {
+          if (!next) {
+            setAiConfirm(null)
+            setAiConfirmError('')
+          }
+        }}
+        tone="violet"
+        icon={
+          displayAiConfirm?.kind === 'recognize' ? (
+            <Sparkles size={19} strokeWidth={2.3} />
+          ) : (
+            <Scissors size={19} strokeWidth={2.3} />
+          )
+        }
+        title={aiConfirmCopy?.title || ''}
+        description={aiConfirmCopy?.description || ''}
+        confirmLabel={aiConfirmCopy?.confirmLabel || '确定'}
+        busyLabel={aiConfirmCopy?.busyLabel}
+        busy={aiConfirmBusy}
+        error={aiConfirmError}
+        onConfirm={handleConfirmAiAction}
+      >
+        {aiConfirmCopy && (
+          <div className="border-t border-line pt-3.5 flex items-center gap-3">
+            <ItemThumb
+              src={item.image_urls?.thumb || displaySrc}
+              alt={item.name}
+              className="w-11 h-11 rounded-xl shrink-0"
+              flat
+            />
+            <div className="min-w-0 flex-1">
+              <div className="text-body-sm font-bold text-fg truncate">{item.name}</div>
+              <div className="text-caption text-fg-tertiary mt-0.5 leading-snug">{aiConfirmCopy.hint}</div>
+            </div>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   )
 }

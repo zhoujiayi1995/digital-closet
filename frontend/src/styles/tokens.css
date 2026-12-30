@@ -14,6 +14,12 @@
   --space-7: 32px;
   --space-8: 48px;
 
+  /* 宽屏布局尺寸 */
+  --nav-rail-w: 76px;
+  --nav-sidebar-w: 236px;
+  --workspace-max-w: 1280px;
+  --advisor-drawer-w: 440px;
+
   /* 画布可选底色（5 套深浅成对影棚底板） */
   --canvas-grid-dark: #13161f;
   --canvas-grid-light: #f2f1ec;

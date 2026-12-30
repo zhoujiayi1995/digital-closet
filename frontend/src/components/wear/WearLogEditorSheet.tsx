@@ -43,6 +43,7 @@ export function WearLogEditorSheet({
       onClose={onClose}
       sizing="snap"
       initialSnap="full"
+      desktopMaxWidthClass="md:max-w-[680px]"
       ariaLabelledBy="wear-editor-sheet-title"
       zClassName="z-50"
     >

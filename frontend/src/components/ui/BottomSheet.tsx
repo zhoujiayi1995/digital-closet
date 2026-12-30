@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { animate, motion, useMotionValue, useReducedMotion, useTransform, type PanInfo } from 'framer-motion'
+import { useViewportMode } from '../../hooks/useViewportMode'
 import { useVisibleViewport } from '../../hooks/useVisibleViewport'
 import { SPRING_SHEET } from '../../lib/motion'
 import { sheetLayers } from '../../lib/sheetLayer'
@@ -16,14 +17,24 @@ import {
 
 /** Clears the top border and hard shadow once the sheet is off screen. */
 const OFFSCREEN_GAP = 16
+const DRAWER_OFFSCREEN_X = 496
 
 export type BottomSheetSizing = 'auto' | 'snap'
+export type BottomSheetDesktopMode = 'modal' | 'drawer-right' | 'sheet'
+export type SheetPresentation = 'sheet' | 'modal' | 'drawer-right'
 
 export interface SheetDragProps {
   onPanStart: () => void
   onPan: (event: PointerEvent, info: PanInfo) => void
   onPanEnd: (event: PointerEvent, info: PanInfo) => void
   onClickCapture: (event: MouseEvent) => void
+}
+
+const NOOP_DRAG: SheetDragProps = {
+  onPanStart: () => {},
+  onPan: () => {},
+  onPanEnd: () => {},
+  onClickCapture: () => {},
 }
 
 export interface BottomSheetRenderProps {
@@ -42,6 +53,10 @@ export interface BottomSheetProps {
    * 'snap' uses half/full snap heights with drag-to-expand (used by AdvisorSheet).
    */
   sizing?: BottomSheetSizing
+  /** Presentation used on tablet/desktop (≥ 768px). Defaults to centered modal. */
+  desktopMode?: BottomSheetDesktopMode
+  /** Tailwind max-width override for centered desktop modal (e.g. 'md:max-w-[680px]'). */
+  desktopMaxWidthClass?: string
   /** Keep content mounted after first open (e.g. advisor chat preserving drafts/streams). */
   keepMounted?: boolean
   /** Tailwind z-index utility class for the sheet backdrop container. */
@@ -93,6 +108,8 @@ function SheetBody({
   ariaLabel,
   ariaLabelledBy,
   sizing = 'auto',
+  desktopMode = 'modal',
+  desktopMaxWidthClass = 'md:max-w-[540px]',
   keepMounted,
   zClassName = 'z-50',
   initialSnap = 'half',
@@ -102,8 +119,14 @@ function SheetBody({
   onExited,
   children,
 }: SheetBodyProps) {
+  const { isWide } = useViewportMode()
+  const presentation: SheetPresentation = !isWide || desktopMode === 'sheet' ? 'sheet' : desktopMode
+  const isSheet = presentation === 'sheet'
+  const isDrawer = presentation === 'drawer-right'
+  const isModal = presentation === 'modal'
+
   const reduceMotion = useReducedMotion()
-  const viewport = useVisibleViewport(open)
+  const viewport = useVisibleViewport(open && isSheet)
   const metrics = useMemo(() => sheetMetrics(viewport.height), [viewport.height])
   const autoMaxHeight = useMemo(() => autoSheetMaxHeight(viewport.height), [viewport.height])
   const [snap, setSnap] = useState<SheetSnap>(initialSnap)
@@ -112,8 +135,13 @@ function SheetBody({
 
   const height = useMotionValue(metrics[initialSnap])
   const y = useMotionValue((sizing === 'auto' ? autoMaxHeight : metrics[initialSnap]) + OFFSCREEN_GAP)
+  const x = useMotionValue(DRAWER_OFFSCREEN_X)
+  const modalScale = useMotionValue(0.96)
+  const modalOpacity = useMotionValue(0)
+  const wideScrim = useMotionValue(0)
+
   const sheetRef = useRef<HTMLDivElement>(null)
-  const scrimOpacity = useTransform(y, (v) => {
+  const sheetScrimOpacity = useTransform(y, (v) => {
     const h =
       sizing === 'auto'
         ? Math.max(1, sheetRef.current?.offsetHeight || autoMaxHeight)
@@ -146,9 +174,30 @@ function SheetBody({
     if (!keepMounted) onExitedRef.current()
   }
 
-  // Snap-sized sheet animation (AdvisorSheet)
+  // Normalize motion values when switching presentation across breakpoints while open.
   useEffect(() => {
-    if (sizing !== 'snap') return
+    if (!open) return
+    if (isSheet) {
+      x.set(0)
+      modalScale.set(1)
+      modalOpacity.set(1)
+      wideScrim.set(1)
+      height.set(metrics[snap])
+      y.set(0)
+    } else if (isDrawer) {
+      y.set(0)
+      modalScale.set(1)
+      modalOpacity.set(1)
+    } else {
+      x.set(0)
+      y.set(0)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentation])
+
+  // Snap-sized mobile sheet animation
+  useEffect(() => {
+    if (!isSheet || sizing !== 'snap') return
     if (open) {
       restSnap(snap)
       return
@@ -172,11 +221,11 @@ function SheetBody({
     })
     return () => controls.stop()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sizing, open, snap, metrics, reduceMotion])
+  }, [isSheet, sizing, open, snap, metrics, reduceMotion])
 
-  // Content-sized sheet animation: measures actual laid-out height before first paint so slide-in starts right at the bottom edge.
+  // Content-sized mobile sheet animation
   useLayoutEffect(() => {
-    if (sizing !== 'auto') return
+    if (!isSheet || sizing !== 'auto') return
     const actualHeight = sheetRef.current?.offsetHeight || autoMaxHeight
     const offscreenY = actualHeight + OFFSCREEN_GAP
     if (open) {
@@ -206,7 +255,101 @@ function SheetBody({
     })
     return () => controls.stop()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sizing, open, reduceMotion])
+  }, [isSheet, sizing, open, reduceMotion])
+
+  // Right-side overlay drawer animation (tablet/desktop AdvisorSheet)
+  useEffect(() => {
+    if (!isDrawer) return
+    const offX = (sheetRef.current?.offsetWidth || 460) + 32
+    if (open) {
+      if (reduceMotion) {
+        x.set(0)
+        wideScrim.set(1)
+        return
+      }
+      if (x.get() > offX || !shown) x.set(offX)
+      const c1 = animate(x, 0, SPRING_SHEET)
+      const c2 = animate(wideScrim, 1, { duration: 0.2, ease: [0.16, 1, 0.3, 1] })
+      return () => {
+        c1.stop()
+        c2.stop()
+      }
+    }
+    if (!shown) {
+      x.set(offX)
+      wideScrim.set(0)
+      return
+    }
+    if (reduceMotion) {
+      x.set(offX)
+      wideScrim.set(0)
+      finishClose()
+      return
+    }
+    const c2 = animate(wideScrim, 0, { duration: 0.16, ease: [0.16, 1, 0.3, 1] })
+    const c1 = animate(x, offX, {
+      ...SPRING_SHEET,
+      onComplete: () => {
+        if (openRef.current) return
+        finishClose()
+      },
+    })
+    return () => {
+      c1.stop()
+      c2.stop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDrawer, open, reduceMotion])
+
+  // Centered modal animation (tablet/desktop dialogs & sheets)
+  useEffect(() => {
+    if (!isModal) return
+    if (open) {
+      if (reduceMotion) {
+        modalScale.set(1)
+        modalOpacity.set(1)
+        wideScrim.set(1)
+        return
+      }
+      const c1 = animate(modalScale, 1, { duration: 0.18, ease: [0.16, 1, 0.3, 1] })
+      const c2 = animate(modalOpacity, 1, { duration: 0.16, ease: [0.16, 1, 0.3, 1] })
+      const c3 = animate(wideScrim, 1, { duration: 0.16, ease: [0.16, 1, 0.3, 1] })
+      return () => {
+        c1.stop()
+        c2.stop()
+        c3.stop()
+      }
+    }
+    if (!shown) {
+      modalScale.set(0.96)
+      modalOpacity.set(0)
+      wideScrim.set(0)
+      return
+    }
+    if (reduceMotion) {
+      modalScale.set(0.96)
+      modalOpacity.set(0)
+      wideScrim.set(0)
+      finishClose()
+      return
+    }
+    const c3 = animate(wideScrim, 0, { duration: 0.14, ease: [0.16, 1, 0.3, 1] })
+    const c1 = animate(modalScale, 0.96, { duration: 0.14, ease: [0.16, 1, 0.3, 1] })
+    const c2 = animate(modalOpacity, 0, {
+      duration: 0.14,
+      ease: [0.16, 1, 0.3, 1],
+      onComplete: () => {
+        if (openRef.current) return
+        finishClose()
+      },
+    })
+    return () => {
+      c1.stop()
+      c2.stop()
+      c3.stop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isModal, open, reduceMotion])
 
   useEffect(() => {
     const sheet = sheetRef.current
@@ -222,6 +365,7 @@ function SheetBody({
 
   const drag: SheetDragProps = {
     onPanStart: () => {
+      if (!isSheet) return
       panning.current = true
       height.stop()
       y.stop()
@@ -235,6 +379,7 @@ function SheetBody({
       dragStart.current = effectiveHeight - y.get()
     },
     onPan: (_event, info) => {
+      if (!isSheet) return
       if (sizing === 'auto') {
         y.set(dragAutoSheet(dragStart.current + info.offset.y))
         return
@@ -244,6 +389,7 @@ function SheetBody({
       y.set(next.y)
     },
     onPanEnd: (_event, info) => {
+      if (!isSheet) return
       // The click that follows a drag must not press the header button under the finger.
       window.setTimeout(() => {
         panning.current = false
@@ -267,9 +413,41 @@ function SheetBody({
       restSnap(target)
     },
     onClickCapture: (event) => {
-      if (panning.current) event.stopPropagation()
+      if (isSheet && panning.current) event.stopPropagation()
     },
   }
+
+  const wrapperClass = isDrawer
+    ? 'absolute inset-y-0 left-0 flex items-stretch justify-end pointer-events-none'
+    : isModal
+      ? 'absolute inset-0 flex items-center justify-center p-6 pointer-events-none'
+      : 'absolute left-0 flex items-end justify-center pointer-events-none'
+
+  const wrapperStyle = isSheet
+    ? {
+        top: viewport.offsetTop
+          ? `calc(max(8px, env(safe-area-inset-top, 0px)) + ${viewport.offsetTop}px)`
+          : 'max(8px, env(safe-area-inset-top, 0px))',
+        right: 'var(--sheet-scrollbar-comp, 0px)',
+        bottom: viewport.keyboardInset,
+      }
+    : {
+        right: 'var(--sheet-scrollbar-comp, 0px)',
+      }
+
+  const panelClass = isDrawer
+    ? 'sheet-surface pointer-events-auto w-full md:w-[420px] lg:w-[460px] h-full bg-base text-fg border-l-2 border-line-hard flex flex-col overflow-hidden outline-none'
+    : isModal
+      ? `sheet-surface pointer-events-auto w-full ${desktopMaxWidthClass} max-h-[min(86dvh,820px)] bg-base text-fg border-2 border-line-hard rounded-[22px] flex flex-col overflow-hidden outline-none`
+      : 'sheet-surface pointer-events-auto w-full max-w-[430px] bg-base text-fg border-t-2 sm:border-x-2 border-line-hard rounded-t-[22px] flex flex-col overflow-hidden outline-none'
+
+  const panelStyle = isDrawer
+    ? { x }
+    : isModal
+      ? { scale: modalScale, opacity: modalOpacity }
+      : sizing === 'auto'
+        ? { maxHeight: `min(100%, ${autoMaxHeight}px)`, y }
+        : { height, maxHeight: '100%', y }
 
   return (
     <div
@@ -278,32 +456,24 @@ function SheetBody({
     >
       <motion.div
         aria-hidden="true"
-        className="absolute inset-0 bg-black/40 touch-none"
-        style={{ opacity: scrimOpacity }}
+        className={`absolute inset-0 touch-none ${isDrawer ? 'bg-black/35' : 'bg-black/40'}`}
+        style={{ opacity: isSheet ? sheetScrimOpacity : wideScrim }}
         onClick={() => onCloseRef.current()}
       />
-      <div
-        className="absolute left-0 flex items-end justify-center pointer-events-none"
-        style={{
-          top: viewport.offsetTop
-            ? `calc(max(8px, env(safe-area-inset-top, 0px)) + ${viewport.offsetTop}px)`
-            : 'max(8px, env(safe-area-inset-top, 0px))',
-          right: 'var(--sheet-scrollbar-comp, 0px)',
-          bottom: viewport.keyboardInset,
-        }}
-      >
+      <div className={wrapperClass} style={wrapperStyle}>
         <motion.div
           ref={sheetRef}
           role="dialog"
           aria-modal="true"
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
+          data-presentation={presentation}
           data-tone={tone !== 'default' ? tone : undefined}
           tabIndex={-1}
-          style={sizing === 'auto' ? { maxHeight: `min(100%, ${autoMaxHeight}px)`, y } : { height, maxHeight: '100%', y }}
-          className="sheet-surface pointer-events-auto w-full max-w-[430px] bg-base text-fg border-t-2 sm:border-x-2 border-line-hard rounded-t-[22px] flex flex-col overflow-hidden outline-none"
+          style={panelStyle}
+          className={panelClass}
         >
-          {!hideHandle && (
+          {isSheet && !hideHandle && (
             <motion.div
               {...drag}
               className="shrink-0 h-5 bg-elevated flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
@@ -312,10 +482,10 @@ function SheetBody({
             </motion.div>
           )}
           {children({
-            drag,
-            expanded: sizing === 'snap' && snap === 'full',
+            drag: isSheet ? drag : NOOP_DRAG,
+            expanded: isSheet ? sizing === 'snap' && snap === 'full' : true,
             setExpanded: (next) => {
-              if (sizing === 'snap') setSnap(next ? 'full' : 'half')
+              if (isSheet && sizing === 'snap') setSnap(next ? 'full' : 'half')
             },
           })}
         </motion.div>

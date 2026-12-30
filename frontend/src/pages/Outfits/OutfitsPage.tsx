@@ -141,7 +141,7 @@ export default function OutfitsPage() {
   }
 
   return (
-    <div className="px-4 pt-6">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-6 md:pt-7">
       <SectionHead
         zh="搭配"
         extra={
@@ -157,7 +157,7 @@ export default function OutfitsPage() {
       />
 
       {/* 双核心创作大卡 */}
-      <div className="grid grid-cols-2 gap-3 mb-3">
+      <div className="grid grid-cols-2 gap-3 md:gap-4 mb-3 md:mb-5">
         <motion.button
           type="button"
           whileTap={{ x: 2, y: 2 }}
@@ -217,38 +217,50 @@ export default function OutfitsPage() {
         </motion.div>
       )}
 
-      {/* 搜索 + 独立两行筛选，绝不截断 */}
+      {/* 搜索 + 场合筛选 + 排序 */}
       <div className="space-y-3 mb-5">
-        <div className="relative">
-          <Search
-            size={15}
-            strokeWidth={2}
-            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
-            aria-hidden
-          />
-          <input
-            className="input pl-9 pr-9 py-2.5 text-body-sm"
-            placeholder="搜索搭配名称"
-            aria-label="搜索搭配"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          {q && (
-            <button
-              type="button"
-              aria-label="清除搜索"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-fg-tertiary hover:text-fg"
-              onClick={() => {
-                setQ('')
-                patchParams({ q: null })
-              }}
-            >
-              <X size={15} strokeWidth={2} />
-            </button>
-          )}
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div className="relative md:flex-1 md:max-w-[360px]">
+            <Search
+              size={15}
+              strokeWidth={2}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
+              aria-hidden
+            />
+            <input
+              className="input pl-9 pr-9 py-2.5 text-body-sm"
+              placeholder="搜索搭配名称"
+              aria-label="搜索搭配"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+            {q && (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-fg-tertiary hover:text-fg"
+                onClick={() => {
+                  setQ('')
+                  patchParams({ q: null })
+                }}
+              >
+                <X size={15} strokeWidth={2} />
+              </button>
+            )}
+          </div>
+
+          <div className="hidden md:flex items-center shrink-0">
+            <SortSelect
+              ariaLabel="搭配排序"
+              value={sort}
+              onChange={(val) => patchParams({ sort: val === '-created_at' ? null : val })}
+              options={OUTFIT_SORTS}
+              align="right"
+            />
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 pb-1.5">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar md:flex-wrap py-1 pb-1.5">
           <button
             type="button"
             className={`chip shrink-0 ${!occasion ? 'chip-on' : ''}`}
@@ -268,7 +280,7 @@ export default function OutfitsPage() {
           ))}
         </div>
 
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex md:hidden items-center justify-end gap-2">
           <SortSelect
             ariaLabel="搭配排序"
             value={sort}
@@ -283,7 +295,7 @@ export default function OutfitsPage() {
       {outfitsQuery.isError && !outfitsQuery.data ? (
         <LoadError label="搭配" retry={() => void outfitsQuery.refetch()} />
       ) : outfitsQuery.isLoading ? (
-        <SkeletonGrid count={4} className="grid grid-cols-2 gap-3.5" />
+        <SkeletonGrid count={8} className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 md:gap-4 lg:gap-5" />
       ) : !outfits.length ? (
         occasion || params.get('q') ? (
           <EmptyState
@@ -311,7 +323,7 @@ export default function OutfitsPage() {
             variants={STAGGER_CONTAINER}
             initial="hidden"
             animate="show"
-            className="grid grid-cols-2 gap-3.5"
+            className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 md:gap-4 lg:gap-5"
           >
             {outfits.map((o) => {
               const coverSrc = resolveThemedCoverUrl(o, effectiveTheme)

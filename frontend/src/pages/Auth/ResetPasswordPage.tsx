@@ -72,8 +72,8 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
-      <div className="w-full max-w-[430px] min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md flex flex-col overflow-x-clip">
+    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer md:bg-base flex justify-center md:block">
+      <div className="w-full max-w-[430px] md:max-w-none min-h-[100dvh] bg-base text-fg relative isolate sm:border-x-2 sm:border-line-hard sm:shadow-md md:border-x-0 md:shadow-none flex flex-col overflow-x-clip">
         <AmbientBackdrop variant="auth" />
         <div
           aria-hidden="true"
@@ -85,7 +85,7 @@ export default function ResetPasswordPage() {
             initial={PAGE_TRANSITION.initial}
             animate={PAGE_TRANSITION.animate}
             transition={PAGE_TRANSITION.transition}
-            className="px-5 py-8 my-auto"
+            className="w-full max-w-[430px] mx-auto px-5 py-8 my-auto"
           >
             <NeonSignboard brand="OOTD Studio" title="设置新密码" className="mb-7" />
 

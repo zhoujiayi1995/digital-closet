@@ -116,3 +116,40 @@ export function buildUploadConsentPatch(input: {
   if (!input.rememberChoice) return null
   return { upload_cloud_mode: input.allowCloud ? 'always' : 'never' }
 }
+
+export type ItemAiConfirmAction =
+  | { kind: 'resegment'; cloudSeg: boolean; cloudAttr: boolean }
+  | { kind: 'recognize' }
+
+export interface ItemAiConfirmCopy {
+  title: string
+  description: string
+  hint: string
+  confirmLabel: string
+  busyLabel: string
+}
+
+export function describeItemAiConfirm(action: ItemAiConfirmAction): ItemAiConfirmCopy {
+  if (action.kind === 'resegment') {
+    const description =
+      action.cloudSeg && action.cloudAttr
+        ? '将单品图片发送给第三方 AI 服务重新抠图，并在完成后自动识别属性，是否继续？'
+        : action.cloudSeg
+          ? '将单品图片发送给第三方 AI 服务重新抠图去背景，是否继续？'
+          : '重新抠图完成后，将单品图片发送给第三方 AI 服务识别属性，是否继续？'
+    return {
+      title: '使用云端 AI 重新抠图？',
+      description,
+      hint: '原始图片会被保留，完成后可随时在抠图与原图间切换',
+      confirmLabel: '开始抠图',
+      busyLabel: '正在提交...',
+    }
+  }
+  return {
+    title: '使用云端 AI 识别属性？',
+    description: '将单品图片发送给第三方 AI 服务识别品类、颜色、厚薄与材质，是否继续？',
+    hint: '识别完成后将自动刷新当前单品信息',
+    confirmLabel: '开始识别',
+    busyLabel: '正在提交...',
+  }
+}

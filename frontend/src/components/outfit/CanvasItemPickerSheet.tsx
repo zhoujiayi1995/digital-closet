@@ -43,6 +43,7 @@ export function CanvasItemPickerSheet({
       onClose={onClose}
       sizing="snap"
       initialSnap="full"
+      desktopMaxWidthClass="md:max-w-[680px]"
       ariaLabelledBy="canvas-picker-sheet-title"
       zClassName="z-50"
     >

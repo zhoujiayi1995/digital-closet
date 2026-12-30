@@ -887,9 +887,9 @@ export default function AssistantChat({
       {/* 一体化电光紫顾问顶帽：含拖拽手柄、标题兼历史切换器与统一操作栏 */}
       <motion.header
         {...drag}
-        className="advisor-sheet-header px-3 pt-2 pb-2.5 border-b-2 border-line-hard shrink-0 touch-none select-none"
+        className="advisor-sheet-header px-3 pt-2 md:pt-3 pb-2.5 border-b-2 border-line-hard shrink-0 touch-none select-none"
       >
-        <div className="flex justify-center pb-2 cursor-grab active:cursor-grabbing" aria-hidden="true">
+        <div className="flex md:hidden justify-center pb-2 cursor-grab active:cursor-grabbing" aria-hidden="true">
           <span className="advisor-sheet-handle w-10 h-1 rounded-full" />
         </div>
 

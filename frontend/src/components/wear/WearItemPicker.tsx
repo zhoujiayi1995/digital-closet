@@ -51,7 +51,7 @@ export function ItemPickerSheetFrame({
       {/* 顶部可拖拽标题栏 */}
       <motion.div
         {...drag}
-        className="px-4 pb-3 pt-1 bg-elevated border-b-2 border-line-hard flex items-center justify-between gap-2 shrink-0 touch-none"
+        className="px-4 pb-3 pt-1 md:px-5 md:py-4 bg-elevated border-b-2 border-line-hard flex items-center justify-between gap-2 shrink-0 touch-none"
       >
         <div className="min-w-0 flex items-center gap-2">
           <h2 id={titleId} className="display-title text-h2 truncate">
@@ -273,7 +273,7 @@ export function WearItemPicker({
                   onClick={() => setOnlySuitable((v) => !v)}
                 >
                   <Thermometer size={12} strokeWidth={2.4} aria-hidden />
-                  今日适温
+                  适温
                 </button>
                 <span className="w-px h-4 bg-line shrink-0" aria-hidden />
               </>
@@ -326,7 +326,7 @@ export function WearItemPicker({
             </button>
           </div>
         ) : loading || (effectiveOnlySuitable && suitableLoading) ? (
-          <SkeletonGrid count={9} className="grid grid-cols-3 gap-2.5" />
+          <SkeletonGrid count={9} className="grid grid-cols-3 md:grid-cols-4 gap-2.5" />
         ) : !items.length ? (
           <div className="py-10 text-center space-y-2.5">
             <p className="text-fg-secondary text-body-sm">衣橱还没有可选的单品</p>
@@ -350,7 +350,7 @@ export function WearItemPicker({
                   className="btn-ghost min-h-[36px] px-3.5 text-caption"
                   onClick={() => setOnlySuitable(false)}
                 >
-                  关闭今日适温
+                  关闭适温
                 </button>
               )}
               {search.trim() && (
@@ -374,7 +374,7 @@ export function WearItemPicker({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-2.5 pb-2">
+          <div className="grid grid-cols-3 md:grid-cols-4 gap-2.5 pb-2">
             {filtered.map((item) => {
               const on = selectedIds.has(item.id)
               return (

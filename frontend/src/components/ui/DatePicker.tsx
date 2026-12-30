@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
@@ -15,10 +15,25 @@ import {
   startOfMonth,
 } from 'date-fns'
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { useViewportMode } from '../../hooks/useViewportMode'
 import { SPRING_SNAPPY } from '../../lib/motion'
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 const FMT = 'yyyy-MM-dd'
+
+export function datePickerPosition(
+  field: Pick<DOMRect, 'top' | 'bottom' | 'right'>,
+  panel: { width: number; height: number },
+  viewport: { width: number; height: number; paddingTop: number; paddingBottom: number },
+) {
+  const gap = 8
+  const above = field.top - gap - viewport.paddingTop
+  const below = viewport.height - viewport.paddingBottom - field.bottom - gap
+  const left = Math.max(12, Math.min(field.right - panel.width, viewport.width - panel.width - 12))
+  return below < panel.height && above > below
+    ? { left, bottom: viewport.height - field.top + gap, maxHeight: above }
+    : { left, top: field.bottom + gap, maxHeight: below }
+}
 
 function parseValue(v?: string | null): Date | null {
   if (!v) return null
@@ -46,11 +61,47 @@ export function DatePicker({
   className = '',
 }: DatePickerProps) {
   const [open, setOpen] = useState(false)
+  const { isWide } = useViewportMode()
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const [position, setPosition] = useState<ReturnType<typeof datePickerPosition>>()
   const [mode, setMode] = useState<'days' | 'months'>('days')
   const selected = parseValue(value)
   const maxDate = parseValue(max)
   const today = startOfDay(new Date())
   const [view, setView] = useState<Date>(() => startOfMonth(selected ?? today))
+
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current
+    const panel = panelRef.current
+    const overlay = panel?.parentElement
+    if (!open || !isWide || !trigger || !panel || !overlay) return
+
+    const update = () => {
+      const field = trigger.getBoundingClientRect()
+      if (field.bottom <= 0 || field.top >= overlay.clientHeight) {
+        setOpen(false)
+        return
+      }
+      const style = getComputedStyle(overlay)
+      // Measure the full calendar even when a previous placement limited its height.
+      const height = panel.scrollHeight + panel.offsetHeight - panel.clientHeight
+      setPosition(datePickerPosition(field, { width: panel.offsetWidth, height }, {
+        width: overlay.clientWidth,
+        height: overlay.clientHeight,
+        paddingTop: parseFloat(style.paddingTop),
+        paddingBottom: parseFloat(style.paddingBottom),
+      }))
+    }
+
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update)
+    }
+  }, [open, isWide, mode, view])
 
   useEffect(() => {
     if (!open) return
@@ -90,9 +141,11 @@ export function DatePicker({
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
         aria-haspopup="dialog"
+        aria-expanded={open}
         onClick={openPicker}
         className={`input flex items-center justify-between gap-2 text-left ${className}`}
       >
@@ -107,20 +160,22 @@ export function DatePicker({
           {open && (
             <motion.div
               key="date-picker"
-              className="fixed inset-0 z-[70] bg-black/60 flex items-end justify-center p-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]"
+              className="fixed inset-0 z-[70] bg-black/60 md:bg-black/20 flex items-end justify-center p-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))]"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setOpen(false)}
             >
               <motion.div
+                ref={panelRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label={ariaLabel}
-                className="w-full max-w-[400px] max-h-full overflow-y-auto overscroll-contain overlay-surface rounded-[28px] p-4"
-                initial={{ y: 40, opacity: 0 }}
+                className="md:absolute w-full max-w-[400px] max-h-full overflow-y-auto no-scrollbar overscroll-contain overlay-surface rounded-[28px] p-4"
+                style={isWide ? position : undefined}
+                initial={{ y: isWide ? 0 : 40, opacity: 0 }}
                 animate={{ y: 0, opacity: 1 }}
-                exit={{ y: 40, opacity: 0 }}
+                exit={{ y: isWide ? 0 : 40, opacity: 0 }}
                 transition={SPRING_SNAPPY}
                 onClick={(e) => e.stopPropagation()}
               >

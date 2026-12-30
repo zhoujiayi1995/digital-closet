@@ -276,7 +276,9 @@ function WardrobeContent() {
     }
   }
 
-  const gridClass = compact ? 'grid grid-cols-3 gap-2.5' : 'grid grid-cols-2 gap-3.5'
+  const gridClass = compact
+    ? 'grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 md:gap-3'
+    : 'grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 md:gap-4'
   const processingItemsCount = useMemo(
     () => items.filter((it) => it.status === 'processing').length,
     [items],
@@ -289,7 +291,7 @@ function WardrobeContent() {
       : 30
 
   return (
-    <div className="px-4 pt-6">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-6 md:pt-7">
       <SectionHead
         zh="衣橱"
         extra={
@@ -417,39 +419,85 @@ function WardrobeContent() {
         </div>
       )}
 
-      {/* 三行清爽分离：搜索 / 独立横滑部位条 / 工具栏，杜绝手机端文字腰斩 */}
+      {/* 搜索 / 部位条 / 工具栏：手机三行清爽分离，宽屏整合搜索与工具栏 */}
       <div className="space-y-3 mb-4">
-        <div className="relative">
-          <Search
-            size={15}
-            strokeWidth={2}
-            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
-            aria-hidden
-          />
-          <input
-            className="input pl-9 pr-9 py-2.5 text-body-sm"
-            placeholder="搜索单品名称或品牌"
-            aria-label="搜索衣橱"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          {q && (
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div className="relative md:flex-1 md:max-w-[360px]">
+            <Search
+              size={15}
+              strokeWidth={2}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-fg-tertiary pointer-events-none"
+              aria-hidden
+            />
+            <input
+              className="input pl-9 pr-9 py-2.5 text-body-sm"
+              placeholder="搜索单品名称或品牌"
+              aria-label="搜索衣橱"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+            {q && (
+              <button
+                type="button"
+                aria-label="清除搜索"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-fg-tertiary hover:text-fg"
+                onClick={() => {
+                  setQ('')
+                  patchParams({ q: null })
+                }}
+              >
+                <X size={15} strokeWidth={2} />
+              </button>
+            )}
+          </div>
+
+          <div className="hidden md:flex items-center gap-2 shrink-0">
             <button
               type="button"
-              aria-label="清除搜索"
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-fg-tertiary hover:text-fg"
+              className={`chip min-h-[36px] px-3 text-caption ${activeFilterCount > 0 ? 'chip-on' : ''}`}
+              onClick={() => setFilterOpen(true)}
+            >
+              <SlidersHorizontal size={13} strokeWidth={2} />
+              筛选{activeFilterCount > 0 ? ` · ${activeFilterCount}` : ''}
+            </button>
+
+            <SortSelect
+              ariaLabel="排序方式"
+              value={sort}
+              onChange={(val) => patchParams({ sort: val === '-created_at' ? null : val })}
+              options={ITEM_SORTS}
+              align="right"
+            />
+
+            <button
+              type="button"
+              className={`h-[36px] px-3 rounded-md text-caption font-bold border-[1.5px] transition-colors ${
+                selectMode
+                  ? 'bg-accent text-[#0b0c0f] border-[#0b0c0f] shadow-[2px_2px_0_#000]'
+                  : 'bg-elevated text-fg-secondary border-line-strong hover:text-fg'
+              }`}
               onClick={() => {
-                setQ('')
-                patchParams({ q: null })
+                setSelectMode((v) => !v)
+                setSelectedIds([])
+                setBatchDeleteConfirm(false)
               }}
             >
-              <X size={15} strokeWidth={2} />
+              {selectMode ? '完成' : '多选'}
             </button>
-          )}
+            <button
+              type="button"
+              className="btn-icon w-[36px] h-[36px] min-w-[36px] min-h-[36px]"
+              aria-label={compact ? '切换大图视图' : '切换紧凑视图'}
+              aria-pressed={compact}
+              onClick={() => patchParams({ density: compact ? 'comfy' : 'compact' })}
+            >
+              {compact ? <Grid2x2 size={16} strokeWidth={2} /> : <Grid3x3 size={16} strokeWidth={2} />}
+            </button>
+          </div>
         </div>
 
-        {/* 独立满宽部位横滑条 */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 py-1 pb-1.5">
+        {/* 独立满宽部位横滑条（宽屏自动换行） */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 md:mx-0 md:px-0 md:flex-wrap py-1 pb-1.5">
           <button
             type="button"
             className={`chip shrink-0 ${!slotFilter ? 'chip-on' : ''}`}
@@ -473,8 +521,8 @@ function WardrobeContent() {
           })}
         </div>
 
-        {/* 独立轻量工具栏 */}
-        <div className="flex items-center justify-between gap-2">
+        {/* 移动端独立轻量工具栏 */}
+        <div className="flex md:hidden items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -715,7 +763,7 @@ function WardrobeContent() {
 
       {/* 批量操作浮栏（浮在胶囊底栏上方） */}
       {selectMode && (
-        <div className="fixed bottom-[calc(74px+max(14px,env(safe-area-inset-bottom)))] left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[406px] z-30">
+        <div className="fixed bottom-[calc(74px+max(14px,env(safe-area-inset-bottom)))] md:bottom-6 left-1/2 md:left-[calc(50%+38px)] lg:left-[calc(50%+118px)] -translate-x-1/2 w-[calc(100%-24px)] max-w-[406px] md:max-w-[520px] z-30">
           <div className="overlay-surface rounded-2xl p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-body-sm font-bold tabular">已选 {selectedIds.length} 件</span>
@@ -780,17 +828,17 @@ function WardrobeContent() {
         </div>
       )}
 
-      {/* 精简筛选底部抽屉 */}
+      {/* 精简筛选底部抽屉（宽屏居中模态框） */}
       {filterOpen && createPortal(
         <div
-          className="fixed inset-0 z-50 bg-black/60 flex justify-center items-end pt-[max(12px,env(safe-area-inset-top))]"
+          className="fixed inset-0 z-50 bg-black/60 flex justify-center items-end md:items-center pt-[max(12px,env(safe-area-inset-top))] md:p-6"
           onClick={() => setFilterOpen(false)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="筛选单品"
-            className="w-full max-w-[430px] overlay-surface rounded-t-2xl max-h-[min(78dvh,100%)] flex flex-col p-5 pb-[max(20px,env(safe-area-inset-bottom))]"
+            className="w-full max-w-[430px] md:max-w-[540px] overlay-surface rounded-t-2xl md:rounded-2xl max-h-[min(78dvh,100%)] flex flex-col p-5 pb-[max(20px,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between pb-3 hairline shrink-0">

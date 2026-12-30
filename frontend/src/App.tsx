@@ -24,7 +24,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error
     if (this.state.error) {
       const copy = appErrorCopy(this.state.error)
       return (
-        <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex items-center justify-center px-6 pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))]">
+        <div className="min-h-[100dvh] w-full bg-base sm:bg-outer md:bg-base flex items-center justify-center px-6 pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))]">
           <div aria-hidden="true" className="pwa-status-shield fixed top-0 inset-x-0 z-40 pointer-events-none" />
           <div role="alert" className="w-full max-w-[360px] sticker-card p-5 text-center space-y-3">
             <h1 className="display-title text-h2">{copy.title}</h1>
@@ -52,9 +52,9 @@ const StylingPage = lazyWithReload(() => import('./pages/Styling/StylingPage'))
 
 function Fallback() {
   return (
-    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer flex justify-center">
+    <div className="min-h-[100dvh] w-full bg-base sm:bg-outer md:bg-base flex justify-center md:block">
       <div aria-hidden="true" className="pwa-status-shield fixed top-0 inset-x-0 z-40 pointer-events-none" />
-      <div className="w-full max-w-[430px] min-h-[100dvh] bg-grid-mat" />
+      <div className="w-full max-w-[430px] md:max-w-none min-h-[100dvh] bg-grid-mat" />
     </div>
   )
 }

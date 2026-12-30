@@ -24,7 +24,14 @@ export function WardrobeNotesDrawer({
   onClose: () => void
 }) {
   return (
-    <BottomSheet open={open} onClose={onClose} ariaLabel="个人穿搭笔记" sizing="auto" zClassName="z-50">
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      ariaLabel="个人穿搭笔记"
+      sizing="auto"
+      desktopMaxWidthClass="md:max-w-[580px]"
+      zClassName="z-50"
+    >
       {({ drag }) => (
         <WardrobeNotesContent
           open={open}
@@ -138,15 +145,15 @@ function WardrobeNotesContent({
       {/* Header */}
       <motion.header
         {...drag}
-        className="px-4 pb-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
+        className="px-4 pt-1 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-3 shrink-0 touch-none select-none"
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="w-8 h-8 rounded-lg bg-accent-violet text-accent-violet-ink border border-[#0b0c0f] flex items-center justify-center shrink-0">
-            <BookOpen size={16} strokeWidth={2.2} />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-9 h-9 rounded-[10px] bg-accent-violet text-accent-violet-ink border border-[#0b0c0f] shadow-hard-sm flex items-center justify-center shrink-0">
+            <BookOpen size={17} strokeWidth={2.2} />
           </span>
           <div className="min-w-0">
             <h2 className="display-title text-h2 leading-tight">个人穿搭笔记</h2>
-            <p className="font-mono text-[10px] text-fg-tertiary tabular">
+            <p className="font-mono text-[10px] text-fg-tertiary tabular mt-0.5">
               {totalNotes}/{maxTotal} 条
             </p>
           </div>
@@ -154,7 +161,7 @@ function WardrobeNotesContent({
         <button
           type="button"
           aria-label="关闭笔记"
-          className="btn-icon min-w-[34px] min-h-[34px] shrink-0"
+          className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
           onClick={onClose}
         >
           <X size={16} strokeWidth={2.2} />
@@ -162,13 +169,13 @@ function WardrobeNotesContent({
       </motion.header>
 
       {/* Scope hint */}
-      <div className="px-4 py-2 bg-sunken border-b border-line flex items-center gap-1.5 text-[11px] text-fg-secondary shrink-0">
-        <Sparkles size={13} strokeWidth={2.2} className="text-accent-fg shrink-0" />
+      <div className="px-4 md:px-5 py-2.5 bg-sunken border-b border-line flex items-center gap-2 text-caption text-fg-secondary shrink-0">
+        <Sparkles size={14} strokeWidth={2.2} className="text-accent-fg shrink-0" />
         <span>自动用于「衣橱顾问」，问答与搭配都会优先遵守。</span>
       </div>
 
       {/* Body */}
-      <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-4 py-3.5 space-y-3 pb-[max(16px,env(safe-area-inset-bottom))]">
+      <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain px-4 md:px-5 py-4 space-y-3.5 pb-[max(18px,env(safe-area-inset-bottom))]">
         {error && (
           <p
             role="alert"
@@ -184,7 +191,7 @@ function WardrobeNotesContent({
             已保存 {maxTotal} 条（上限），删除不需要的笔记后可继续添加。
           </div>
         ) : (
-          <form onSubmit={handleAdd} className="sticker-card p-3 space-y-2">
+          <form onSubmit={handleAdd} className="rounded-xl bg-elevated border-2 border-line-hard p-3.5 space-y-2.5">
             <label className="sr-only" htmlFor="quick-note-input">
               添加个人穿搭习惯或风格偏好
             </label>
@@ -192,7 +199,7 @@ function WardrobeNotesContent({
               id="quick-note-input"
               rows={2}
               maxLength={NOTE_MAX_LEN}
-              className="input py-2 text-body-sm resize-none"
+              className="input bg-sunken border border-line py-2.5 px-3 text-body-sm resize-none"
               placeholder="写一条穿搭习惯或风格偏好，如：外套偏爱短款显比例、全身不超过三种颜色..."
               value={draft}
               onChange={(e) => {
@@ -252,7 +259,7 @@ function WardrobeNotesContent({
               const isDeleting = deletingId === note.id
 
               return (
-                <article key={note.id} className="sticker-card p-3.5 space-y-2">
+                <article key={note.id} className="sticker-card card-flat p-4 space-y-2.5">
                   {isEditing ? (
                     <div className="space-y-2">
                       <textarea
@@ -308,11 +315,11 @@ function WardrobeNotesContent({
                         <span className="text-[10px] font-bold text-fg-tertiary">
                           {isDeleting ? '删除中...' : note.source === 'assistant' ? '对话记住' : ''}
                         </span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
                             disabled={Boolean(deletingId)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-fg-secondary hover:text-fg px-1.5 py-0.5 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md text-[11px] font-bold text-fg-secondary hover:text-fg hover:bg-sunken px-2 py-1 transition-colors disabled:opacity-50"
                             onClick={() => startEdit(note)}
                           >
                             <Pencil size={12} strokeWidth={2} />
@@ -321,7 +328,7 @@ function WardrobeNotesContent({
                           <button
                             type="button"
                             disabled={Boolean(deletingId)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-fg-tertiary hover:text-danger px-1.5 py-0.5 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md text-[11px] font-bold text-fg-tertiary hover:text-danger hover:bg-sunken px-2 py-1 transition-colors disabled:opacity-50"
                             onClick={() => {
                               setEditingId(null)
                               void removeNote(note.id)

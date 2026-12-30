@@ -165,7 +165,7 @@ export default function BuyCheckPage() {
   }
 
   return (
-    <div className="px-4 pt-5 space-y-4">
+    <div className="max-w-[var(--workspace-max-w)] mx-auto px-4 md:px-6 lg:px-8 pt-5 md:pt-7 space-y-4 md:space-y-5">
       <header className="flex items-center gap-2.5">
         <button
           type="button"
@@ -179,7 +179,9 @@ export default function BuyCheckPage() {
       </header>
       <p className="text-body-sm text-fg-secondary">付款前先看看，衣橱里是不是已经有差不多的。</p>
 
-      <PhotoPanel
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
+        <div className="lg:col-span-5 space-y-4 min-w-0">
+          <PhotoPanel
         file={photo}
         cloud={cloud}
         ready={!me.isLoading && !caps.isLoading}
@@ -294,28 +296,40 @@ export default function BuyCheckPage() {
           )}
         </div>
       </Panel>
+        </div>
 
-      <div aria-live="polite">
-        {categoryId === null ? (
-          <p className="text-body-sm text-fg-tertiary text-center py-4">{status.kind === 'busy' ? '认出来后会自动查' : '拍张照片，或先选它是哪类衣服'}</p>
-        ) : similar.isLoading ? (
-          <Skeleton className="h-40 w-full rounded-xl" />
-        ) : similar.isError || !similar.data ? (
-          <div className="sticker-card p-4 flex items-center justify-between gap-3">
-            <span className="text-body-sm font-bold">没查出来，请再试一次</span>
-            <button type="button" className="btn-ghost min-h-[36px] text-caption" onClick={() => void similar.refetch()}>
-              重试
-            </button>
-          </div>
-        ) : (
-          <Result
-            data={similar.data}
-            hasColor={hasColor}
-            onOpen={(id) => navigate(`/items/${id}`)}
-            askingAi={askingAi}
-            onAskAi={me.data?.settings?.ai_enabled && caps.data?.assistant_enabled ? () => void askAssistant() : undefined}
-          />
-        )}
+        <div aria-live="polite" className="lg:col-span-7 lg:sticky lg:top-6 min-w-0">
+          {categoryId === null ? (
+            <div className="lg:sticker-card lg:card-flat lg:p-10 text-center py-4 space-y-2">
+              <div className="hidden lg:inline-block sticker-badge sticker-badge-acid -rotate-2 mb-2">
+                BUY CHECK
+              </div>
+              <p className="text-body-sm font-bold text-fg-secondary lg:text-fg">
+                {status.kind === 'busy' ? '认出来后会自动查' : '拍张照片，或先选它是哪类衣服'}
+              </p>
+              <p className="hidden lg:block text-caption text-fg-tertiary">
+                左侧选定品类与颜色后，这里会实时列出衣橱里同款或近似单品
+              </p>
+            </div>
+          ) : similar.isLoading ? (
+            <Skeleton className="h-40 w-full rounded-xl" />
+          ) : similar.isError || !similar.data ? (
+            <div className="sticker-card p-4 flex items-center justify-between gap-3">
+              <span className="text-body-sm font-bold">没查出来，请再试一次</span>
+              <button type="button" className="btn-ghost min-h-[36px] text-caption" onClick={() => void similar.refetch()}>
+                重试
+              </button>
+            </div>
+          ) : (
+            <Result
+              data={similar.data}
+              hasColor={hasColor}
+              onOpen={(id) => navigate(`/items/${id}`)}
+              askingAi={askingAi}
+              onAskAi={me.data?.settings?.ai_enabled && caps.data?.assistant_enabled ? () => void askAssistant() : undefined}
+            />
+          )}
+        </div>
       </div>
     </div>
   )
@@ -372,7 +386,7 @@ function Result({
         </button>}
       </div>
       {data.items.length > 0 && (
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 md:gap-3">
           {data.items.map((i) => (
             <button key={i.id} type="button" className="text-left min-w-0 pressable" onClick={() => onOpen(i.id)}>
               <ItemThumb

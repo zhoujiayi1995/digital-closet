@@ -133,7 +133,9 @@ export function AiJobDock({ isCanvas }: { isCanvas: boolean }) {
     : 'bottom-[calc(74px+max(14px,env(safe-area-inset-bottom)))] left-1/2 -translate-x-1/2'
 
   return (
-    <div className={`fixed ${positionClass} z-40 w-[calc(100%-28px)] max-w-[398px] pointer-events-none`}>
+    <div
+      className={`fixed ${positionClass} md:top-auto md:bottom-6 md:left-auto md:right-6 md:translate-x-0 z-40 w-[calc(100%-28px)] max-w-[398px] md:w-[340px] md:max-w-[340px] pointer-events-none`}
+    >
       <AnimatePresence mode="wait">
         {summary ? (
           <motion.button

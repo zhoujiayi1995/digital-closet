@@ -23,6 +23,7 @@ export function AdvisorSheet({ open, intent, onIntentHandled, onClose }: Advisor
       onClose={onClose}
       ariaLabel="衣橱顾问"
       sizing="snap"
+      desktopMode="drawer-right"
       tone="violet"
       hideHandle
       keepMounted
@@ -33,8 +34,8 @@ export function AdvisorSheet({ open, intent, onIntentHandled, onClose }: Advisor
         <Suspense
           fallback={
             <div className="flex-1 min-h-0 flex flex-col" role="status" aria-label="正在打开顾问">
-              <div className="advisor-sheet-header px-3 pt-2 pb-2.5 border-b-2 border-line-hard shrink-0">
-                <div className="flex justify-center pb-2" aria-hidden="true">
+              <div className="advisor-sheet-header px-3 pt-2 md:pt-3 pb-2.5 border-b-2 border-line-hard shrink-0">
+                <div className="flex md:hidden justify-center pb-2" aria-hidden="true">
                   <span className="advisor-sheet-handle w-10 h-1 rounded-full" />
                 </div>
                 <div className="flex items-center justify-between gap-2 h-[36px]">

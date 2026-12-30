@@ -210,7 +210,7 @@ export function TodayPickCard({
           occasions={[data.occasion]}
           priority
           refreshing={isRefreshing}
-          className="w-[46%] shrink-0 self-start"
+          className="w-[46%] md:w-[200px] lg:w-[220px] shrink-0 self-start"
         />
         <motion.div
           key={`copy-${outfit.key}`}

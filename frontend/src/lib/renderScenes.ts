@@ -173,6 +173,19 @@ export function resolveNextPreviewIdAfterDelete<
   return featured ? featured.id : remaining[0].id
 }
 
+export function resolveAdjacentRenderId<T extends { id: string }>(
+  renders: T[],
+  activeId: string | null | undefined,
+  delta: -1 | 1,
+): string | null {
+  if (renders.length < 2) return null
+  const idx = activeId ? renders.findIndex((r) => r.id === activeId) : -1
+  if (idx < 0) return renders[0]?.id ?? null
+  const nextIdx = idx + delta
+  if (nextIdx < 0 || nextIdx >= renders.length) return null
+  return renders[nextIdx]?.id ?? null
+}
+
 export function resolveInitialRenderMode(
   savedPref: RenderMode | null,
   renders: Array<{ mode?: string | null; status?: string | null }> = [],
