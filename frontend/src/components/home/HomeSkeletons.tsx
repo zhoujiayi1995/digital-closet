@@ -1,6 +1,3 @@
-import { format } from 'date-fns'
-import { zhCN } from 'date-fns/locale'
-import { closetDate } from '../../lib/closetDate'
 import { WeatherCard } from '../weather/WeatherCard'
 
 /**
@@ -112,11 +109,10 @@ export function SavedOutfitsShelfSkeleton({ count = 3 }: { count?: number }) {
 
 /**
  * Cold-start bootstrap skeleton rendered by AppShell while /me resolves on "/".
- * Aligns header, real client date sticker, WeatherCard surface, ticker height,
- * and TodayPickSkeleton so the handoff into HomePage happens with minimal shift.
+ * Aligns header, WeatherCard surface, ticker height, and TodayPickSkeleton
+ * so the handoff into HomePage happens with minimal shift.
  */
 export function HomeBootstrapSkeleton() {
-  const today = closetDate()
   return (
     <main
       aria-busy="true"
@@ -127,9 +123,6 @@ export function HomeBootstrapSkeleton() {
         <div className="px-4 md:px-0 space-y-3">
           <header className="flex items-center justify-between gap-2">
             <div className="skeleton-bone home-shimmer h-[30px] w-40 rounded-md" aria-hidden="true" />
-            <span className="sticker-badge sticker-badge-dark shrink-0">
-              {format(new Date(`${today}T12:00:00`), 'MM.dd EEE', { locale: zhCN })}
-            </span>
           </header>
 
           <div className="lg:hidden">

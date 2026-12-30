@@ -3,8 +3,6 @@ import { StarterGuide } from '../../components/wardrobe/StarterGuide'
 import { UploadCloudDialog, useWardrobeUpload } from '../../components/wardrobe/UploadCloudDialog'
 import { starterProgress } from '../../lib/starterKit'
 import { extractApiError } from '../../lib/apiError'
-import { format } from 'date-fns'
-import { zhCN } from 'date-fns/locale'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -234,9 +232,6 @@ export default function HomePage() {
               {greet}，{me?.profile?.nickname || '造型师'}
             </h1>
           </div>
-          <span className="sticker-badge sticker-badge-dark shrink-0">
-            {format(new Date(`${today}T12:00:00`), 'MM.dd EEE', { locale: zhCN })}
-          </span>
         </header>
 
         {!isDesktop && weatherCardNode}

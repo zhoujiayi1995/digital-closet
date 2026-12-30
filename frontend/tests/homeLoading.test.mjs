@@ -131,7 +131,7 @@ test('structured Home skeletons render accessible sticker-card markup', () => {
 
   const bootstrapHtml = renderToStaticMarkup(createElement(HomeBootstrapSkeleton))
   assert.match(bootstrapHtml, /aria-label="正在加载今日页面"/)
-  assert.match(bootstrapHtml, /sticker-badge-dark/)
+  assert.doesNotMatch(bootstrapHtml, /sticker-badge-dark/)
   assert.match(bootstrapHtml, /weather-shimmer/)
   assert.match(bootstrapHtml, /正在加载今日推荐/)
 })
@@ -199,6 +199,8 @@ test('Home loading pipeline eliminates waterfalls, bare 300px boxes, and occasio
   assert.match(home, /qc\.prefetchQuery\(todayPickQueryOptions\(today, undefined\)\)/)
   assert.match(home, /TodayPickSkeleton/)
   assert.match(home, /SavedOutfitsShelfSkeleton/)
+  assert.doesNotMatch(home, /MM\.dd EEE/)
+  assert.doesNotMatch(home, /sticker-badge-dark/)
   assert.doesNotMatch(home, /h-\[300px\]/)
   assert.match(pick, /placeholderData:\s*keepPreviousData/)
   assert.match(pick, /TodayPickSkeleton/)
