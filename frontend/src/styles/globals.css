@@ -1276,13 +1276,13 @@
     box-shadow: var(--shadow-hard-sm);
   }
 
-  .btn-danger-solid {
+  .confirm-dialog-action {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    background: var(--semantic-danger);
-    color: var(--danger-solid-ink);
+    background: var(--confirm-accent);
+    color: var(--confirm-ink);
     border: 2px solid #0b0c0f;
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-hard-sm);
@@ -1297,69 +1297,21 @@
       filter 140ms var(--ease-standard);
   }
 
-  .btn-danger-solid:hover:not(:disabled) {
+  .confirm-dialog-action:hover:not(:disabled) {
     filter: brightness(1.06);
   }
 
-  .btn-danger-solid:active:not(:disabled) {
+  .confirm-dialog-action:active:not(:disabled) {
     transform: translate(2px, 2px);
     box-shadow: none;
   }
 
-  .btn-danger-solid:disabled {
+  .confirm-dialog-action:disabled {
     opacity: 0.42;
     pointer-events: none;
   }
 
-  .btn-danger-solid[aria-busy='true']:disabled {
-    opacity: 0.85;
-  }
-
-  .btn-ink {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    background: var(--fg-primary);
-    color: var(--fg-inverse);
-    border: 2px solid #0b0c0f;
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-hard-sm);
-    min-height: 44px;
-    padding: 0 18px;
-    font-size: var(--text-body-sm-size);
-    font-weight: 800;
-    cursor: pointer;
-    transition:
-      transform 110ms var(--ease-standard),
-      box-shadow 110ms var(--ease-standard),
-      filter 140ms var(--ease-standard);
-  }
-
-  .btn-ink:hover:not(:disabled) {
-    filter: brightness(0.94);
-  }
-
-  [data-theme='light'] .btn-ink {
-    border-color: #111216;
-    box-shadow: 2px 2px 0 var(--print-cyan);
-  }
-
-  [data-theme='light'] .btn-ink:hover:not(:disabled) {
-    filter: brightness(1.16);
-  }
-
-  .btn-ink:active:not(:disabled) {
-    transform: translate(2px, 2px);
-    box-shadow: none;
-  }
-
-  .btn-ink:disabled {
-    opacity: 0.42;
-    pointer-events: none;
-  }
-
-  .btn-ink[aria-busy='true']:disabled {
+  .confirm-dialog-action[aria-busy='true']:disabled {
     opacity: 0.85;
   }
 
@@ -1367,9 +1319,10 @@
   .confirm-dialog-surface {
     position: relative;
     background-color: var(--bg-elevated);
-    border: 2px solid var(--border-hard);
+    background-image: radial-gradient(240px 150px at 0% 0%, var(--confirm-glow) 0%, transparent 76%);
+    border: 2px solid color-mix(in srgb, var(--confirm-accent) 56%, var(--border-hard));
     border-radius: var(--radius-xl);
-    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.56), var(--shadow-hard);
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.58), 4px 4px 0 var(--confirm-accent);
   }
 
   /* 居中弹窗上下对称留白，横屏或大字号时在弹窗内滚动。 */
@@ -1381,48 +1334,31 @@
   }
 
   .confirm-dialog-surface[data-tone='danger'] {
-    background-image: radial-gradient(
-      240px 150px at 0% 0%,
-      color-mix(in srgb, var(--semantic-danger) 19%, transparent) 0%,
-      transparent 76%
-    );
-    border-color: color-mix(in srgb, var(--semantic-danger) 56%, var(--border-hard));
-    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.58), 4px 4px 0 var(--semantic-danger);
+    --confirm-accent: var(--semantic-danger);
+    --confirm-ink: var(--danger-solid-ink);
+    --confirm-glow: color-mix(in srgb, var(--confirm-accent) 19%, transparent);
   }
 
-  .confirm-dialog-surface[data-tone='neutral'] {
-    background-image: radial-gradient(
-      240px 150px at 0% 0%,
-      var(--plate-spray-cyan) 0%,
-      transparent 76%
-    );
-    border-color: color-mix(in srgb, var(--neon-cyan) 44%, var(--border-hard));
-    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.58), 4px 4px 0 var(--neon-cyan);
+  .confirm-dialog-surface[data-tone='warning'] {
+    --confirm-accent: var(--print-yellow);
+    --confirm-ink: #0b0c0f;
+    --confirm-glow: color-mix(in srgb, var(--confirm-accent) 17%, transparent);
   }
 
   .confirm-dialog-surface[data-tone='violet'] {
-    background-image: radial-gradient(
-      240px 150px at 0% 0%,
-      var(--plate-spray-violet) 0%,
-      transparent 76%
-    );
+    --confirm-accent: var(--accent-violet);
+    --confirm-ink: var(--accent-violet-ink);
+    --confirm-glow: var(--plate-spray-violet);
     border-color: color-mix(in srgb, var(--neon-violet) 52%, var(--border-hard));
-    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.58), 4px 4px 0 var(--neon-violet);
-  }
-
-  [data-theme='light'] .confirm-dialog-surface[data-tone='danger'] {
-    border-color: var(--border-hard);
-    box-shadow: 0 18px 40px rgba(17, 18, 22, 0.16), 4px 4px 0 var(--semantic-danger);
-  }
-
-  [data-theme='light'] .confirm-dialog-surface[data-tone='neutral'] {
-    border-color: var(--border-hard);
-    box-shadow: 0 18px 40px rgba(17, 18, 22, 0.16), 4px 4px 0 var(--print-cyan);
   }
 
   [data-theme='light'] .confirm-dialog-surface[data-tone='violet'] {
+    --confirm-shadow: var(--print-violet);
+  }
+
+  [data-theme='light'] .confirm-dialog-surface {
     border-color: var(--border-hard);
-    box-shadow: 0 18px 40px rgba(17, 18, 22, 0.16), 4px 4px 0 var(--print-violet);
+    box-shadow: 0 18px 40px rgba(17, 18, 22, 0.16), 4px 4px 0 var(--confirm-shadow, var(--confirm-accent));
   }
 
   .confirm-dialog-stamp {
@@ -1435,22 +1371,8 @@
     border: 2px solid #0b0c0f;
     box-shadow: var(--shadow-hard-sm);
     flex-shrink: 0;
-  }
-
-  .confirm-dialog-stamp[data-tone='danger'] {
-    background: var(--semantic-danger);
-    color: var(--danger-solid-ink);
-  }
-
-  .confirm-dialog-stamp[data-tone='neutral'] {
-    background: var(--bg-sunken);
-    color: var(--fg-primary);
-    border-color: var(--border-hard);
-  }
-
-  .confirm-dialog-stamp[data-tone='violet'] {
-    background: var(--accent-violet);
-    color: var(--accent-violet-ink);
+    background: var(--confirm-accent);
+    color: var(--confirm-ink);
   }
 
   .btn-text {
@@ -1614,6 +1536,12 @@
   .settings-switch[data-tone='violet'] {
     --accent: var(--accent-violet);
     --switch-thumb: var(--accent-violet-ink);
+  }
+
+  .confirm-dialog-surface .settings-switch {
+    --accent: var(--confirm-accent);
+    --line-focus: var(--confirm-accent);
+    --switch-thumb: var(--confirm-ink);
   }
 
   .settings-switch::before,

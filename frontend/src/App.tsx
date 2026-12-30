@@ -1,6 +1,7 @@
 import { Component, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useSearchParams } from 'react-router-dom'
 import AppShell from './components/layout/AppShell'
+import { DuplicateWearDialog } from './components/wear/DuplicateWearDialog'
 import { PageScrollReset } from './components/layout/PageScrollReset'
 import { advisorIntentFromParams } from './lib/advisorIntent'
 import { appErrorCopy, lazyWithReload } from './lib/lazyWithReload'
@@ -69,6 +70,7 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <PageScrollReset />
+      <DuplicateWearDialog />
       <Suspense fallback={<Fallback />}>
         <Routes>
           <Route path="/login" element={<AuthPage mode="login" />} />

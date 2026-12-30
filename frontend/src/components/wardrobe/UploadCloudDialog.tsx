@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import * as Dialog from '@radix-ui/react-dialog'
 import { Sparkles } from 'lucide-react'
 import { dictApi, meApi } from '../../api'
 import { currentSession } from '../../api/client'
@@ -16,7 +15,7 @@ import {
 } from '../../lib/uploadConsent'
 import { uploadToWardrobe } from '../../lib/wardrobeUpload'
 import { useUploadStore } from '../../stores/uploadStore'
-import { AiSpinner } from '../ui/AiLoading'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 
 type AskMode = 'ask_existing_ai' | 'ask_onboarding_ai'
 
@@ -185,74 +184,39 @@ export function UploadCloudDialog({ controller }: { controller: WardrobeUploadCo
   const isOnboarding = promptMode === 'ask_onboarding_ai'
 
   return (
-    <Dialog.Root open={pendingFiles.length > 0} onOpenChange={(open) => { if (!open) closeDialog() }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[100] bg-black/60" />
-        <Dialog.Content className="fixed z-[101] left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[90%] max-w-[380px] safe-dialog sticker-card bg-elevated text-fg p-5 space-y-4">
-          <Dialog.Title className="display-title text-h2">
-            {isOnboarding
-              ? `开启云端 AI 处理这 ${pendingFiles.length} 张照片？`
-              : `如何处理这 ${pendingFiles.length} 张照片？`}
-          </Dialog.Title>
-          <Dialog.Description className="text-body-sm text-fg-secondary leading-relaxed">
-            {isOnboarding
-              ? describeUploadDialogAi(dialogCaps)
-              : '选择云端 AI 会把本次照片发送给第三方服务，用于抠图或识别衣物属性。仅存入衣橱时，照片不会发送给第三方 AI。'}
-          </Dialog.Description>
-          <label className="flex items-center gap-2.5 text-body-sm font-bold cursor-pointer">
-            <input
-              type="checkbox"
-              className="w-5 h-5 accent-accent-violet"
-              disabled={submitting}
-              checked={rememberChoice}
-              onChange={(e) => setRememberChoice(e.target.checked)}
-            />
-            {isOnboarding ? '以后上传都按这个选择，不再询问' : '以后都这样，不再询问'}
-          </label>
-          {dialogError && (
-            <p role="alert" className="text-danger text-caption font-bold">
-              {dialogError}
-            </p>
-          )}
-          <button
-            type="button"
-            className="btn-ghost w-full"
-            disabled={submitting}
-            onClick={() => void choose(false)}
-          >
-            仅存入衣橱
-          </button>
-          <button
-            type="button"
-            className="btn-violet w-full"
-            disabled={submitting}
-            onClick={() => void choose(true)}
-          >
-            {submitting ? (
-              <>
-                <AiSpinner size={15} />
-                正在开启并上传…
-              </>
-            ) : isOnboarding ? (
-              <>
-                <Sparkles size={15} strokeWidth={2.2} />
-                开启并使用云端 AI
-              </>
-            ) : (
-              '使用云端 AI'
-            )}
-          </button>
-          <Dialog.Close asChild>
-            <button
-              type="button"
-              disabled={submitting}
-              className="w-full text-caption text-fg-secondary disabled:opacity-50"
-            >
-              取消上传
-            </button>
-          </Dialog.Close>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <ConfirmDialog
+      open={pendingFiles.length > 0}
+      onOpenChange={(next) => { if (!next) closeDialog() }}
+      tone="violet"
+      icon={<Sparkles size={19} strokeWidth={2.3} />}
+      title={isOnboarding
+        ? `开启云端 AI 处理这 ${pendingFiles.length} 张照片？`
+        : `如何处理这 ${pendingFiles.length} 张照片？`}
+      description={isOnboarding
+        ? describeUploadDialogAi(dialogCaps)
+        : '选择云端 AI 会把本次照片发送给第三方服务，用于抠图或识别衣物属性。仅存入衣橱时，照片不会发送给第三方 AI。'}
+      alternativeAction={{ label: '仅存入衣橱', onClick: () => void choose(false) }}
+      confirmLabel={isOnboarding ? '开启并使用云端 AI' : '使用云端 AI'}
+      cancelLabel="取消上传"
+      busy={submitting}
+      busyLabel="正在开启并上传…"
+      error={dialogError}
+      onConfirm={() => choose(true)}
+    >
+      <label className="border-t border-line pt-3.5 flex items-center justify-between gap-3 text-body-sm font-bold cursor-pointer">
+        <span>
+          {isOnboarding ? '以后上传都按这个选择，' : '以后都这样，'}
+          <span className="whitespace-nowrap">不再询问</span>
+        </span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="settings-switch"
+          disabled={submitting}
+          checked={rememberChoice}
+          onChange={(e) => setRememberChoice(e.target.checked)}
+        />
+      </label>
+    </ConfirmDialog>
   )
 }

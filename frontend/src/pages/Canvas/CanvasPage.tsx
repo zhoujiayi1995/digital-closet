@@ -1,6 +1,7 @@
 import { pollInterval } from '../../lib/jobPolling'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
+import { extractApiError } from '../../lib/apiError'
 import type Konva from 'konva'
 import { Stage, Layer, Image as KImage, Line, Rect, Transformer } from 'react-konva'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
@@ -20,6 +21,7 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  TriangleAlert,
   Undo2,
   Wand2,
   X,
@@ -99,6 +101,7 @@ export default function CanvasPage() {
   const [renderOpen, setRenderOpen] = useState(aiRenderParam)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [missingCount, setMissingCount] = useState(0)
@@ -376,17 +379,7 @@ export default function CanvasPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (leaveOpen) {
-        if (e.key === 'Escape') setLeaveOpen(false)
-        return
-      }
-      if (deleteOpen) {
-        if (e.key === 'Escape') setDeleteOpen(false)
-        return
-      }
-      if (drawerOpen || renderOpen) {
-        return
-      }
+      if (leaveOpen || deleteOpen || drawerOpen || renderOpen || e.defaultPrevented) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       const s = useCanvasStore.getState()
@@ -458,17 +451,15 @@ export default function CanvasPage() {
   async function deleteCurrent() {
     if (!store.outfitId || saving) return
     setSaving(true)
-    setSaveError('')
+    setDeleteError('')
     try {
       await outfitsApi.remove(store.outfitId)
       await qc.invalidateQueries({ queryKey: ['outfits'] })
       store.reset(getPreferredBackdropForReset())
       setDeleteOpen(false)
       navigate('/outfits')
-    } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
-      setDeleteOpen(false)
-      setSaveError(msg || '删除搭配失败，请重试')
+    } catch (err) {
+      setDeleteError(extractApiError(err, '删除搭配失败，请重试'))
     } finally {
       setSaving(false)
     }
@@ -554,57 +545,38 @@ export default function CanvasPage() {
         }}
       />
 
-      {leaveOpen && createPortal(
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setLeaveOpen(false)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="leave-canvas-title"
-            className="w-full max-w-[380px] safe-dialog overlay-surface rounded-2xl p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="leave-canvas-title" className="display-title text-h2 mb-2">
-              还有没保存的改动
-            </h2>
-            <p className="text-fg-secondary text-body-sm mb-5">离开会丢失当前拼贴布局。</p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" className="btn-ghost" onClick={() => setLeaveOpen(false)}>
-                继续搭
-              </button>
-              <button type="button" className="btn-primary" onClick={exitCanvas}>
-                直接离开
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+      <ConfirmDialog
+        open={leaveOpen}
+        onOpenChange={setLeaveOpen}
+        tone="warning"
+        icon={<TriangleAlert size={20} strokeWidth={2.3} />}
+        title="还有没保存的改动"
+        description="离开会丢失当前拼贴布局。"
+        cancelLabel="继续搭"
+        confirmLabel="直接离开"
+        onConfirm={exitCanvas}
+      />
 
-      {deleteOpen && createPortal(
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setDeleteOpen(false)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-outfit-title"
-            className="w-full max-w-[380px] safe-dialog overlay-surface rounded-2xl p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="delete-outfit-title" className="display-title text-h2 mb-2">
-              确认删除这套搭配？
-            </h2>
-            <p className="text-fg-secondary text-body-sm mb-5">单品本身不会被删掉。</p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" className="btn-ghost" onClick={() => setDeleteOpen(false)}>
-                取消
-              </button>
-              <button type="button" className="btn-danger btn-danger-muted pressable" disabled={saving} onClick={() => void deleteCurrent()}>
-                {saving ? '处理中' : '确认删除'}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={(next) => {
+          if (!next) setDeleteError('')
+          setDeleteOpen(next)
+        }}
+        tone="danger"
+        icon={<Trash2 size={20} strokeWidth={2.3} />}
+        title="删除这套搭配？"
+        description="删除搭配后，衣橱中的单品仍会保留。"
+        confirmLabel="确认删除"
+        busyLabel="删除中…"
+        busy={saving}
+        error={deleteError}
+        onConfirm={deleteCurrent}
+      >
+        <div className="border-t border-line pt-3.5 text-body-sm font-bold break-all">
+          {store.name || namePlaceholder}
+        </div>
+      </ConfirmDialog>
 
       {outfitId && store.outfitId === outfitId && (
         <OutfitAiRenderSheet
@@ -1185,78 +1157,7 @@ export default function CanvasPage() {
         )}
       </div>
 
-      {/* 底部统一单品选择窗 */}
-      <CanvasItemPickerSheet
-        open={drawerOpen}
-        layers={store.layers}
-        selectedLayerId={store.selectedId}
-        onClose={() => setDrawerOpen(false)}
-        onApply={(nextLayers, nextSelectedId) => {
-          store.setLayers(nextLayers, true)
-          store.select(nextSelectedId)
-        }}
-      />
-
-      {leaveOpen && createPortal(
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setLeaveOpen(false)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="leave-canvas-title"
-            className="w-full max-w-[380px] safe-dialog overlay-surface rounded-2xl p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="leave-canvas-title" className="display-title text-h2 mb-2">
-              还有没保存的改动
-            </h2>
-            <p className="text-fg-secondary text-body-sm mb-5">离开会丢失当前拼贴布局。</p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" className="btn-ghost" onClick={() => setLeaveOpen(false)}>
-                继续搭
-              </button>
-              <button type="button" className="btn-primary" onClick={exitCanvas}>
-                直接离开
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
-
-      {deleteOpen && createPortal(
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center px-5" onClick={() => setDeleteOpen(false)}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-outfit-title"
-            className="w-full max-w-[380px] safe-dialog overlay-surface rounded-2xl p-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="delete-outfit-title" className="display-title text-h2 mb-2">
-              确认删除这套搭配？
-            </h2>
-            <p className="text-fg-secondary text-body-sm mb-5">单品本身不会被删掉。</p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" className="btn-ghost" onClick={() => setDeleteOpen(false)}>
-                取消
-              </button>
-              <button type="button" className="btn-danger btn-danger-muted pressable" disabled={saving} onClick={() => void deleteCurrent()}>
-                {saving ? '处理中' : '确认删除'}
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body,
-      )}
-
-      {outfitId && store.outfitId === outfitId && (
-        <OutfitAiRenderSheet
-          open={renderOpen}
-          outfitId={store.outfitId}
-          onSubmitted={() => showCanvasToast('已开始后台生图', 2200)}
-          onClose={() => setRenderOpen(false)}
-        />
-      )}
+      {sharedOverlays}
     </div>
   )
 }
@@ -1395,6 +1296,7 @@ function OutfitAiRenderContent({
   const [submitting, setSubmitting] = useState(false)
   const [coverBusy, setCoverBusy] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [renderDeleteError, setRenderDeleteError] = useState('')
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [previewId, setPreviewId] = useState<string | null>(null)
@@ -1564,10 +1466,11 @@ function OutfitAiRenderContent({
     }
   }
 
-  async function confirmDeleteRender(renderId: string) {
-    if (deletingId || coverBusy) return
+  async function confirmDeleteRender() {
+    if (!confirmDeleteId || deletingId || coverBusy) return
+    const renderId = confirmDeleteId
     setDeletingId(renderId)
-    setError('')
+    setRenderDeleteError('')
     const nextPreviewId = resolveNextPreviewIdAfterDelete(renders, renderId)
     try {
       await outfitsApi.deleteAiRender(outfitId, renderId)
@@ -1576,11 +1479,8 @@ function OutfitAiRenderContent({
         setPreviewId(nextPreviewId)
       }
       await invalidateCoverQueries()
-    } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message
-      if (mountedRef.current) {
-        setError(msg || '删除 AI 效果图失败，请稍后重试')
-      }
+    } catch (e) {
+      if (mountedRef.current) setRenderDeleteError(extractApiError(e, '删除 AI 效果图失败，请稍后重试'))
     } finally {
       if (mountedRef.current) {
         setDeletingId(null)
@@ -1919,75 +1819,78 @@ function OutfitAiRenderContent({
             )}
 
             {!showLiveStage && previewRender?.image_urls?.large && (
-              confirmDeleteId === previewRender.id ? (
-                <div
-                  role="alert"
-                  className="shrink-0 px-3 md:px-4 py-2.5 border-t-2 border-line-hard bg-[color-mix(in_srgb,var(--semantic-danger)_10%,var(--bg-elevated))] flex items-center justify-between gap-2 min-h-[62px]"
-                >
-                  <span className="text-caption font-bold text-danger leading-snug">
-                    {previewRender.is_featured
-                      ? '删除后将恢复拼贴封面，确认？'
-                      : '确认删除这张效果图？无法恢复'}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      className="btn-ghost min-h-[36px] px-3 text-caption"
-                      disabled={Boolean(deletingId)}
-                      onClick={() => setConfirmDeleteId(null)}
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-danger pressable min-h-[36px] px-3 text-caption"
-                      disabled={Boolean(deletingId)}
-                      onClick={() => void confirmDeleteRender(previewRender.id)}
-                    >
-                      {deletingId === previewRender.id ? '删除中...' : '确认删除'}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="shrink-0 p-2.5 md:px-4 border-t-2 border-line-hard bg-elevated flex items-center gap-2 min-h-[62px]">
-                  {previewRender.is_featured ? (
-                    <button
-                      type="button"
-                      className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
-                      disabled={coverBusy || Boolean(deletingId)}
-                      onClick={() => void applyCover(null)}
-                    >
-                      <RotateCcw size={15} strokeWidth={2.2} className="text-fg-secondary shrink-0" aria-hidden="true" />
-                      {coverBusy ? '切换中...' : '恢复拼贴封面'}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      data-tone="violet"
-                      className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
-                      disabled={coverBusy || Boolean(deletingId)}
-                      onClick={() => void applyCover(previewRender.id)}
-                    >
-                      <Check size={15} strokeWidth={2.5} className="text-accent-violet shrink-0" aria-hidden="true" />
-                      {coverBusy ? '切换中...' : '设为画册封面'}
-                    </button>
-                  )}
+              <div className="shrink-0 p-2.5 md:px-4 border-t-2 border-line-hard bg-elevated flex items-center gap-2 min-h-[62px]">
+                {previewRender.is_featured ? (
                   <button
                     type="button"
-                    className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-fg-secondary hover:text-danger hover:border-danger"
-                    aria-label="删除当前效果图"
+                    className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
                     disabled={coverBusy || Boolean(deletingId)}
-                    onClick={() => setConfirmDeleteId(previewRender.id)}
+                    onClick={() => void applyCover(null)}
                   >
-                    <Trash2 size={15} strokeWidth={2.2} aria-hidden="true" />
-                    删除
+                    <RotateCcw size={15} strokeWidth={2.2} className="text-fg-secondary shrink-0" aria-hidden="true" />
+                    {coverBusy ? '切换中...' : '恢复拼贴封面'}
                   </button>
-                </div>
-              )
+                ) : (
+                  <button
+                    type="button"
+                    data-tone="violet"
+                    className="btn-ghost flex-1 min-h-[42px] px-3.5 text-body-sm"
+                    disabled={coverBusy || Boolean(deletingId)}
+                    onClick={() => void applyCover(previewRender.id)}
+                  >
+                    <Check size={15} strokeWidth={2.5} className="text-accent-violet shrink-0" aria-hidden="true" />
+                    {coverBusy ? '切换中...' : '设为画册封面'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-fg-secondary hover:text-danger hover:border-danger"
+                  aria-label="删除当前效果图"
+                  disabled={coverBusy || Boolean(deletingId)}
+                  onClick={() => {
+                    setRenderDeleteError('')
+                    setConfirmDeleteId(previewRender.id)
+                  }}
+                >
+                  <Trash2 size={15} strokeWidth={2.2} aria-hidden="true" />
+                  删除
+                </button>
+              </div>
             )}
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={open && confirmDeleteId !== null && confirmDeleteId === previewRender?.id}
+        onOpenChange={(next) => { if (!next) setConfirmDeleteId(null) }}
+        tone="danger"
+        icon={<Trash2 size={20} strokeWidth={2.3} />}
+        title="删除这张效果图？"
+        description={previewRender?.is_featured
+          ? '这张效果图正在用作封面。删除后将恢复拼贴封面，效果图无法找回。'
+          : '删除后将无法恢复这张效果图。'}
+        confirmLabel="确认删除"
+        busyLabel="删除中…"
+        busy={Boolean(deletingId)}
+        confirmDisabled={coverBusy}
+        error={renderDeleteError}
+        onConfirm={confirmDeleteRender}
+      >
+        {previewRender?.image_urls && (
+          <div className="border-t border-line pt-3.5 flex items-center gap-3">
+            <ItemThumb
+              src={previewRender.image_urls.thumb || previewRender.image_urls.large}
+              alt="待删除的效果图"
+              className="w-12 h-16 rounded-lg shrink-0"
+              flat
+            />
+            <span className="text-body-sm font-bold">
+              {previewRender.scene_label || (previewRender.mode === 'model' ? '上身效果图' : '平铺效果图')}
+            </span>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   )
 }

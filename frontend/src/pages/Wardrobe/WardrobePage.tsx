@@ -1,10 +1,12 @@
 import { pollInterval } from '../../lib/jobPolling'
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog'
+import { extractApiError } from '../../lib/apiError'
 import { LoadError } from '../../components/ui/LoadError'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
-import { BarChart3, Check, Grid2x2, Grid3x3, Plus, Search, ShoppingBag, SlidersHorizontal, X } from 'lucide-react'
+import { BarChart3, Check, Grid2x2, Grid3x3, Plus, Search, ShoppingBag, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useMe } from '../../hooks/useMe'
 import { dictApi, itemsApi, statsApi } from '../../api'
@@ -64,6 +66,7 @@ function WardrobeContent() {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false)
+  const [batchDeleteError, setBatchDeleteError] = useState('')
   const [taggingId, setTaggingId] = useState<string | null>(null)
 
   const undoId = params.get('undo')
@@ -261,6 +264,7 @@ function WardrobeContent() {
 
   async function runBatch(action: string, payload: object = {}) {
     if (!selectedIds.length || batchBusy) return
+    setBatchDeleteError('')
     setBatchBusy(true)
     try {
       await itemsApi.batch({ item_ids: selectedIds, action, payload })
@@ -271,6 +275,9 @@ function WardrobeContent() {
       qc.invalidateQueries({ queryKey: ['item-facets'] })
       qc.invalidateQueries({ queryKey: ['stats'] })
       if (action === 'delete') qc.invalidateQueries({ queryKey: ['outfits'] })
+    } catch (err) {
+      if (action === 'delete') setBatchDeleteError(extractApiError(err, '批量删除失败，请重试'))
+      else setUploadNote(extractApiError(err, '更新单品状态失败，请重试'))
     } finally {
       setBatchBusy(false)
     }
@@ -775,58 +782,53 @@ function WardrobeContent() {
                 {selectedIds.length === items.length ? '取消全选' : '全选当前'}
               </button>
             </div>
-            {batchDeleteConfirm ? (
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-caption font-bold text-danger">确认删除这 {selectedIds.length} 件？</span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="btn-ghost min-h-[34px] px-3 text-caption"
-                    onClick={() => setBatchDeleteConfirm(false)}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-danger min-h-[34px] px-3 text-caption"
-                    disabled={batchBusy}
-                    onClick={() => void runBatch('delete')}
-                  >
-                    删除
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  className="chip min-h-[36px] text-caption"
-                  disabled={!selectedIds.length || batchBusy}
-                  onClick={() => void runBatch('update_status', { status: 'stored' })}
-                >
-                  换季收纳
-                </button>
-                <button
-                  type="button"
-                  className="chip min-h-[36px] text-caption"
-                  disabled={!selectedIds.length || batchBusy}
-                  onClick={() => void runBatch('update_status', { status: 'active' })}
-                >
-                  恢复在柜
-                </button>
-                <button
-                  type="button"
-                  className="chip min-h-[36px] text-caption border-danger text-danger"
-                  disabled={!selectedIds.length || batchBusy}
-                  onClick={() => setBatchDeleteConfirm(true)}
-                >
-                  删除
-                </button>
-              </div>
-            )}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                className="chip min-h-[36px] text-caption"
+                disabled={!selectedIds.length || batchBusy}
+                onClick={() => void runBatch('update_status', { status: 'stored' })}
+              >
+                换季收纳
+              </button>
+              <button
+                type="button"
+                className="chip min-h-[36px] text-caption"
+                disabled={!selectedIds.length || batchBusy}
+                onClick={() => void runBatch('update_status', { status: 'active' })}
+              >
+                恢复在柜
+              </button>
+              <button
+                type="button"
+                className="chip min-h-[36px] text-caption border-danger text-danger"
+                disabled={!selectedIds.length || batchBusy}
+                onClick={() => {
+                  setBatchDeleteError('')
+                  setBatchDeleteConfirm(true)
+                }}
+              >
+                删除
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={batchDeleteConfirm}
+        onOpenChange={setBatchDeleteConfirm}
+        tone="danger"
+        icon={<Trash2 size={20} strokeWidth={2.3} />}
+        title={`删除这 ${selectedIds.length} 件单品？`}
+        description={`确认后，所选的 ${selectedIds.length} 件单品将从衣橱中移除。`}
+        confirmLabel="确认删除"
+        busyLabel="删除中…"
+        busy={batchBusy}
+        confirmDisabled={!selectedIds.length}
+        error={batchDeleteError}
+        onConfirm={() => runBatch('delete')}
+      />
 
       {/* 精简筛选底部抽屉（宽屏居中模态框） */}
       {filterOpen && createPortal(

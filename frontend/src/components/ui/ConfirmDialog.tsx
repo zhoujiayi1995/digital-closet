@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { AlertCircle, Loader2, X } from 'lucide-react'
@@ -13,11 +13,12 @@ export interface ConfirmDialogProps {
   children?: ReactNode
   error?: string
   cancelLabel?: string
+  alternativeAction?: { label: string; onClick: () => void }
   confirmLabel: string
   busyLabel?: string
   busy?: boolean
   confirmDisabled?: boolean
-  tone?: 'danger' | 'neutral' | 'violet'
+  tone?: 'danger' | 'warning' | 'violet'
   onConfirm: () => void | Promise<void>
 }
 
@@ -30,6 +31,7 @@ export function ConfirmDialog({
   children,
   error,
   cancelLabel = '取消',
+  alternativeAction,
   confirmLabel,
   busyLabel,
   busy = false,
@@ -38,6 +40,7 @@ export function ConfirmDialog({
   onConfirm,
 }: ConfirmDialogProps) {
   const reduceMotion = useReducedMotion()
+  const opener = useRef<HTMLElement | null>(null)
 
   return (
     <Dialog.Root
@@ -64,6 +67,14 @@ export function ConfirmDialog({
               <Dialog.Content
                 asChild
                 forceMount
+                onOpenAutoFocus={() => {
+                  opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+                }}
+                onCloseAutoFocus={(event) => {
+                  // These controlled dialogs have no Dialog.Trigger for Radix to return focus to.
+                  event.preventDefault()
+                  if (opener.current?.isConnected) opener.current.focus({ preventScroll: true })
+                }}
                 onEscapeKeyDown={(e) => {
                   if (busy) e.preventDefault()
                 }}
@@ -83,7 +94,6 @@ export function ConfirmDialog({
                     <div className="flex items-center gap-3 min-w-0">
                       {icon && (
                         <motion.span
-                          data-tone={tone}
                           initial={reduceMotion ? false : { scale: 0.82, rotate: -10 }}
                           animate={{ scale: 1, rotate: -3 }}
                           transition={reduceMotion ? { duration: 0 } : SPRING_STAMP}
@@ -121,32 +131,48 @@ export function ConfirmDialog({
                       className="rounded-xl border border-[color-mix(in_srgb,var(--semantic-danger)_45%,transparent)] bg-[color-mix(in_srgb,var(--semantic-danger)_10%,transparent)] px-3 py-2 text-caption font-bold text-danger flex items-start gap-2"
                     >
                       <AlertCircle size={15} strokeWidth={2.2} className="shrink-0 mt-0.5" aria-hidden="true" />
-                      <span>{error}</span>
+                      <span className="min-w-0 break-words">{error}</span>
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
-                    <Dialog.Close asChild>
-                      <button type="button" className="btn-ghost min-h-[44px]" disabled={busy}>
-                        {cancelLabel}
+                  <div className={`grid gap-2.5 pt-1 ${alternativeAction ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                    {alternativeAction ? (
+                      <button
+                        type="button"
+                        className="btn-ghost min-h-[44px]"
+                        disabled={busy}
+                        onClick={alternativeAction.onClick}
+                      >
+                        {alternativeAction.label}
                       </button>
-                    </Dialog.Close>
+                    ) : (
+                      <Dialog.Close asChild>
+                        <button type="button" className="btn-ghost min-h-[44px]" disabled={busy}>
+                          {cancelLabel}
+                        </button>
+                      </Dialog.Close>
+                    )}
                     <button
                       type="button"
                       aria-busy={busy}
-                      className={
-                        tone === 'danger'
-                          ? 'btn-danger-solid min-h-[44px]'
-                          : tone === 'violet'
-                            ? 'btn-violet min-h-[44px] px-[18px] text-body-sm'
-                            : 'btn-ink min-h-[44px]'
-                      }
+                      className="confirm-dialog-action"
                       disabled={busy || confirmDisabled}
                       onClick={() => void onConfirm()}
                     >
                       {busy && <Loader2 size={15} className="animate-spin" aria-hidden="true" />}
                       <span>{busy ? busyLabel || confirmLabel : confirmLabel}</span>
                     </button>
+                    {alternativeAction && (
+                      <Dialog.Close asChild>
+                        <button
+                          type="button"
+                          className="btn-text min-h-[44px] justify-center text-fg-secondary"
+                          disabled={busy}
+                        >
+                          {cancelLabel}
+                        </button>
+                      </Dialog.Close>
+                    )}
                   </div>
                 </motion.div>
               </Dialog.Content>

@@ -1,6 +1,6 @@
 import { pollInterval } from '../../lib/jobPolling'
 import { LoadError } from '../../components/ui/LoadError'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -98,6 +98,15 @@ export default function ItemDetailPage() {
   const [colorOpen, setColorOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const deleteItem = useMutation({
+    mutationFn: (itemId: string) => itemsApi.remove(itemId),
+    onSuccess: (res, itemId) => {
+      for (const key of ['items', 'item-facets', 'outfits', 'stats']) {
+        void qc.invalidateQueries({ queryKey: [key] })
+      }
+      navigate(`/wardrobe?undo=${itemId}&token=${res.undo_token}`)
+    },
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -123,6 +132,7 @@ export default function ItemDetailPage() {
   const priceRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
+    setConfirmDelete(false)
     setAiConfirm(null)
     setAiConfirmError('')
     lastAiConfirmRef.current = null
@@ -492,7 +502,11 @@ export default function ItemDetailPage() {
             type="button"
             className="btn-icon min-w-[38px] min-h-[38px]"
             aria-label="删除单品"
-            onClick={() => setConfirmDelete((v) => !v)}
+            disabled={busy || deleteItem.isPending}
+            onClick={() => {
+              deleteItem.reset()
+              setConfirmDelete(true)
+            }}
           >
             <Trash2 size={16} strokeWidth={2} className="text-danger-muted" aria-hidden />
           </button>
@@ -531,33 +545,26 @@ export default function ItemDetailPage() {
         </div>
       )}
 
-      {confirmDelete && (
-        <div className="sticker-card p-4 shadow-none space-y-3">
-          <p className="text-body-sm font-bold">
-            确认删除「{item.name}」？
-            {relatedOutfits.length > 0 ? `它正被 ${relatedOutfits.length} 套搭配使用。` : ''}
-          </p>
-          <div className="grid grid-cols-2 gap-2.5">
-            <button type="button" className="btn-ghost min-h-[40px]" onClick={() => setConfirmDelete(false)}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn-danger btn-danger-muted pressable min-h-[40px]"
-              onClick={async () => {
-                const res = await itemsApi.remove(item.id)
-                qc.invalidateQueries({ queryKey: ['items'] })
-                qc.invalidateQueries({ queryKey: ['item-facets'] })
-                qc.invalidateQueries({ queryKey: ['outfits'] })
-                qc.invalidateQueries({ queryKey: ['stats'] })
-                navigate(`/wardrobe?undo=${item.id}&token=${res.undo_token}`)
-              }}
-            >
-              确认删除
-            </button>
-          </div>
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        tone="danger"
+        icon={<Trash2 size={20} strokeWidth={2.3} />}
+        title="删除这件单品？"
+        description={relatedOutfits.length
+          ? `这件单品正被 ${relatedOutfits.length} 套搭配使用，确认将它从衣橱中移除吗？`
+          : '确认后，这件单品将从衣橱中移除。'}
+        confirmLabel="确认删除"
+        busyLabel="删除中…"
+        busy={deleteItem.isPending}
+        error={deleteItem.isError ? extractApiError(deleteItem.error, '删除单品失败，请重试') : undefined}
+        onConfirm={() => deleteItem.mutate(item.id)}
+      >
+        <div className="border-t border-line pt-3.5 flex items-center gap-3">
+          <ItemThumb src={item.image_urls?.thumb || displaySrc} alt="" className="w-11 h-11 rounded-xl shrink-0" flat />
+          <span className="text-body-sm font-bold break-all">{item.name}</span>
         </div>
-      )}
+      </ConfirmDialog>
 
       {/* 宽屏左图右表 12 栏详情布局 */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 md:gap-6 items-start">

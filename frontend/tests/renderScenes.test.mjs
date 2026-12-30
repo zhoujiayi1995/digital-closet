@@ -110,7 +110,7 @@ test('AI render sheet aligns with CityPickerModal BottomSheet, keeps equal mode 
   assert.equal(src.includes("r.status === 'failed'"), false)
   assert.equal(src.includes('outfitsApi.deleteAiRender'), true)
   assert.equal(src.includes('当前封面'), true)
-  assert.equal(src.includes('删除后将恢复拼贴封面，确认？'), true)
+  assert.match(src, /<ConfirmDialog\s+open=\{open && confirmDeleteId !== null[\s\S]*删除后将恢复拼贴封面/)
   assert.equal(src.includes('btn-ghost flex-1 min-h-[42px]'), true)
   assert.equal(src.includes('data-tone="lime"'), true)
   assert.equal(src.includes('使用我的个人肖像'), true)

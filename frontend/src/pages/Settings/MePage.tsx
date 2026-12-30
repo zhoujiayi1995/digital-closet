@@ -1362,7 +1362,7 @@ export default function MePage() {
         confirmLabel="确认退出"
         busyLabel="正在退出..."
         busy={logoutBusy}
-        tone="neutral"
+        tone="warning"
         onConfirm={handleConfirmLogout}
       >
         <div className="border-t border-line pt-3.5 flex items-center gap-3">

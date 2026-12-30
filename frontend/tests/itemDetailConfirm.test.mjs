@@ -61,19 +61,51 @@ test('ItemDetailPage uses custom violet ConfirmDialog instead of window.confirm 
 
 test('ConfirmDialog supports violet tone and responsive mobile/widescreen sizing', () => {
   const src = read('src/components/ui/ConfirmDialog.tsx')
-  assert.match(src, /tone\?:\s*'danger'\s*\|\s*'neutral'\s*\|\s*'violet'/)
+  assert.match(src, /tone\?:\s*'danger'\s*\|\s*'warning'\s*\|\s*'violet'/)
   assert.match(src, /safe-dialog/)
   assert.match(src, /max-w-\[368px\]\s+md:max-w-\[420px\]/)
   assert.match(src, /p-5\s+md:p-6/)
   assert.match(src, /pt-\[max\(16px,env\(safe-area-inset-top\)\)\]/)
   assert.match(src, /pb-\[max\(16px,env\(safe-area-inset-bottom\)\)\]/)
-  assert.match(src, /btn-violet min-h-\[44px\]/)
+  assert.match(src, /className="confirm-dialog-action"/)
 })
 
 test('globals.css defines dark and light violet styles for ConfirmDialog and btn-violet busy state', () => {
   const css = read('src/styles/globals.css')
   assert.match(css, /\.confirm-dialog-surface\[data-tone='violet'\]/)
   assert.match(css, /\[data-theme='light'\]\s+\.confirm-dialog-surface\[data-tone='violet'\]/)
-  assert.match(css, /\.confirm-dialog-stamp\[data-tone='violet'\]/)
+  for (const selector of ['confirm-dialog-stamp', 'confirm-dialog-action']) {
+    const rule = css.split('.' + selector + ' {')[1].split('}')[0]
+    assert.match(rule, /background: var\(--confirm-accent\)/)
+    assert.match(rule, /color: var\(--confirm-ink\)/)
+  }
   assert.match(css, /\.btn-violet\[aria-busy='true'\]:disabled/)
+})
+
+test('all confirmation entry points use the same three action colors', () => {
+  const entries = {
+    'pages/ItemDetail/ItemDetailPage': ['danger', 'violet'],
+    'pages/Wardrobe/WardrobePage': ['danger'],
+    'pages/Canvas/CanvasPage': ['danger', 'danger', 'warning'],
+    'pages/Settings/MePage': ['danger', 'warning'],
+    'components/wardrobe/UploadCloudDialog': ['violet'],
+    'components/wear/DuplicateWearDialog': ['warning'],
+  }
+  for (const [file, tones] of Object.entries(entries)) {
+    const source = read('src/' + file + '.tsx')
+    const dialogs = source.split('<ConfirmDialog').slice(1)
+    assert.deepEqual(dialogs.map(dialog => dialog.match(/tone="(\w+)"/)?.[1]).sort(), tones, file)
+  }
+  const css = read('src/styles/globals.css')
+  assert.match(css, /data-tone='warning'\] \{\s*--confirm-accent: var\(--print-yellow\)/)
+  assert.match(css, /data-tone='danger'\] \{\s*--confirm-accent: var\(--semantic-danger\)/)
+  assert.match(css, /data-tone='violet'\] \{\s*--confirm-accent: var\(--accent-violet\)/)
+})
+
+test('upload remembers the choice with the settings switch in the dialog accent color', () => {
+  const upload = read('src/components/wardrobe/UploadCloudDialog.tsx')
+  assert.match(upload, /role="switch"\s+className="settings-switch"\s+disabled=\{submitting\}\s+checked=\{rememberChoice\}/)
+  const rule = read('src/styles/globals.css').split('.confirm-dialog-surface .settings-switch {')[1].split('}')[0]
+  assert.match(rule, /--accent: var\(--confirm-accent\)/)
+  assert.match(rule, /--switch-thumb: var\(--confirm-ink\)/)
 })

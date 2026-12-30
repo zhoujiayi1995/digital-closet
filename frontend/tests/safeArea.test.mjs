@@ -110,8 +110,9 @@ test('all bottom sheets, drawers, lightboxes, and dialogs respect top and bottom
   assert.match(wardrobe, /pb-\[max\(20px,env\(safe-area-inset-bottom\)\)\]/)
 
   const canvas = read('src/pages/Canvas/CanvasPage.tsx')
-  assert.match(canvas, /leaveOpen && createPortal\(/)
-  assert.match(canvas, /deleteOpen && createPortal\(/)
+  assert.match(canvas, /<ConfirmDialog\s+open=\{leaveOpen\}/)
+  assert.match(canvas, /<ConfirmDialog\s+open=\{deleteOpen\}/)
+  assert.equal(canvas.match(/\{sharedOverlays\}/g)?.length, 2, 'both layouts mount the same dialogs')
   assert.doesNotMatch(canvas, /!mt-0/, 'portaled dialogs should not need !mt-0 workaround')
 
   const me = read('src/pages/Settings/MePage.tsx')
@@ -119,7 +120,7 @@ test('all bottom sheets, drawers, lightboxes, and dialogs respect top and bottom
   assert.doesNotMatch(me, /!mt-0/, 'portaled portrait preview should not need !mt-0 workaround')
 
   assert.match(read('src/components/ui/ConfirmDialog.tsx'), /safe-dialog/)
-  assert.match(read('src/components/wardrobe/UploadCloudDialog.tsx'), /safe-dialog/)
+  assert.match(read('src/components/wardrobe/UploadCloudDialog.tsx'), /<ConfirmDialog/)
 })
 
 test('canvas toolbar scrolls with the page in browser and standalone modes', () => {

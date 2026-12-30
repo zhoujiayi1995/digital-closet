@@ -1,6 +1,7 @@
 :root {
   /* Flat print inks: sticker fills and Light-theme hard shadows, identical in both themes */
   --print-lime: #c8ff2e;
+  --print-yellow: #ffda36;
   --print-cyan: #00f0ff;
   --print-pink: #ff2a85;
   --print-violet: #a855f7;

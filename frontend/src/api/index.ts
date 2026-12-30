@@ -6,6 +6,7 @@ import api, {
   refreshAccessToken,
   updateAccessToken,
 } from './client'
+import { confirmDuplicateWear } from '../stores/duplicateWearStore'
 import type { ThinkingDepth } from '../lib/thinkingDepth'
 
 export const authApi = {
@@ -149,12 +150,15 @@ export const calendarApi = {
 }
 
 async function writeWear(send: (force: boolean) => Promise<{ data: unknown }>, force = false) {
+  const signal = sessionSignal()
   let result
   try {
     result = await send(force)
   } catch (err) {
     const problem = (err as { response?: { data?: { error?: { code: string; message: string } } } }).response?.data?.error
-    if (force || problem?.code !== 'DUPLICATE_WEAR_LOG' || !window.confirm(problem.message + '，确定再记一次吗？')) throw err
+    if (force || problem?.code !== 'DUPLICATE_WEAR_LOG') throw err
+    const accepted = await confirmDuplicateWear(problem.message, signal)
+    if (!accepted || signal.aborted) throw err
     result = await send(true)
   }
   const keys = ['item', 'stats', 'items', 'outfit', 'outfits', 'calendar', 'wear-suggestions', 'me']
