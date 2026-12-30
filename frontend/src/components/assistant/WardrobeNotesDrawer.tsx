@@ -5,6 +5,7 @@ import { motion } from 'framer-motion'
 import { BookOpen, Check, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react'
 import { notesApi, type WardrobeNote } from '../../api'
 import { extractApiError } from '../../lib/apiError'
+import { AdvisorPageHeader } from './AdvisorPageHeader'
 import { BottomSheet, type SheetDragProps } from '../ui/BottomSheet'
 import { Skeleton } from '../ui/primitives'
 
@@ -18,18 +19,24 @@ const EMPTY_EXAMPLES = [
 
 export function WardrobeNotesDrawer({
   open,
+  onBack,
   onClose,
 }: {
   open: boolean
+  onBack?: () => void
   onClose: () => void
 }) {
+  if (onBack) {
+    return open ? <WardrobeNotesContent open onBack={onBack} onClose={onClose} /> : null
+  }
+
   return (
     <BottomSheet
       open={open}
       onClose={onClose}
       ariaLabel="个人穿搭笔记"
       sizing="auto"
-      desktopMaxWidthClass="md:max-w-[580px]"
+      desktopMode="drawer-right"
       zClassName="z-50"
     >
       {({ drag }) => (
@@ -45,12 +52,14 @@ export function WardrobeNotesDrawer({
 
 function WardrobeNotesContent({
   open,
+  onBack,
   onClose,
   drag,
 }: {
   open: boolean
+  onBack?: () => void
   onClose: () => void
-  drag: SheetDragProps
+  drag?: SheetDragProps
 }) {
   const qc = useQueryClient()
   const [draft, setDraft] = useState('')
@@ -143,30 +152,39 @@ function WardrobeNotesContent({
   return (
     <div className="flex-auto min-h-0 flex flex-col">
       {/* Header */}
-      <motion.header
-        {...drag}
-        className="px-4 pt-1 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-3 shrink-0 touch-none select-none"
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-9 h-9 rounded-[10px] bg-accent-violet text-accent-violet-ink border border-[#0b0c0f] shadow-hard-sm flex items-center justify-center shrink-0">
-            <BookOpen size={17} strokeWidth={2.2} />
-          </span>
-          <div className="min-w-0">
-            <h2 className="display-title text-h2 leading-tight">个人穿搭笔记</h2>
-            <p className="font-mono text-[10px] text-fg-tertiary tabular mt-0.5">
-              {totalNotes}/{maxTotal} 条
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          aria-label="关闭笔记"
-          className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
-          onClick={onClose}
+      {onBack ? (
+        <AdvisorPageHeader
+          title="个人穿搭笔记"
+          count={`${totalNotes}/${maxTotal} 条`}
+          onBack={onBack}
+          onClose={onClose}
+        />
+      ) : (
+        <motion.header
+          {...drag}
+          className="px-4 pt-1 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-3 shrink-0 touch-none select-none"
         >
-          <X size={16} strokeWidth={2.2} />
-        </button>
-      </motion.header>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-[10px] bg-accent-violet text-accent-violet-ink border border-[#0b0c0f] shadow-hard-sm flex items-center justify-center shrink-0">
+              <BookOpen size={17} strokeWidth={2.2} />
+            </span>
+            <div className="min-w-0">
+              <h2 className="display-title text-h2 leading-tight">个人穿搭笔记</h2>
+              <p className="font-mono text-[10px] text-fg-tertiary tabular mt-0.5">
+                {totalNotes}/{maxTotal} 条
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭笔记"
+            className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
+            onClick={onClose}
+          >
+            <X size={16} strokeWidth={2.2} />
+          </button>
+        </motion.header>
+      )}
 
       {/* Scope hint */}
       <div className="px-4 md:px-5 py-2.5 bg-sunken border-b border-line flex items-center gap-2 text-caption text-fg-secondary shrink-0">

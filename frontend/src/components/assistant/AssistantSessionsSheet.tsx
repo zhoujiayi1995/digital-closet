@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { History, Pencil, Trash2, X } from 'lucide-react'
+import { AdvisorPageHeader } from './AdvisorPageHeader'
 import { BottomSheet, type SheetDragProps } from '../ui/BottomSheet'
 
 export interface AssistantSessionSummary {
@@ -18,14 +19,20 @@ interface AssistantSessionsSheetProps {
   onSelectSession: (id: string, title: string) => void
   onRenameSession: (id: string, title: string) => Promise<void>
   onDeleteSession: (id: string) => Promise<void>
+  onBack?: () => void
   onClose: () => void
 }
 
 export function AssistantSessionsSheet({
   open,
+  onBack,
   onClose,
   ...rest
 }: AssistantSessionsSheetProps) {
+  if (onBack) {
+    return open ? <SessionsSheetContent {...rest} onBack={onBack} onClose={onClose} /> : null
+  }
+
   return (
     <BottomSheet open={open} onClose={onClose} ariaLabel="历史对话" sizing="auto" zClassName="z-50">
       {({ drag }) => (
@@ -40,7 +47,7 @@ export function AssistantSessionsSheet({
 }
 
 interface SessionsSheetContentProps extends Omit<AssistantSessionsSheetProps, 'open'> {
-  drag: SheetDragProps
+  drag?: SheetDragProps
 }
 
 function SessionsSheetContent({
@@ -49,6 +56,7 @@ function SessionsSheetContent({
   onSelectSession,
   onRenameSession,
   onDeleteSession,
+  onBack,
   onClose,
   drag,
 }: SessionsSheetContentProps) {
@@ -81,23 +89,27 @@ function SessionsSheetContent({
 
   return (
     <div className="flex-auto min-h-0 flex flex-col">
-      <motion.header
-        {...drag}
-        className="px-4 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <History size={16} className="text-accent-fg shrink-0" />
-          <h2 className="display-title text-h2 leading-tight truncate">历史对话</h2>
-        </div>
-        <button
-          type="button"
-          aria-label="关闭"
-          className="btn-icon min-w-[34px] min-h-[34px] shrink-0"
-          onClick={onClose}
+      {onBack ? (
+        <AdvisorPageHeader title="历史对话" onBack={onBack} onClose={onClose} />
+      ) : (
+        <motion.header
+          {...drag}
+          className="px-4 pb-3 md:px-5 md:py-4 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-2 shrink-0 touch-none select-none"
         >
-          <X size={16} strokeWidth={2.2} />
-        </button>
-      </motion.header>
+          <div className="flex items-center gap-2 min-w-0">
+            <History size={16} className="text-accent-fg shrink-0" />
+            <h2 className="display-title text-h2 leading-tight truncate">历史对话</h2>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭"
+            className="btn-icon min-w-[34px] min-h-[34px] shrink-0"
+            onClick={onClose}
+          >
+            <X size={16} strokeWidth={2.2} />
+          </button>
+        </motion.header>
+      )}
 
       <div className="flex-auto min-h-0 overflow-y-auto overscroll-contain no-scrollbar p-3.5 space-y-2 pb-[max(16px,env(safe-area-inset-bottom))]">
         {sessions.length === 0 ? (

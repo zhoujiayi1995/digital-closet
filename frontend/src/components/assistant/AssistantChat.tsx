@@ -26,6 +26,7 @@ import {
 import { assistantApi, dictApi, itemsApi, meApi, wearApi } from '../../api'
 import { currentSession } from '../../api/client'
 import { useClosetDay } from '../../hooks/useClosetDay'
+import { useViewportMode } from '../../hooks/useViewportMode'
 import { useMe } from '../../hooks/useMe'
 import { useDailySuggestions } from '../../hooks/useDailySuggestions'
 import { useCanvasStore } from '../../stores/canvasStore'
@@ -112,6 +113,8 @@ type PendingScroll =
   | { type: 'send'; userKey: string; aiKey: string; smooth: boolean }
   | { type: 'history' }
 
+type AdvisorPage = 'chat' | 'sessions' | 'notes'
+
 interface AssistantChatProps {
   open: boolean
   intent: AdvisorIntent | null
@@ -148,8 +151,30 @@ export default function AssistantChat({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  const [sessionsOpen, setSessionsOpen] = useState(false)
-  const [notesOpen, setNotesOpen] = useState(false)
+  const { isWide } = useViewportMode()
+  const [page, setPage] = useState<AdvisorPage>('chat')
+  const chatRef = useRef<HTMLDivElement>(null)
+  const pageOpener = useRef<HTMLButtonElement | null>(null)
+  const sessionsOpen = page === 'sessions'
+  const notesOpen = page === 'notes'
+  const showingPage = isWide && page !== 'chat'
+
+  function openPage(next: 'sessions' | 'notes', trigger: HTMLButtonElement) {
+    pageOpener.current = trigger
+    setPage(next)
+  }
+
+  function returnToChat() {
+    setPage('chat')
+  }
+
+  useLayoutEffect(() => {
+    if (chatRef.current) chatRef.current.inert = showingPage
+    if (page !== 'chat') return
+    if (open && isWide) pageOpener.current?.focus({ preventScroll: true })
+    pageOpener.current = null
+  }, [page, open, isWide, showingPage])
+
   const [pickerOpen, setPickerOpen] = useState(false)
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false)
   const [pendingThinkingDepth, setPendingThinkingDepth] = useState<ThinkingDepth | null>(null)
@@ -271,7 +296,7 @@ export default function AssistantChat({
     handledIntentRef.current = intent
     onIntentHandled()
 
-    if (intent.openSessions) setSessionsOpen(true)
+    if (intent.openSessions) setPage('sessions')
     if (intent.session) openSession(intent.session, '衣橱顾问')
     if (!intent.item && !intent.prompt && !intent.attachment) return
 
@@ -301,11 +326,10 @@ export default function AssistantChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intent])
 
-  // These layers live outside the sheet, so they would outlast it when the back button closes it.
+  // Reset navigation and dismiss portalled overlays when the advisor closes.
   useEffect(() => {
     if (open) return
-    setSessionsOpen(false)
-    setNotesOpen(false)
+    returnToChat()
     setPickerOpen(false)
     setThinkingMenuOpen(false)
     setLightboxUrl(null)
@@ -319,11 +343,12 @@ export default function AssistantChat({
       if (lightboxUrl) setLightboxUrl(null)
       else if (thinkingMenuOpen) setThinkingMenuOpen(false)
       else if (pickerOpen) setPickerOpen(false)
-      else if (!notesOpen && !sessionsOpen) onClose()
+      else if (page === 'chat') onClose()
+      else if (isWide) returnToChat()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, lightboxUrl, thinkingMenuOpen, pickerOpen, notesOpen, sessionsOpen, onClose])
+  }, [open, lightboxUrl, thinkingMenuOpen, pickerOpen, page, isWide, onClose])
 
   // Keep the live turn's trailing spacer synced and execute only explicit scroll intents
   // (new chat, sending a prompt, or first load of a history session). Answer updates,
@@ -457,7 +482,7 @@ export default function AssistantChat({
     setSessionTitle('新对话')
     setMessages([])
     setError('')
-    setSessionsOpen(false)
+    returnToChat()
   }
 
   function openSession(id: string, title: string) {
@@ -475,7 +500,7 @@ export default function AssistantChat({
     setSessionId(id)
     setSessionTitle(title)
     setError('')
-    setSessionsOpen(false)
+    returnToChat()
   }
 
   function replaceAttachment(next: AttachmentBrief | null) {
@@ -882,8 +907,13 @@ export default function AssistantChat({
     }
   }
 
-  return (
-    <div className="flex-1 min-h-0 flex flex-col">
+  // Keep the chat mounted and measurable while the drawer shows a different page.
+  const chat = (
+    <div
+      ref={chatRef}
+      aria-hidden={showingPage || undefined}
+      className={`flex-1 min-h-0 flex flex-col ${showingPage ? 'absolute inset-0 opacity-0' : ''}`}
+    >
       {/* 一体化电光紫顾问顶帽：含拖拽手柄、标题兼历史切换器与统一操作栏 */}
       <motion.header
         {...drag}
@@ -899,10 +929,10 @@ export default function AssistantChat({
               type="button"
               className="advisor-session-trigger group flex items-center gap-2 w-full min-w-0 rounded-[10px] px-1.5 py-0.5 -ml-1.5 text-left"
               aria-label={`历史对话，当前：${sessionTitle}`}
-              aria-haspopup="dialog"
+              aria-haspopup={isWide ? undefined : 'dialog'}
               aria-expanded={sessionsOpen}
               title={sessionTitle}
-              onClick={() => setSessionsOpen(true)}
+              onClick={(event) => openPage('sessions', event.currentTarget)}
             >
               <span
                 className={`advisor-header-stamp w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0 ${
@@ -938,9 +968,9 @@ export default function AssistantChat({
             <button
               type="button"
               aria-label="个人穿搭笔记"
-              aria-haspopup="dialog"
+              aria-haspopup={isWide ? undefined : 'dialog'}
               aria-expanded={notesOpen}
-              onClick={() => setNotesOpen(true)}
+              onClick={(event) => openPage('notes', event.currentTarget)}
               className="advisor-header-btn advisor-header-notes inline-flex items-center gap-1.5 h-[36px] px-2.5 text-[12px] font-bold"
             >
               <BookOpen size={14} strokeWidth={2.2} className="text-accent-violet shrink-0" aria-hidden="true" />
@@ -1020,7 +1050,7 @@ export default function AssistantChat({
               <button
                 type="button"
                 className="btn-ghost min-h-[36px] px-3 text-caption"
-                onClick={() => setNotesOpen(true)}
+                onClick={(event) => openPage('notes', event.currentTarget)}
               >
                 管理穿搭笔记
               </button>
@@ -1580,8 +1610,12 @@ export default function AssistantChat({
           </div>
         </div>
       </div>
+    </div>
+  )
 
-      {/* 历史会话抽屉 */}
+  return (
+    <div className="contents md:relative md:flex md:flex-1 md:min-h-0 md:flex-col">
+      {chat}
       <AssistantSessionsSheet
         open={sessionsOpen}
         sessions={sessions}
@@ -1589,11 +1623,15 @@ export default function AssistantChat({
         onSelectSession={openSession}
         onRenameSession={submitRename}
         onDeleteSession={confirmDeleteSession}
-        onClose={() => setSessionsOpen(false)}
+        onBack={isWide ? returnToChat : undefined}
+        onClose={isWide ? onClose : returnToChat}
       />
 
-      {/* 个人穿搭笔记抽屉 */}
-      <WardrobeNotesDrawer open={notesOpen} onClose={() => setNotesOpen(false)} />
+      <WardrobeNotesDrawer
+        open={notesOpen}
+        onBack={isWide ? returnToChat : undefined}
+        onClose={isWide ? onClose : returnToChat}
+      />
 
       {/* 焦点单品选择器 */}
       <FocusItemPicker

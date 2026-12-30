@@ -2,12 +2,16 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
 
 const read = (rel) => readFileSync(resolve(process.cwd(), rel), 'utf8')
 
 const vite = await createServer({
   configFile: false,
+  esbuild: { jsx: 'automatic' },
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 })
@@ -61,7 +65,7 @@ test('AppShell mounts SideNav on tablet/desktop (including /canvas) and keeps bo
   assert.match(sideNav, /\/buy-check/)
 })
 
-test('BottomSheet adapts to right drawer for AdvisorSheet and centered modals for other sheets', () => {
+test('Advisor and standalone wardrobe notes use the same responsive right drawer', () => {
   const sheet = read('src/components/ui/BottomSheet.tsx')
   assert.match(sheet, /desktopMode\?:\s*BottomSheetDesktopMode/)
   assert.match(sheet, /data-presentation=\{presentation\}/)
@@ -69,6 +73,30 @@ test('BottomSheet adapts to right drawer for AdvisorSheet and centered modals fo
 
   const advisor = read('src/components/assistant/AdvisorSheet.tsx')
   assert.match(advisor, /desktopMode="drawer-right"/)
+  const notes = read('src/components/assistant/WardrobeNotesDrawer.tsx')
+  assert.match(notes, /desktopMode="drawer-right"/)
+})
+
+test('wide advisor pages render inline with Back and Close, without a second dialog', async () => {
+  const { WardrobeNotesDrawer } = await vite.ssrLoadModule('/src/components/assistant/WardrobeNotesDrawer.tsx')
+  const { AssistantSessionsSheet } = await vite.ssrLoadModule('/src/components/assistant/AssistantSessionsSheet.tsx')
+  const client = new QueryClient()
+  client.setQueryData(['wardrobe-notes'], { items: [{ id: 'n1', content: '偏爱短款' }] })
+  const props = { onBack: () => {}, onClose: () => {} }
+  const render = (component, open) => renderToStaticMarkup(
+    createElement(QueryClientProvider, { client },
+      createElement(component, { ...props, open, sessions: [{ id: 's1', title: '通勤搭配', message_count: 2 }] }),
+    ),
+  )
+  for (const [component, content] of [[WardrobeNotesDrawer, '偏爱短款'], [AssistantSessionsSheet, '通勤搭配']]) {
+    const page = render(component, true)
+    assert.ok(page.includes(content))
+    assert.match(page, /返回对话/)
+    assert.match(page, /关闭顾问/)
+    assert.doesNotMatch(page, /role="dialog"/)
+    assert.equal(render(component, false), '')
+  }
+  client.clear()
 })
 
 test('Canvas desktop studio provides 3-column desktop workbench with instant inline picker', () => {

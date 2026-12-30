@@ -261,7 +261,7 @@ test('AdvisorSheet and AssistantChat render a unified violet header without a co
   assert.ok(header.includes('advisor-session-trigger'), 'title and history switcher should merge into one left control')
   assert.match(header, /<h1[^>]*flex-1 min-w-0/, 'title heading should claim available width to prevent button shrink collapse')
   assert.match(header, /advisor-session-trigger[^"]*w-full min-w-0/, 'session switcher button should fill heading width cleanly')
-  assert.ok(header.includes('aria-haspopup="dialog"'), 'session trigger should announce dialog popup')
+  assert.ok(header.includes("aria-haspopup={isWide ? undefined : 'dialog'}"), 'only mobile opens a separate dialog')
   assert.ok(header.includes('历史对话'), 'header should keep history entry label')
   assert.ok(header.includes('笔记'), 'header should preserve text label for wardrobe notes')
   assert.equal(header.includes('sessions.length'), false, 'header must not display history session count')
