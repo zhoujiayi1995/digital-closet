@@ -374,9 +374,9 @@ export default function HomePage() {
                         aria-label="删除今日记录"
                         disabled={busyId === log.id}
                         onClick={() => void deleteLog(log.id)}
-                        className="btn-icon min-w-[36px] min-h-[36px] shrink-0 text-fg-tertiary hover:text-danger"
+                        className="btn-icon min-w-[36px] min-h-[36px] shrink-0"
                       >
-                        <Trash2 size={15} strokeWidth={2} />
+                        <Trash2 size={15} strokeWidth={2} className="text-danger-muted" aria-hidden />
                       </button>
                     </div>
                   </div>
