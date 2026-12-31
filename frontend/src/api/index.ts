@@ -87,11 +87,14 @@ export const dictApi = {
 export const itemsApi = {
   list: (params: Record<string, unknown>) => api.get('/items', { params }).then((r) => r.data),
   get: (id: string) => api.get(`/items/${id}`).then((r) => r.data),
-  upload: (files: File[], allowCloud = false, categoryIds?: number[]) => {
+  upload: (files: File[], allowCloud = false, categoryIds?: number[], names?: string[]) => {
     const form = new FormData()
     files.forEach((f) => form.append('files', f))
     if (categoryIds?.length) {
       categoryIds.forEach((id) => form.append('category_ids', String(id)))
+    }
+    if (names?.length) {
+      names.forEach((name) => form.append('names', name))
     }
     return api.post('/items/upload', form, { params: { allow_cloud: allowCloud } }).then((r) => r.data)
   },

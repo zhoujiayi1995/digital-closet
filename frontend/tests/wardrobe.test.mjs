@@ -529,3 +529,22 @@ test('BottomSheet keeps acquire effect stable on [open] and UploadCategorySheet 
   assert.equal(uploadSheetSrc.includes('findNextUnassignedIndex'), true)
   assert.equal(uploadSheetSrc.includes('resolveActiveAfterRemove'), true)
 })
+
+test('upload category sheet uses default item names instead of photo filenames and allows editing', async () => {
+  const uploadSheetSrc = readFileSync(resolve(process.cwd(), 'src/components/wardrobe/UploadCategorySheet.tsx'), 'utf-8')
+  assert.equal(uploadSheetSrc.includes('选好部位即可入柜参与搭配'), true)
+  assert.equal(uploadSheetSrc.includes('选好一级部位即可入柜参与搭配'), false)
+  assert.equal(uploadSheetSrc.includes('{file.name || `单品图片 ${idx + 1}`}'), false)
+  assert.equal(uploadSheetSrc.includes('resolveUploadItemName'), true)
+  assert.equal(uploadSheetSrc.includes('aria-label={`第 ${idx + 1} 件单品名称`}'), true)
+
+  const { defaultUploadItemName, resolveUploadItemName, nearestWardrobeColorName } = await vite.ssrLoadModule('/src/lib/uploadItemName.ts')
+  assert.equal(defaultUploadItemName({ colorName: '黑色', categoryId: 300 }), '黑色外套')
+  assert.equal(defaultUploadItemName({ colorName: '黑色', categoryId: null }), '黑色单品')
+  assert.equal(defaultUploadItemName({ colorName: null, categoryId: 100 }), '上装')
+  assert.equal(defaultUploadItemName({ colorName: '', categoryId: 800 }), '内衣家居')
+  assert.equal(resolveUploadItemName({ customName: '通勤大衣', colorName: '黑色', categoryId: 300 }), '通勤大衣')
+  assert.equal(resolveUploadItemName({ customName: '  ', colorName: '黑色', categoryId: 300 }), '黑色外套')
+  assert.equal(nearestWardrobeColorName(26, 26, 26), '黑色')
+  assert.equal(nearestWardrobeColorName(255, 255, 255), '白色')
+})

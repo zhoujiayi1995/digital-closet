@@ -29,7 +29,10 @@ export async function uploadToWardrobe(items: (File | UploadEntry)[], allowCloud
       const categoryIds = batch.every((e) => typeof e.categoryId === 'number')
         ? batch.map((e) => e.categoryId!)
         : undefined
-      return (await itemsApi.upload(files, allowCloud, categoryIds)).items || []
+      const names = batch.some((e) => Boolean(e.name?.trim()))
+        ? batch.map((e) => e.name?.trim() || '')
+        : undefined
+      return (await itemsApi.upload(files, allowCloud, categoryIds, names)).items || []
     },
     isCurrent,
     onUploaded: (items, done) => {

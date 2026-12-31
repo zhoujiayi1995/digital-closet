@@ -6,6 +6,7 @@ const MAX_BATCH_BYTES = 18 * 1024 * 1024
 export interface UploadEntry {
   file: File
   categoryId?: number
+  name?: string
 }
 
 export interface UploadedItem {

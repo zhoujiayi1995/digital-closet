@@ -43,6 +43,7 @@ async def upload(
     files: list[UploadFile] = File(...),
     allow_cloud: bool = False,
     category_ids: list[int] | None = Form(default=None),
+    names: list[str] | None = Form(default=None),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
@@ -58,6 +59,7 @@ async def upload(
         blobs,
         allow_cloud=allow_cloud,
         category_ids=category_ids,
+        names=names,
     )
     return {"items": items}
 
