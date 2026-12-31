@@ -532,7 +532,8 @@ test('BottomSheet keeps acquire effect stable on [open] and UploadCategorySheet 
 
 test('upload category sheet uses default item names instead of photo filenames and allows editing', async () => {
   const uploadSheetSrc = readFileSync(resolve(process.cwd(), 'src/components/wardrobe/UploadCategorySheet.tsx'), 'utf-8')
-  assert.equal(uploadSheetSrc.includes('选好部位即可入柜参与搭配'), true)
+  assert.equal(uploadSheetSrc.includes('全部单品选好部位即可入柜参与搭配'), true)
+  assert.equal(uploadSheetSrc.includes('\n                选好部位即可入柜参与搭配\n'), false)
   assert.equal(uploadSheetSrc.includes('选好一级部位即可入柜参与搭配'), false)
   assert.equal(uploadSheetSrc.includes('{file.name || `单品图片 ${idx + 1}`}'), false)
   assert.equal(uploadSheetSrc.includes('resolveUploadItemName'), true)

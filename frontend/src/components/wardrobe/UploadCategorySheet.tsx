@@ -318,7 +318,7 @@ export function UploadCategorySheet({
                 </span>
               </div>
               <p className="text-caption text-fg-secondary mt-1">
-                选好部位即可入柜参与搭配
+                全部单品选好部位即可入柜参与搭配
               </p>
             </div>
             <button
