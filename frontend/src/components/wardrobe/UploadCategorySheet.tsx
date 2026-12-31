@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useReducedMotion } from 'framer-motion'
-import { Image as ImageIcon, Tag, X } from 'lucide-react'
+import { Image as ImageIcon, Pencil, Tag, X } from 'lucide-react'
 import { UPLOAD_SLOT_LIST } from '../../lib/slots'
 import { findNextUnassignedIndex, resolveActiveAfterRemove } from '../../lib/uploadCategory'
+import {
+  defaultUploadItemName,
+  normalizeUploadItemName,
+  resolveUploadItemName,
+  previewUploadColorName,
+} from '../../lib/uploadItemName'
 import { BottomSheet } from '../ui/BottomSheet'
 
 export interface UploadCategorySheetProps {
   open: boolean
   files: File[]
   selections: (number | null)[]
+  names: (string | null)[]
   onSelect: (index: number, categoryId: number) => void
   onApplyAll: (categoryId: number) => void
+  onNameChange: (index: number, name: string | null) => void
   onRemove?: (index: number) => void
   onCancel: () => void
   onConfirm: () => void
@@ -49,8 +57,10 @@ export function UploadCategorySheet({
   open,
   files,
   selections,
+  names,
   onSelect,
   onApplyAll,
+  onNameChange,
   onRemove,
   onCancel,
   onConfirm,
@@ -69,6 +79,8 @@ export function UploadCategorySheet({
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [dismissHint, setDismissHint] = useState(false)
+  const [colorNames, setColorNames] = useState<(string | null)[]>([])
+  const nameInputRefs = useRef<(HTMLInputElement | null)[]>([])
 
   const clearScrollTimer = useCallback(() => {
     if (scrollTimerRef.current !== null) {
@@ -116,6 +128,29 @@ export function UploadCategorySheet({
     }
 
     if (changed) setUrlVersion((v) => v + 1)
+  }, [files, open])
+
+  useEffect(() => {
+    if (!open) {
+      setColorNames([])
+      return
+    }
+    let cancelled = false
+    setColorNames(files.map(() => null))
+    files.forEach((file, idx) => {
+      void previewUploadColorName(file).then((colorName) => {
+        if (cancelled || !colorName) return
+        setColorNames((prev) => {
+          if (prev.length !== files.length) return prev
+          const next = prev.slice()
+          next[idx] = colorName
+          return next
+        })
+      })
+    })
+    return () => {
+      cancelled = true
+    }
   }, [files, open])
 
   useEffect(() => {
@@ -283,7 +318,7 @@ export function UploadCategorySheet({
                 </span>
               </div>
               <p className="text-caption text-fg-secondary mt-1">
-                选好一级部位即可入柜参与搭配
+                全部单品选好部位即可入柜参与搭配
               </p>
             </div>
             <button
@@ -325,6 +360,15 @@ export function UploadCategorySheet({
                 const selected = selections[idx] ?? null
                 const previewUrl = urlMapRef.current.get(file)
                 const isCurrentActive = files.length > 1 && idx === activeIndex && selected === null
+                const defaultName = defaultUploadItemName({
+                  colorName: colorNames[idx],
+                  categoryId: selected,
+                })
+                const displayName = resolveUploadItemName({
+                  customName: names[idx],
+                  colorName: colorNames[idx],
+                  categoryId: selected,
+                })
                 return (
                   <div
                     key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
@@ -341,13 +385,37 @@ export function UploadCategorySheet({
                     <FilePreview file={file} url={previewUrl} index={idx} />
                     <div className="min-w-0 flex-1 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
                           <span className="text-[11px] font-mono text-fg-tertiary tabular shrink-0">
                             {idx + 1}.
                           </span>
-                          <span className="text-caption font-bold truncate">
-                            {file.name || `单品图片 ${idx + 1}`}
-                          </span>
+                          <div
+                            className="upload-item-name min-w-0"
+                            data-title={names[idx] ?? displayName}
+                            onClick={() => nameInputRefs.current[idx]?.focus()}
+                          >
+                            <input
+                              ref={(el) => { nameInputRefs.current[idx] = el }}
+                              className="upload-item-name-input"
+                              value={names[idx] ?? displayName}
+                              maxLength={50}
+                              aria-label={`第 ${idx + 1} 件单品名称`}
+                              onChange={(e) => onNameChange(idx, e.target.value)}
+                              onBlur={(e) => {
+                                const next = normalizeUploadItemName(e.target.value)
+                                onNameChange(idx, next && next !== defaultName ? next : null)
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                              }}
+                            />
+                            <Pencil
+                              size={13}
+                              strokeWidth={2.2}
+                              className="upload-item-name-pencil shrink-0 pointer-events-none"
+                              aria-hidden="true"
+                            />
+                          </div>
                           {selected === null && (
                             isCurrentActive ? (
                               <span className="px-1.5 py-0.5 rounded bg-accent text-[#0b0c0f] text-[10px] font-bold shrink-0">

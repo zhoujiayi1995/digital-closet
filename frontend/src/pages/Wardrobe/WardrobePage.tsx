@@ -340,6 +340,7 @@ function WardrobeContent() {
                     false,
                     {
                       initialCategories: upload.failed.map((e) => e.categoryId ?? null),
+                      initialNames: upload.failed.map((e) => e.name ?? null),
                       clearStoreKey: 'failed',
                     },
                   )
@@ -376,6 +377,7 @@ function WardrobeContent() {
                   false,
                   {
                     initialCategories: upload.quotaBlocked.map((e) => e.categoryId ?? null),
+                    initialNames: upload.quotaBlocked.map((e) => e.name ?? null),
                     clearStoreKey: 'quotaBlocked',
                   },
                 )

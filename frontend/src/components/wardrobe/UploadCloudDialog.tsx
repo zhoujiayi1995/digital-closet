@@ -15,6 +15,7 @@ import {
   type AiCapabilities,
 } from '../../lib/uploadConsent'
 import type { UploadEntry } from '../../lib/uploadBatches'
+import { normalizeUploadItemName } from '../../lib/uploadItemName'
 import { uploadToWardrobe } from '../../lib/wardrobeUpload'
 import { useUploadStore } from '../../stores/uploadStore'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
@@ -25,6 +26,7 @@ type StoreQueueKey = 'failed' | 'quotaBlocked'
 
 export interface OpenCategoryPickerOptions {
   initialCategories?: (number | null)[]
+  initialNames?: (string | null)[]
   onConfirmConsent?: () => void
   clearStoreKey?: StoreQueueKey
 }
@@ -50,6 +52,7 @@ export function useWardrobeUpload({
 
   const [categoryFiles, setCategoryFiles] = useState<File[]>([])
   const [categorySelections, setCategorySelections] = useState<(number | null)[]>([])
+  const [categoryNames, setCategoryNames] = useState<(string | null)[]>([])
   const [categoryAllowCloud, setCategoryAllowCloud] = useState(false)
   const [categoryClearStoreKey, setCategoryClearStoreKey] = useState<StoreQueueKey | null>(null)
   const categoryPendingConsentRef = useRef<(() => void) | null>(null)
@@ -64,6 +67,9 @@ export function useWardrobeUpload({
           return typeof val === 'number' ? val : null
         }),
       )
+      setCategoryNames(
+        files.map((_, idx) => normalizeUploadItemName(options?.initialNames?.[idx])),
+      )
       setCategoryAllowCloud(allowCloud)
       setCategoryClearStoreKey(options?.clearStoreKey ?? null)
       categoryPendingConsentRef.current = options?.onConfirmConsent ?? null
@@ -74,6 +80,7 @@ export function useWardrobeUpload({
   const resetCategoryPicker = useCallback(() => {
     setCategoryFiles([])
     setCategorySelections([])
+    setCategoryNames([])
     setCategoryAllowCloud(false)
     setCategoryClearStoreKey(null)
     categoryPendingConsentRef.current = null
@@ -87,11 +94,16 @@ export function useWardrobeUpload({
     setCategorySelections((prev) => prev.map(() => categoryId))
   }, [])
 
+  const setFileName = useCallback((index: number, name: string | null) => {
+    setCategoryNames((prev) => prev.map((val, i) => (i === index ? name : val)))
+  }, [])
+
   const removeCategoryFile = useCallback(
     (index: number) => {
       if (categoryFiles.length <= 1) return
       setCategoryFiles((prev) => prev.filter((_, i) => i !== index))
       setCategorySelections((prev) => prev.filter((_, i) => i !== index))
+      setCategoryNames((prev) => prev.filter((_, i) => i !== index))
     },
     [categoryFiles.length],
   )
@@ -106,6 +118,7 @@ export function useWardrobeUpload({
     const entries: UploadEntry[] = categoryFiles.map((file, idx) => ({
       file,
       categoryId: categorySelections[idx]!,
+      name: normalizeUploadItemName(categoryNames[idx]) ?? undefined,
     }))
     const allowCloud = categoryAllowCloud
     const clearKey = categoryClearStoreKey
@@ -121,6 +134,7 @@ export function useWardrobeUpload({
     categoryAllowCloud,
     categoryClearStoreKey,
     categoryFiles,
+    categoryNames,
     categorySelections,
     onStarted,
     resetCategoryPicker,
@@ -299,7 +313,9 @@ export function useWardrobeUpload({
     choose,
     categoryFiles,
     categorySelections,
+    categoryNames,
     setFileCategory,
+    setFileName,
     applyAllCategories,
     removeCategoryFile,
     cancelCategories,
@@ -330,7 +346,9 @@ export function UploadCloudDialog({ controller }: { controller: WardrobeUploadCo
     choose,
     categoryFiles,
     categorySelections,
+    categoryNames,
     setFileCategory,
+    setFileName,
     applyAllCategories,
     removeCategoryFile,
     cancelCategories,
@@ -378,8 +396,10 @@ export function UploadCloudDialog({ controller }: { controller: WardrobeUploadCo
         open={categoryFiles.length > 0}
         files={categoryFiles}
         selections={categorySelections}
+        names={categoryNames}
         onSelect={setFileCategory}
         onApplyAll={applyAllCategories}
+        onNameChange={setFileName}
         onRemove={removeCategoryFile}
         onCancel={cancelCategories}
         onConfirm={confirmCategories}

@@ -155,7 +155,41 @@ async def test_local_upload_with_valid_l1_category_ids_sets_defaults():
     assert shoe_item.warmth_level == 2
     assert shoe_item.seasons == ["spring", "summer", "autumn", "winter"]
     assert shoe_item.ai_filled_fields == ["seasons"]
+    assert top_item.name == "处理中"
+    assert shoe_item.name == "处理中"
     assert len(jobs.committed) == 2
+
+
+@pytest.mark.asyncio
+async def test_upload_keeps_custom_names_and_ignores_blank_names():
+    session = _FakeSession()
+    svc = _make_service(_settings(), session=session)
+    with patch("app.services.item_service.ai_enabled", AsyncMock(return_value=False)):
+        await svc.upload(
+            [(b"img1", "IMG_0279.jpeg"), (b"img2", "IMG_0278.jpeg")],
+            allow_cloud=False,
+            category_ids=[300, 300],
+            names=["通勤大衣", "  "],
+        )
+
+    items = [obj for obj in session.added if isinstance(obj, Item)]
+    assert [item.name for item in items] == ["通勤大衣", "处理中"]
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_name_count_mismatch():
+    images = _FakeImages()
+    svc = _make_service(_settings(), images=images)
+    with patch("app.services.item_service.ai_enabled", AsyncMock(return_value=False)):
+        with pytest.raises(ValidationFailed) as exc_info:
+            await svc.upload(
+                [(b"img1", "a.jpg"), (b"img2", "b.jpg")],
+                allow_cloud=False,
+                category_ids=[100, 200],
+                names=["只有一个名字"],
+            )
+    assert exc_info.value.http_status == 422
+    assert images.prepare_calls == 0
 
 
 @pytest.mark.asyncio

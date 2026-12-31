@@ -95,6 +95,7 @@ class ItemService:
         *,
         allow_cloud: bool = False,
         category_ids: list[int] | None = None,
+        names: list[str] | None = None,
     ) -> list[dict]:
         if not files:
             raise ValidationFailed("请选择图片")
@@ -138,12 +139,15 @@ class ItemService:
             )
         else:
             resolved_categories = [PENDING_CATEGORY_ID] * len(files)
+        resolved_names = _resolve_upload_names(names, len(files))
         photos = [self.images.prepare_upload(data) for data, _ in files]
         created: list[dict] = []
         assets: list[ImageAsset] = []
         pending = []
         try:
-            for (prepared, mime, w, h), cat_id in zip(photos, resolved_categories):
+            for (prepared, mime, w, h), cat_id, custom_name in zip(
+                photos, resolved_categories, resolved_names
+            ):
                 asset_id = uuid7()
                 key = await self.images.store_original(self.user_id, asset_id, prepared, mime, w, h)
                 asset = ImageAsset(
@@ -180,7 +184,7 @@ class ItemService:
                 item = Item(
                     id=uuid7(),
                     user_id=self.user_id,
-                    name="处理中",
+                    name=custom_name or "处理中",
                     category_id=cat_id,
                     status=ItemStatus.PROCESSING,
                     seasons=seasons,
@@ -912,8 +916,39 @@ def _tag_names(raw: object) -> list[str]:
     return list(dict.fromkeys(n.strip()[:20].strip() for n in raw if n.strip()))
 
 
+def _resolve_upload_names(names: list[str] | None, file_count: int) -> list[str | None]:
+    if names is None:
+        return [None] * file_count
+    if len(names) != file_count:
+        raise ValidationFailed(
+            "单品名称数量须与图片数量一致",
+            [{"field": "names", "message": "名称数量须与图片数量一致"}],
+        )
+    resolved: list[str | None] = []
+    for raw in names:
+        text = str(raw).strip()[:50] if raw is not None else ""
+        resolved.append(text or None)
+    return resolved
+
+
 def _auto_name(color_key: str | None, category_name: str) -> str:
     from app.domain.colors import COLOR_BY_KEY
 
     color = COLOR_BY_KEY[color_key].name_zh if color_key and color_key in COLOR_BY_KEY else ""
     return f"{color}{category_name}"[:50]
+
+
+def preview_upload_colors(images: ImageService, settings: Settings, files: list[bytes]) -> list[dict]:
+    """Extract primary colors for upload previews without storing photos or creating items."""
+    if not files:
+        raise ValidationFailed("请选择图片")
+    if len(files) > settings.UPLOAD_MAX_BATCH:
+        raise ValidationFailed(f"一次最多上传 {settings.UPLOAD_MAX_BATCH} 张")
+    if any(len(data) > settings.UPLOAD_MAX_FILE_SIZE for data in files):
+        raise ValidationFailed("文件超限", [{"field": "files", "message": "单文件不能超过 20MB"}])
+    items: list[dict] = []
+    for data in files:
+        prepared, *_ = images.prepare_upload(data)
+        primary, _ = images.extract_colors(prepared)
+        items.append({"primary_color": color_payload(primary)})
+    return items
