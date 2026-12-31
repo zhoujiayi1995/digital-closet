@@ -494,3 +494,38 @@ test('UPLOAD_SLOT_LIST includes all 7 primary slots plus intimate', async () => 
   assert.equal(UPLOAD_SLOT_LIST[7].key, 'intimate')
   assert.equal(UPLOAD_SLOT_LIST[7].label, '内衣家居')
 })
+
+test('findNextUnassignedIndex advances forward, skips assigned items, wraps around, and returns null when done', async () => {
+  const { findNextUnassignedIndex } = await vite.ssrLoadModule('/src/lib/uploadCategory.ts')
+  assert.equal(findNextUnassignedIndex([], 0), null)
+  assert.equal(findNextUnassignedIndex([100, null, null], 0), 1)
+  assert.equal(findNextUnassignedIndex([100, 200, null], 0), 2)
+  assert.equal(findNextUnassignedIndex([null, 200, 300], 2), 0)
+  assert.equal(findNextUnassignedIndex([100, null, 300, 400], 2), 1)
+  assert.equal(findNextUnassignedIndex([100, 200, 300], 1), null)
+  assert.equal(findNextUnassignedIndex([null, 200, 300], 0), null)
+})
+
+test('resolveActiveAfterRemove picks replacement unassigned index cleanly', async () => {
+  const { resolveActiveAfterRemove } = await vite.ssrLoadModule('/src/lib/uploadCategory.ts')
+  assert.equal(resolveActiveAfterRemove([], 0), null)
+  assert.equal(resolveActiveAfterRemove([100, null, 300], 1), 1)
+  assert.equal(resolveActiveAfterRemove([null, 200], 2), 0)
+  assert.equal(resolveActiveAfterRemove([null, 200, 300], 1), 0)
+  assert.equal(resolveActiveAfterRemove([100, 200], 0), null)
+})
+
+test('BottomSheet keeps acquire effect stable on [open] and UploadCategorySheet guards dismiss with progress', () => {
+  const sheetSrc = readFileSync(resolve(process.cwd(), 'src/components/ui/BottomSheet.tsx'), 'utf-8')
+  assert.match(sheetSrc, /sheetLayers\.acquire\(sheet,[\s\S]*?\}\)\s*\},\s*\[open\]\)/)
+  assert.equal(sheetSrc.includes('closeOnBackdropRef.current'), true)
+  assert.equal(sheetSrc.includes('closeOnDragRef.current'), true)
+  assert.equal(sheetSrc.includes('closeOnEscapeRef.current'), true)
+
+  const uploadSheetSrc = readFileSync(resolve(process.cwd(), 'src/components/wardrobe/UploadCategorySheet.tsx'), 'utf-8')
+  assert.equal(uploadSheetSrc.includes('closeOnBackdrop={!hasProgress}'), true)
+  assert.equal(uploadSheetSrc.includes('closeOnDrag={!hasProgress}'), true)
+  assert.equal(uploadSheetSrc.includes('closeOnEscape={!hasProgress}'), true)
+  assert.equal(uploadSheetSrc.includes('findNextUnassignedIndex'), true)
+  assert.equal(uploadSheetSrc.includes('resolveActiveAfterRemove'), true)
+})

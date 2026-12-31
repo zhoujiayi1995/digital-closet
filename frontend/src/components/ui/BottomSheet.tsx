@@ -65,6 +65,12 @@ export interface BottomSheetProps {
   initialSnap?: SheetSnap
   /** Close on Escape when this sheet is the topmost active sheet. */
   closeOnEscape?: boolean
+  /** Close when clicking the backdrop scrim. */
+  closeOnBackdrop?: boolean
+  /** Close when swiping the mobile sheet past the dismiss threshold. */
+  closeOnDrag?: boolean
+  /** Called when a user tries to dismiss via Escape, backdrop, or swipe while blocked. */
+  onDismissBlocked?: () => void
   /** Visual surface accent for the sheet frame. */
   tone?: 'default' | 'violet'
   /** Hide the built-in top grab bar when the child header integrates its own handle. */
@@ -114,6 +120,9 @@ function SheetBody({
   zClassName = 'z-50',
   initialSnap = 'half',
   closeOnEscape = true,
+  closeOnBackdrop = true,
+  closeOnDrag = true,
+  onDismissBlocked,
   tone = 'default',
   hideHandle = false,
   onExited,
@@ -153,6 +162,14 @@ function SheetBody({
   openRef.current = open
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+  const closeOnEscapeRef = useRef(closeOnEscape)
+  closeOnEscapeRef.current = closeOnEscape
+  const closeOnBackdropRef = useRef(closeOnBackdrop)
+  closeOnBackdropRef.current = closeOnBackdrop
+  const closeOnDragRef = useRef(closeOnDrag)
+  closeOnDragRef.current = closeOnDrag
+  const onDismissBlockedRef = useRef(onDismissBlocked)
+  onDismissBlockedRef.current = onDismissBlocked
   const onExitedRef = useRef(onExited)
   onExitedRef.current = onExited
   const dragStart = useRef(0)
@@ -359,9 +376,12 @@ function SheetBody({
       return
     }
     return sheetLayers.acquire(sheet, {
-      onEscape: closeOnEscape ? () => onCloseRef.current() : undefined,
+      onEscape: () => {
+        if (closeOnEscapeRef.current) onCloseRef.current()
+        else onDismissBlockedRef.current?.()
+      },
     })
-  }, [open, closeOnEscape])
+  }, [open])
 
   const drag: SheetDragProps = {
     onPanStart: () => {
@@ -397,8 +417,11 @@ function SheetBody({
       if (sizing === 'auto') {
         const actualHeight = sheetRef.current?.offsetHeight || autoMaxHeight
         if (settleAutoSheet(y.get(), info.velocity.y, actualHeight) === 'closed') {
-          onCloseRef.current()
-          return
+          if (closeOnDragRef.current) {
+            onCloseRef.current()
+            return
+          }
+          onDismissBlockedRef.current?.()
         }
         if (reduceMotion) y.set(0)
         else animate(y, 0, SPRING_SHEET)
@@ -406,7 +429,12 @@ function SheetBody({
       }
       const target = settleSheet(height.get() - y.get(), info.velocity.y, metrics)
       if (target === 'closed') {
-        onCloseRef.current()
+        if (closeOnDragRef.current) {
+          onCloseRef.current()
+          return
+        }
+        onDismissBlockedRef.current?.()
+        restSnap(snap)
         return
       }
       setSnap(target)
@@ -458,7 +486,10 @@ function SheetBody({
         aria-hidden="true"
         className={`absolute inset-0 touch-none ${isDrawer ? 'bg-black/35' : 'bg-black/40'}`}
         style={{ opacity: isSheet ? sheetScrimOpacity : wideScrim }}
-        onClick={() => onCloseRef.current()}
+        onClick={() => {
+          if (closeOnBackdropRef.current) onCloseRef.current()
+          else onDismissBlockedRef.current?.()
+        }}
       />
       <div className={wrapperClass} style={wrapperStyle}>
         <motion.div

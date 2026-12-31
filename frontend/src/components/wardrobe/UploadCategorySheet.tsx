@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useReducedMotion } from 'framer-motion'
 import { Image as ImageIcon, Tag, X } from 'lucide-react'
 import { UPLOAD_SLOT_LIST } from '../../lib/slots'
+import { findNextUnassignedIndex, resolveActiveAfterRemove } from '../../lib/uploadCategory'
 import { BottomSheet } from '../ui/BottomSheet'
 
 export interface UploadCategorySheetProps {
@@ -53,8 +55,39 @@ export function UploadCategorySheet({
   onCancel,
   onConfirm,
 }: UploadCategorySheetProps) {
+  const reduceMotion = useReducedMotion()
   const urlMapRef = useRef<Map<File, string>>(new Map())
   const [, setUrlVersion] = useState(0)
+
+  const listRef = useRef<HTMLDivElement>(null)
+  const cardRefs = useRef<(HTMLDivElement | null)[]>([])
+  const confirmBtnRef = useRef<HTMLButtonElement>(null)
+  const scrollTimerRef = useRef<number | null>(null)
+  const hintTimerRef = useRef<number | null>(null)
+  const wasOpenRef = useRef(false)
+
+  const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [dismissHint, setDismissHint] = useState(false)
+
+  const clearScrollTimer = useCallback(() => {
+    if (scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current)
+      scrollTimerRef.current = null
+    }
+  }, [])
+
+  const clearHintTimer = useCallback(() => {
+    if (hintTimerRef.current !== null) {
+      window.clearTimeout(hintTimerRef.current)
+      hintTimerRef.current = null
+    }
+  }, [])
+
+  const clearTimers = useCallback(() => {
+    clearScrollTimer()
+    clearHintTimer()
+  }, [clearScrollTimer, clearHintTimer])
 
   useEffect(() => {
     const map = urlMapRef.current
@@ -86,14 +119,30 @@ export function UploadCategorySheet({
   }, [files, open])
 
   useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const firstUnassigned = selections.findIndex((v) => typeof v !== 'number')
+      setActiveIndex(files.length > 1 && firstUnassigned !== -1 ? firstUnassigned : null)
+      setConfirmDiscard(false)
+      setDismissHint(false)
+    } else if (!open && wasOpenRef.current) {
+      clearTimers()
+      setActiveIndex(null)
+      setConfirmDiscard(false)
+      setDismissHint(false)
+    }
+    wasOpenRef.current = open
+  }, [open, files.length, selections, clearTimers])
+
+  useEffect(() => {
     const map = urlMapRef.current
     return () => {
+      clearTimers()
       for (const url of map.values()) {
         URL.revokeObjectURL(url)
       }
       map.clear()
     }
-  }, [])
+  }, [clearTimers])
 
   const assignedCount = useMemo(
     () => files.reduce((count, _, idx) => (typeof selections[idx] === 'number' ? count + 1 : count), 0),
@@ -101,6 +150,7 @@ export function UploadCategorySheet({
   )
   const missingCount = files.length - assignedCount
   const allAssigned = files.length > 0 && missingCount === 0
+  const hasProgress = assignedCount > 0
 
   const sharedCategoryId = useMemo(() => {
     if (!files.length) return null
@@ -109,10 +159,106 @@ export function UploadCategorySheet({
     return files.every((_, idx) => selections[idx] === first) ? first : null
   }, [files, selections])
 
+  const focusCard = useCallback(
+    (idx: number) => {
+      setActiveIndex(idx)
+      const list = listRef.current
+      const card = cardRefs.current[idx]
+      if (!card) return
+      if (list) {
+        const listRect = list.getBoundingClientRect()
+        const cardRect = card.getBoundingClientRect()
+        const currentTop = list.scrollTop + (cardRect.top - listRect.top)
+        const targetTop = Math.max(0, currentTop - (list.clientHeight - cardRect.height) / 2)
+        list.scrollTo({ top: targetTop, behavior: reduceMotion ? 'auto' : 'smooth' })
+      }
+      card.focus({ preventScroll: true })
+    },
+    [reduceMotion],
+  )
+
+  const handleSelect = useCallback(
+    (idx: number, categoryId: number) => {
+      setConfirmDiscard(false)
+      setDismissHint(false)
+      clearHintTimer()
+      const wasUnassigned = typeof selections[idx] !== 'number'
+      onSelect(idx, categoryId)
+      const nextSelections = selections.map((v, i) => (i === idx ? categoryId : v))
+      const nextIdx = findNextUnassignedIndex(nextSelections, idx)
+
+      if (files.length > 1 && wasUnassigned) {
+        clearScrollTimer()
+        scrollTimerRef.current = window.setTimeout(() => {
+          scrollTimerRef.current = null
+          if (nextIdx !== null) {
+            focusCard(nextIdx)
+          } else {
+            setActiveIndex(null)
+            confirmBtnRef.current?.focus({ preventScroll: true })
+          }
+        }, reduceMotion ? 0 : 140)
+      } else if (nextIdx === null) {
+        setActiveIndex(null)
+      }
+    },
+    [clearHintTimer, clearScrollTimer, files.length, focusCard, onSelect, reduceMotion, selections],
+  )
+
+  const handleApplyAll = useCallback(
+    (categoryId: number) => {
+      setConfirmDiscard(false)
+      setDismissHint(false)
+      clearTimers()
+      setActiveIndex(null)
+      onApplyAll(categoryId)
+      scrollTimerRef.current = window.setTimeout(() => {
+        scrollTimerRef.current = null
+        confirmBtnRef.current?.focus({ preventScroll: true })
+      }, 0)
+    },
+    [clearTimers, onApplyAll],
+  )
+
+  const handleRemove = useCallback(
+    (idx: number) => {
+      setConfirmDiscard(false)
+      setDismissHint(false)
+      clearTimers()
+      const remaining = selections.filter((_, i) => i !== idx)
+      setActiveIndex(remaining.length > 1 ? resolveActiveAfterRemove(remaining, idx) : null)
+      onRemove?.(idx)
+    },
+    [clearTimers, onRemove, selections],
+  )
+
+  const handleDismissBlocked = useCallback(() => {
+    clearHintTimer()
+    setDismissHint(true)
+    hintTimerRef.current = window.setTimeout(() => {
+      hintTimerRef.current = null
+      setDismissHint(false)
+    }, 3000)
+  }, [clearHintTimer])
+
+  const handleRequestCancel = useCallback(() => {
+    if (files.length > 1 && assignedCount > 0) {
+      clearHintTimer()
+      setDismissHint(false)
+      setConfirmDiscard(true)
+      return
+    }
+    onCancel()
+  }, [assignedCount, clearHintTimer, files.length, onCancel])
+
   return (
     <BottomSheet
       open={open}
-      onClose={onCancel}
+      onClose={handleRequestCancel}
+      closeOnBackdrop={!hasProgress}
+      closeOnDrag={!hasProgress}
+      closeOnEscape={!hasProgress}
+      onDismissBlocked={handleDismissBlocked}
       ariaLabel="选择单品部位"
       sizing="auto"
       desktopMode="modal"
@@ -142,7 +288,7 @@ export function UploadCategorySheet({
             </div>
             <button
               type="button"
-              onClick={onCancel}
+              onClick={handleRequestCancel}
               aria-label="取消上传"
               className="btn-icon min-w-[34px] min-h-[34px] shrink-0"
             >
@@ -150,7 +296,10 @@ export function UploadCategorySheet({
             </button>
           </header>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-5 py-3.5 space-y-3">
+          <div
+            ref={listRef}
+            className="flex-1 min-h-0 overflow-y-auto px-4 md:px-5 py-3.5 space-y-3"
+          >
             {files.length > 1 && (
               <div className="sticker-card card-flat p-3 bg-sunken">
                 <div className="text-caption font-bold text-fg-secondary mb-2">全部设为</div>
@@ -162,7 +311,7 @@ export function UploadCategorySheet({
                       className={`chip min-h-[32px] px-2.5 text-caption ${
                         sharedCategoryId === slot.categoryId ? 'chip-on' : ''
                       }`}
-                      onClick={() => onApplyAll(slot.categoryId)}
+                      onClick={() => handleApplyAll(slot.categoryId)}
                     >
                       {slot.short}
                     </button>
@@ -175,11 +324,18 @@ export function UploadCategorySheet({
               {files.map((file, idx) => {
                 const selected = selections[idx] ?? null
                 const previewUrl = urlMapRef.current.get(file)
+                const isCurrentActive = files.length > 1 && idx === activeIndex && selected === null
                 return (
                   <div
                     key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
-                    className={`sticker-card card-flat p-3 flex items-start gap-3 transition-colors ${
-                      selected === null ? 'border-line-strong' : 'border-line-hard'
+                    ref={(el) => { cardRefs.current[idx] = el }}
+                    tabIndex={-1}
+                    className={`sticker-card card-flat p-3 flex items-start gap-3 transition-colors outline-none ${
+                      isCurrentActive
+                        ? 'border-accent bg-elevated'
+                        : selected === null
+                          ? 'border-line-strong'
+                          : 'border-line-hard'
                     }`}
                   >
                     <FilePreview file={file} url={previewUrl} index={idx} />
@@ -193,9 +349,15 @@ export function UploadCategorySheet({
                             {file.name || `单品图片 ${idx + 1}`}
                           </span>
                           {selected === null && (
-                            <span className="px-1.5 py-0.5 rounded bg-sunken border border-line-strong text-[10px] font-bold text-fg-secondary shrink-0">
-                              必选
-                            </span>
+                            isCurrentActive ? (
+                              <span className="px-1.5 py-0.5 rounded bg-accent text-[#0b0c0f] text-[10px] font-bold shrink-0">
+                                当前待选
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded bg-sunken border border-line-strong text-[10px] font-bold text-fg-secondary shrink-0">
+                                必选
+                              </span>
+                            )
                           )}
                         </div>
                         {files.length > 1 && onRemove && (
@@ -203,7 +365,7 @@ export function UploadCategorySheet({
                             type="button"
                             aria-label={`移除第 ${idx + 1} 张图片`}
                             className="p-1 text-fg-tertiary hover:text-danger shrink-0"
-                            onClick={() => onRemove(idx)}
+                            onClick={() => handleRemove(idx)}
                           >
                             <X size={14} strokeWidth={2.2} aria-hidden="true" />
                           </button>
@@ -218,7 +380,7 @@ export function UploadCategorySheet({
                             className={`chip min-h-[32px] px-2.5 text-caption ${
                               selected === slot.categoryId ? 'chip-on' : ''
                             }`}
-                            onClick={() => onSelect(idx, slot.categoryId)}
+                            onClick={() => handleSelect(idx, slot.categoryId)}
                           >
                             {slot.short}
                           </button>
@@ -231,26 +393,60 @@ export function UploadCategorySheet({
             </div>
           </div>
 
-          <footer className="shrink-0 px-4 md:px-5 pt-3 pb-[max(14px,env(safe-area-inset-bottom))] bg-elevated border-t border-line grid grid-cols-[auto_1fr] gap-2.5">
-            <button
-              type="button"
-              className="btn-ghost min-h-[44px] px-4"
-              onClick={onCancel}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn-primary min-h-[44px]"
-              disabled={!allAssigned}
-              onClick={onConfirm}
-            >
-              {allAssigned
-                ? files.length > 1
-                  ? `开始上传（${files.length} 件）`
-                  : '开始上传'
-                : `还有 ${missingCount} 件未选部位`}
-            </button>
+          <footer className="shrink-0 px-4 md:px-5 pt-3 pb-[max(14px,env(safe-area-inset-bottom))] bg-elevated border-t border-line">
+            {confirmDiscard ? (
+              <div className="space-y-2.5">
+                <p className="text-caption font-bold text-fg">
+                  已为 {assignedCount} 件选好部位，确定放弃本次上传？
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[44px]"
+                    onClick={() => setConfirmDiscard(false)}
+                  >
+                    继续选择
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-danger min-h-[44px]"
+                    onClick={onCancel}
+                  >
+                    放弃上传
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {dismissHint && (
+                  <p role="status" className="text-caption font-bold text-fg-secondary mb-2">
+                    已保留已选部位，如需放弃请点击「取消」
+                  </p>
+                )}
+                <div className="grid grid-cols-[auto_1fr] gap-2.5">
+                  <button
+                    type="button"
+                    className="btn-ghost min-h-[44px] px-4"
+                    onClick={handleRequestCancel}
+                  >
+                    取消
+                  </button>
+                  <button
+                    ref={confirmBtnRef}
+                    type="button"
+                    className="btn-primary min-h-[44px]"
+                    disabled={!allAssigned}
+                    onClick={onConfirm}
+                  >
+                    {allAssigned
+                      ? files.length > 1
+                        ? `开始上传（${files.length} 件）`
+                        : '开始上传'
+                      : `还有 ${missingCount} 件未选部位`}
+                  </button>
+                </div>
+              </>
+            )}
           </footer>
         </>
       )}
