@@ -25,6 +25,10 @@ export function hasCloudUploadAi(caps?: AiCapabilities | null): boolean {
   return Boolean(hasCloudCutout(caps) || caps.attribute_recognition_enabled)
 }
 
+export function requiresUploadCategory(allowCloud: boolean, caps?: AiCapabilities | null): boolean {
+  return !(allowCloud && Boolean(caps?.attribute_recognition_enabled))
+}
+
 export function hasAnyCloudAi(caps?: AiCapabilities | null): boolean {
   if (!caps) return false
   return Boolean(

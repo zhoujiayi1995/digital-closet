@@ -431,3 +431,66 @@ test('starter guide copy omits dress-photo and cloud-AI settings asides', () => 
   assert.equal(src.includes('随时可在「我的」关闭或改为每次询问'), false)
   assert.equal(src.includes('/styling?mode=ai'), false)
 })
+
+test('requiresUploadCategory enforces category selection unless cloud attribute recognition will run', async () => {
+  const { requiresUploadCategory } = await vite.ssrLoadModule('/src/lib/uploadConsent.ts')
+  assert.equal(requiresUploadCategory(false, { attribute_recognition_enabled: true }), true)
+  assert.equal(requiresUploadCategory(true, { attribute_recognition_enabled: true }), false)
+  assert.equal(requiresUploadCategory(true, { segmentation_provider: 'image_gen', attribute_recognition_enabled: false }), true)
+  assert.equal(requiresUploadCategory(true, null), true)
+  assert.equal(requiresUploadCategory(false, null), true)
+})
+
+test('uploadInBatches preserves categoryId on UploadEntry across batches, splits, and errors', async () => {
+  const entries = Array.from({ length: 5 }, (_, i) => ({
+    file: { name: `p${i}`, size: 1000 },
+    categoryId: 100 + i * 100,
+  }))
+  const sent = []
+  const outSplit = await uploadInBatches(entries, {
+    prepare: async (e) => e,
+    send: async (batch) => {
+      sent.push(batch.map((e) => `${e.file.name}:${e.categoryId}`))
+      if (batch.some((e) => e.file.name === 'p1')) throw httpError(422, 'bad image')
+      return batch.map((e) => ({ id: e.file.name, category_id: e.categoryId }))
+    },
+    isCurrent: () => true,
+    onUploaded: () => {},
+  })
+  assert.equal(outSplit.uploaded, 4)
+  assert.deepEqual(
+    outSplit.failed.map((e) => ({ name: e.file.name, categoryId: e.categoryId })),
+    [{ name: 'p1', categoryId: 200 }],
+  )
+  assert.equal(sent.includes('p4:500') || sent.some((b) => b.includes('p4:500')), true)
+
+  const outQuota = await uploadInBatches(entries, {
+    prepare: async (e) => e,
+    send: async (batch) => {
+      if (batch.some((e) => e.file.name === 'p3')) throw httpError(429, 'quota')
+      return batch.map((e) => ({ id: e.file.name, category_id: e.categoryId }))
+    },
+    isCurrent: () => true,
+    onUploaded: () => {},
+  })
+  assert.equal(outQuota.uploaded, 3)
+  assert.deepEqual(
+    outQuota.quotaBlocked.map((e) => ({ name: e.file.name, categoryId: e.categoryId })),
+    [
+      { name: 'p3', categoryId: 400 },
+      { name: 'p4', categoryId: 500 },
+    ],
+  )
+})
+
+test('UPLOAD_SLOT_LIST includes all 7 primary slots plus intimate', async () => {
+  const { SLOT_LIST, UPLOAD_SLOT_LIST } = await vite.ssrLoadModule('/src/lib/slots.ts')
+  assert.equal(SLOT_LIST.length, 7)
+  assert.equal(UPLOAD_SLOT_LIST.length, 8)
+  assert.deepEqual(
+    UPLOAD_SLOT_LIST.map((s) => s.categoryId),
+    [100, 200, 300, 400, 500, 600, 700, 800],
+  )
+  assert.equal(UPLOAD_SLOT_LIST[7].key, 'intimate')
+  assert.equal(UPLOAD_SLOT_LIST[7].label, '内衣家居')
+})

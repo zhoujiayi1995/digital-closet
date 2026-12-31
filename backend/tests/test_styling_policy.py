@@ -118,6 +118,38 @@ async def test_today_keeps_bag_and_accessory_but_never_sandals_in_freezing_weath
     assert all(not o["notes"] for o in result["outfits"])
 
 
+@pytest.mark.parametrize(
+    ("weather", "codes", "expected"),
+    [
+        # A jacket covers a thin shirt. A slight gap on the trousers alone is fine.
+        (_weather("cold", 2, 8), ("shirt_casual", "trousers_cargo", "jacket_cargo", "boot_chelsea"), []),
+        (_weather("cold", 2, 8), ("shirt_casual", "trousers_cargo"), ["missing_outer"]),
+        (
+            _weather("cold", 2, 8),
+            ("shirt_casual", "jeans_straight", "light_cardigan_outer"),
+            ["warmer_outer"],
+        ),
+        (_weather("frigid", -8, -2), ("sweater_thick", "trousers_fleece", "down_long"), []),
+        (_weather("frigid", -8, -2), ("sweater_thick", "jeans_straight", "down_long"), ["warmer_bottom"]),
+        (_weather("frigid", -8, -2), ("dress_knit", "jacket_cargo"), ["warmer_outer"]),
+        (_weather("warm", 22, 26), ("tshirt_short", "jeans_straight"), []),
+        (_weather("hot", 28, 32), ("sweater_thick", "jeans_straight"), ["lighter_outfit"]),
+        (_weather("hot", 28, 32), ("dress_knit",), ["lighter_onepiece"]),
+        (_weather("sweltering", 33, 37), ("shirt_casual", "shorts_casual"), ["lighter_top"]),
+        (_weather("sweltering", 33, 37), ("tshirt_short", "trousers_cargo"), ["lighter_bottom"]),
+        (
+            _weather("warm", 16, 27, needs_outer=True),
+            ("sweater_thick", "trousers_cargo", "jacket_cargo"),
+            ["lighter_outer"],
+        ),
+    ],
+)
+async def test_today_gives_one_tip_only_when_the_outfit_needs_it(weather, codes, expected):
+    result = await _service(wardrobe(*codes), weather=weather).today(TODAY)
+    assert result["status"] == "ok"
+    assert [outfit["notes"] for outfit in result["outfits"]] == [expected]
+
+
 def test_one_level_fallback_does_not_broaden_other_slots():
     items = wardrobe(
         "sweater_thick", "trousers_fleece", "sandal_flat", "tshirt_short", "shorts_casual"

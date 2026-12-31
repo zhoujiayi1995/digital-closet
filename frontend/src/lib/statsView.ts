@@ -104,6 +104,23 @@ export function buildIdlePanelBadge(overview: StatsOverview): string | null {
   return `${neverWorn} 件`
 }
 
+export function buildItemsMetricHint(overview: StatsOverview): string {
+  const { total_items: totalItems, active_items: activeItems, stored_items: storedItems } = overview.wardrobe
+  if (totalItems <= 0) return ''
+  const pending = Math.max(0, totalItems - activeItems - storedItems)
+  if (storedItems === 0 && pending === 0) return '全部在柜'
+  if (activeItems === 0 && pending === 0 && storedItems > 0) return '全部已收纳'
+  const parts: string[] = []
+  if (activeItems > 0) parts.push(`在柜 ${activeItems}`)
+  if (storedItems > 0) parts.push(`收纳 ${storedItems}`)
+  if (pending > 0) parts.push(`待处理 ${pending}`)
+  return parts.join(' · ')
+}
+
+export function buildOutfitsMetricHint(overview: StatsOverview): string {
+  return (overview.total_outfits || 0) > 0 ? '已保存搭配' : '去创建第一套'
+}
+
 export function idleEmptyMessage(overview: StatsOverview): string {
   if (overview.wardrobe.active_items <= 0) {
     return overview.wardrobe.stored_items > 0

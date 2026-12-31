@@ -1,12 +1,13 @@
 import { create } from 'zustand'
+import type { UploadEntry } from '../lib/uploadBatches'
 
 interface UploadState {
   active: boolean
   total: number
   done: number
   cloud: boolean
-  failed: File[]
-  quotaBlocked: File[]
+  failed: UploadEntry[]
+  quotaBlocked: UploadEntry[]
   message: string
   aiPromptDismissed: boolean
   aiEnabledInGuide: boolean
@@ -19,8 +20,8 @@ const IDLE = {
   total: 0,
   done: 0,
   cloud: false,
-  failed: [] as File[],
-  quotaBlocked: [] as File[],
+  failed: [] as UploadEntry[],
+  quotaBlocked: [] as UploadEntry[],
   message: '',
   aiPromptDismissed: false,
   aiEnabledInGuide: false,

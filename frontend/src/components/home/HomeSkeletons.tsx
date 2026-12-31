@@ -15,29 +15,33 @@ export function TodayPickSkeleton() {
     >
       <div className="flex items-center justify-between gap-2" aria-hidden="true">
         <span className="inline-block w-[78px] h-[23px] rounded-[6px] -rotate-2 skeleton-bone-accent" />
-        <span className="inline-block w-[36px] h-[22px] rounded-md border border-line skeleton-bone" />
+        <span className="inline-block w-[42px] h-[28px] rounded-md border border-line skeleton-bone" />
       </div>
 
-      <div className="flex gap-3.5" aria-hidden="true">
-        <div className="w-[46%] shrink-0 self-start aspect-[3/4] rounded-lg border border-line-hard collage-stage-skeleton" />
-        <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
-          <div className="space-y-1.5">
-            <div className="skeleton-bone h-[16px] w-[92%]" />
-            <div className="skeleton-bone h-[16px] w-[68%]" />
-          </div>
-          <div className="space-y-2 pt-1">
-            <div className="skeleton-bone h-[13px] w-[80%]" />
-            <div className="skeleton-bone h-[13px] w-[62%]" />
-            <div className="skeleton-bone h-[13px] w-[74%]" />
-            <div className="skeleton-bone h-[13px] w-[52%]" />
+      <div className="today-pick-body" aria-hidden="true">
+        <div className="w-full self-start md:row-span-2 aspect-[3/4] rounded-lg border border-line-hard collage-stage-skeleton" />
+        <div className="min-w-0 flex flex-col gap-1.5 md:gap-2.5 pt-0.5 [container-type:inline-size]">
+          <div className="skeleton-bone h-[18px] w-[88%] max-w-[260px]" />
+          <div className="skeleton-bone h-[16px] w-[60%] [@container(min-width:250px)]:hidden" />
+          <div className="today-pick-list">
+            {Array.from({ length: 4 }, (_, index) => (
+              <div
+                key={index}
+                className="min-h-[38px] md:min-h-[44px] flex items-center gap-2.5 py-1"
+              >
+                <span className="h-[19px] w-[36px] shrink-0 rounded-[5px] skeleton-bone" />
+                <span className="skeleton-bone h-3.5 w-3/5 max-w-[116px]" />
+              </div>
+            ))}
           </div>
         </div>
+        <div className="today-pick-notes skeleton-bone h-3.5 w-4/5 max-w-[220px]" />
       </div>
 
-      <div className="flex items-center gap-2" aria-hidden="true">
-        <div className="min-h-[44px] w-[86px] skeleton-btn-ghost shrink-0" />
-        <div className="min-h-[44px] w-[74px] skeleton-btn-ghost shrink-0" />
-        <div className="min-h-[44px] flex-1 skeleton-btn-primary" />
+      <div className="grid grid-cols-[3fr_3fr_4fr] gap-2" aria-hidden="true">
+        <div className="min-h-[44px] skeleton-btn-ghost" />
+        <div className="min-h-[44px] skeleton-btn-ghost" />
+        <div className="min-h-[44px] skeleton-btn-primary" />
       </div>
     </div>
   )

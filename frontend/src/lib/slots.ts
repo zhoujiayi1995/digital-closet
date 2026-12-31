@@ -5,6 +5,13 @@ export interface SlotDef {
   short: string
 }
 
+export interface UploadSlotDef {
+  key: SlotDef['key'] | 'intimate'
+  categoryId: number
+  label: string
+  short: string
+}
+
 export const SLOT_LIST: SlotDef[] = [
   { key: 'top', categoryId: 100, label: '上装', short: '上装' },
   { key: 'bottom', categoryId: 200, label: '下装', short: '下装' },
@@ -14,6 +21,15 @@ export const SLOT_LIST: SlotDef[] = [
   { key: 'bag', categoryId: 600, label: '包袋', short: '包' },
   { key: 'accessory', categoryId: 700, label: '配饰', short: '配饰' },
 ]
+
+export const INTIMATE_SLOT: UploadSlotDef = {
+  key: 'intimate',
+  categoryId: 800,
+  label: '内衣家居',
+  short: '内衣家居',
+}
+
+export const UPLOAD_SLOT_LIST: UploadSlotDef[] = [...SLOT_LIST, INTIMATE_SLOT]
 
 export const SLOT_BY_KEY = Object.fromEntries(SLOT_LIST.map((s) => [s.key, s])) as Record<SlotDef['key'], SlotDef>
 

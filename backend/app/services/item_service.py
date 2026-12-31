@@ -89,7 +89,13 @@ class ItemService:
                 429,
             )
 
-    async def upload(self, files: list[tuple[bytes, str]], *, allow_cloud: bool = False) -> list[dict]:
+    async def upload(
+        self,
+        files: list[tuple[bytes, str]],
+        *,
+        allow_cloud: bool = False,
+        category_ids: list[int] | None = None,
+    ) -> list[dict]:
         if not files:
             raise ValidationFailed("请选择图片")
         if len(files) > self.settings.UPLOAD_MAX_BATCH:
@@ -97,13 +103,47 @@ class ItemService:
         # Clients rely on this: a 4xx means nothing was saved and the photos can be resent.
         if any(len(data) > self.settings.UPLOAD_MAX_FILE_SIZE for data, _ in files):
             raise ValidationFailed("文件超限", [{"field": "files", "message": "单文件不能超过 20MB"}])
-        photos = [self.images.prepare_upload(data) for data, _ in files]
         allow_cloud = allow_cloud and await ai_enabled(self.session, self.user_id)
+        can_auto_classify = (
+            allow_cloud
+            and self.settings.ATTRIBUTE_RECOGNITION_ENABLED
+            and bool(self.settings.effective_vision_api_key)
+        )
+        if category_ids is not None:
+            if len(category_ids) != len(files):
+                raise ValidationFailed(
+                    "请为每张照片选择一级部位",
+                    [{"field": "category_ids", "message": "部位数量须与图片数量一致"}],
+                )
+            resolved_categories: list[int] = []
+            for cid in category_ids:
+                try:
+                    parsed = int(cid)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationFailed(
+                        "请选择有效的一级部位",
+                        [{"field": "category_ids", "message": "请选择有效部位"}],
+                    ) from exc
+                cat = CATEGORY_BY_ID.get(parsed)
+                if cat is None or cat.level not in (1, 3) or cat.id >= 900:
+                    raise ValidationFailed(
+                        "请选择有效的一级部位",
+                        [{"field": "category_ids", "message": "请选择有效部位"}],
+                    )
+                resolved_categories.append(parsed)
+        elif not can_auto_classify:
+            raise ValidationFailed(
+                "请先为每件单品选择一级部位",
+                [{"field": "category_ids", "message": "当前模式下单品部位必选"}],
+            )
+        else:
+            resolved_categories = [PENDING_CATEGORY_ID] * len(files)
+        photos = [self.images.prepare_upload(data) for data, _ in files]
         created: list[dict] = []
         assets: list[ImageAsset] = []
         pending = []
         try:
-            for prepared, mime, w, h in photos:
+            for (prepared, mime, w, h), cat_id in zip(photos, resolved_categories):
                 asset_id = uuid7()
                 key = await self.images.store_original(self.user_id, asset_id, prepared, mime, w, h)
                 asset = ImageAsset(
@@ -120,12 +160,32 @@ class ItemService:
                 )
                 assets.append(asset)
                 await self.images.generate_variants(self.user_id, asset_id, prepared, variants=asset.variants)
+                if cat_id != PENDING_CATEGORY_ID:
+                    cat = CATEGORY_BY_ID[cat_id]
+                    seasons = (
+                        list(cat.default_seasons)
+                        if cat.default_seasons
+                        else list(DEFAULT_SEASONS_BY_SLOT.get(cat.slot, []))
+                    )
+                    warmth_level = (
+                        cat.default_warmth
+                        if cat.default_warmth is not None
+                        else DEFAULT_WARMTH_BY_SLOT.get(cat.slot, 2)
+                    )
+                    ai_filled_fields = ["seasons"] if seasons else []
+                else:
+                    seasons = []
+                    warmth_level = None
+                    ai_filled_fields = []
                 item = Item(
                     id=uuid7(),
                     user_id=self.user_id,
                     name="处理中",
-                    category_id=PENDING_CATEGORY_ID,
+                    category_id=cat_id,
                     status=ItemStatus.PROCESSING,
+                    seasons=seasons,
+                    warmth_level=warmth_level,
+                    ai_filled_fields=ai_filled_fields,
                     original_image_id=asset.id,
                     segmentation_status=SegmentationStatus.PENDING,
                 )
@@ -144,6 +204,7 @@ class ItemService:
                 created.append(
                     {
                         "id": str(item.id),
+                        "category_id": item.category_id,
                         "status": item.status,
                         "segmentation_status": item.segmentation_status,
                         "original_image_url": (self.images.signed_urls(asset, self.user_id) or {}).get("medium"),
@@ -490,15 +551,35 @@ class ItemService:
                     setattr(item, attr, str(value).strip()[:limit])
                 ai_fields.discard(attr)
                 continue
+            if key == "category_id":
+                if value is None or value == "":
+                    raise ValidationFailed(
+                        "请选择有效的部位或三级品类",
+                        [{"field": "category_id", "message": "部位不能为空"}],
+                    )
+                try:
+                    parsed_cat_id = int(value)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationFailed(
+                        "请选择有效的部位或三级品类",
+                        [{"field": "category_id", "message": "部位不能为空"}],
+                    ) from exc
+                cat = CATEGORY_BY_ID.get(parsed_cat_id)
+                if not cat or cat.level not in (1, 3) or cat.id >= 900:
+                    raise ValidationFailed(
+                        "请选择有效的部位或三级品类",
+                        [{"field": "category_id", "message": "请选择有效部位"}],
+                    )
+                item.category_id = parsed_cat_id
+                ai_fields.discard("category_id")
+                continue
             if value is not None:
                 setattr(item, attr, value)
                 ai_fields.discard(attr if attr != "category_id" else "category_id")
         if "category_id" in body:
-            cat = CATEGORY_BY_ID.get(int(body["category_id"]))
-            if not cat or cat.level not in (1, 3) or cat.id >= 900:
-                raise ValidationFailed("请选择有效的部位或三级品类")
-            default_seasons = list(cat.default_seasons) if cat.default_seasons else DEFAULT_SEASONS_BY_SLOT.get(cat.slot, [])
-            default_warmth = cat.default_warmth if cat.default_warmth is not None else DEFAULT_WARMTH_BY_SLOT.get(cat.slot, 2)
+            cat = CATEGORY_BY_ID.get(item.category_id)
+            default_seasons = list(cat.default_seasons) if cat and cat.default_seasons else DEFAULT_SEASONS_BY_SLOT.get(cat.slot if cat else "", [])
+            default_warmth = cat.default_warmth if cat and cat.default_warmth is not None else DEFAULT_WARMTH_BY_SLOT.get(cat.slot if cat else "", 2)
             if not item.seasons and "seasons" not in body:
                 item.seasons = list(default_seasons)
                 ai_fields.add("seasons")

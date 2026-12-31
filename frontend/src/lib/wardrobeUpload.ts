@@ -3,24 +3,34 @@ import { currentSession, queryClient } from '../api/client'
 import { useAiJobStore } from '../stores/aiJobStore'
 import { useUploadStore } from '../stores/uploadStore'
 import { compressImage } from './image'
-import { uploadInBatches } from './uploadBatches'
+import { uploadInBatches, type UploadEntry } from './uploadBatches'
 
-export async function uploadToWardrobe(files: File[], allowCloud: boolean) {
+export async function uploadToWardrobe(items: (File | UploadEntry)[], allowCloud: boolean) {
   const store = useUploadStore.getState()
-  if (!files.length || store.active) return
+  if (!items.length || store.active) return
+  const entries: UploadEntry[] = items.map((item) => (item instanceof File ? { file: item } : item))
   const isCurrent = currentSession()
   store.patch({
     active: true,
-    total: files.length,
+    total: entries.length,
     done: 0,
     cloud: allowCloud,
     failed: [],
     quotaBlocked: [],
     message: '',
   })
-  const outcome = await uploadInBatches(files, {
-    prepare: (file) => compressImage(file),
-    send: async (batch) => (await itemsApi.upload(batch, allowCloud)).items || [],
+  const outcome = await uploadInBatches<UploadEntry>(entries, {
+    prepare: async (entry) => ({
+      ...entry,
+      file: await compressImage(entry.file),
+    }),
+    send: async (batch) => {
+      const files = batch.map((e) => e.file)
+      const categoryIds = batch.every((e) => typeof e.categoryId === 'number')
+        ? batch.map((e) => e.categoryId!)
+        : undefined
+      return (await itemsApi.upload(files, allowCloud, categoryIds)).items || []
+    },
     isCurrent,
     onUploaded: (items, done) => {
       useUploadStore.getState().patch({ done })

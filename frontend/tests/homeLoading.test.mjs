@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { StaticRouter } from 'react-router-dom/server.js'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { createServer } from 'vite'
 
 const storage = new Map()
@@ -36,6 +38,7 @@ const {
 } = await vite.ssrLoadModule('/src/components/home/HomeSkeletons.tsx')
 const { WeatherCard } = await vite.ssrLoadModule('/src/components/weather/WeatherCard.tsx')
 const { OutfitCollagePreview } = await vite.ssrLoadModule('/src/components/outfit/OutfitCollagePreview.tsx')
+const { TodayPickCard } = await vite.ssrLoadModule('/src/components/wear/TodayPickCard.tsx')
 
 beforeEach(() => {
   changeSession(null, null)
@@ -114,12 +117,46 @@ test('collectOutfitPreloadUrls deduplicates non-active outfit backdrops and garm
   assert.deepEqual(collectOutfitPreloadUrls([outfits[0]], 0, 'dark'), [])
 })
 
+test('TodayPickCard lists text-only item rows and keeps the outfit counter separate', () => {
+  const date = '2026-12-31'
+  const items = [
+    { id: 'a', name: '酒红休闲衬衫', slot: 'top', thumb_url: '/a.webp' },
+    { id: 'b', name: '墨绿工装裤', category: { slot: 'bottom' } },
+    { id: 'c', name: '无分类单品' },
+  ]
+  const outfit = { key: 'one', reason: '试试这套', items, notes: ['warmer_outer'] }
+  queryClient.setQueryData(todayPickQueryOptions(date).queryKey, {
+    status: 'ok', occasion: 'daily', outfits: [outfit, { ...outfit, key: 'two' }],
+  })
+  const renderCard = () => renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: queryClient },
+      createElement(StaticRouter, { location: '/' }, createElement(TodayPickCard, { date })),
+    ),
+  )
+  const html = renderCard()
+  assert.match(html, /第 1 套，共 2 套/)
+  assert.doesNotMatch(html, /搭配单品|3\s*件/)
+  const list = html.match(/<ul\b[^>]*>(.*?)<\/ul>/s)?.[1]
+  assert.ok(list)
+  assert.doesNotMatch(list, /<img\b|<hr\b/)
+  const rows = [...list.matchAll(/<button\b[^>]*>(.*?)<\/button>/gs)].map((m) => m[1].replace(/<[^>]+>/g, ''))
+  assert.deepEqual(rows, ['上装酒红休闲衬衫', '下装墨绿工装裤', '无分类单品'])
+  assert.match(html, /<\/ul><\/div><div class="today-pick-notes\b/)
+  assert.equal(html.match(/这套可能偏冷/g)?.length, 1)
+
+  queryClient.setQueryData(todayPickQueryOptions(date).queryKey, {
+    status: 'ok', occasion: 'daily', outfits: [{ ...outfit, notes: [] }],
+  })
+  assert.doesNotMatch(renderCard(), /today-pick-notes/)
+})
+
 test('structured Home skeletons render accessible sticker-card markup', () => {
   const pickHtml = renderToStaticMarkup(createElement(TodayPickSkeleton))
   assert.match(pickHtml, /role="status"/)
   assert.match(pickHtml, /aria-busy="true"/)
   assert.match(pickHtml, /sticker-card home-shimmer/)
   assert.match(pickHtml, /collage-stage-skeleton/)
+  assert.match(pickHtml, /today-pick-notes/)
 
   const guideHtml = renderToStaticMarkup(createElement(StarterGuideSkeleton))
   assert.match(guideHtml, /role="status"/)

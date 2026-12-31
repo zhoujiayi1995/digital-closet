@@ -2,11 +2,11 @@ import { extractApiError } from '../../lib/apiError'
 import { useEffect, useRef, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Check, Pencil, RefreshCw, Shirt } from 'lucide-react'
+import { Check, Pencil, RefreshCw, Shirt, Thermometer } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { wearApi } from '../../api'
 import { collectOutfitPreloadUrls, todayPickQueryOptions } from '../../lib/homeQuery'
-import { SLOT_BY_KEY, type SlotDef } from '../../lib/slots'
+import { SLOT_BY_KEY, SLOT_LIST, type SlotDef } from '../../lib/slots'
 import type { PlacedLayoutLayer } from '../../lib/outfitLayout'
 import { useThemeStore } from '../../stores/themeStore'
 import { TodayPickSkeleton } from '../home/HomeSkeletons'
@@ -31,7 +31,13 @@ interface TodayPick {
 
 const NOTE_TEXT: Record<string, string> = {
   missing_outer: '衣橱里暂缺合适厚薄的外套',
-  warmth_stretched: '部分单品厚薄略有偏差',
+  warmer_outer: '这套可能偏冷，建议换件更厚的外套。',
+  warmer_bottom: '腿部可能偏冷，可以加条保暖打底裤。',
+  lighter_outer: '叠穿可能偏热，试试薄一点的外套。',
+  lighter_outfit: '这套可能偏热，试试轻薄的上衣和下装。',
+  lighter_onepiece: '这件可能偏热，试试更轻薄的连衣裙或连体裤。',
+  lighter_top: '上身可能偏热，建议换件透气的薄上衣。',
+  lighter_bottom: '下装可能偏热，试试轻薄的裤子或裙子。',
 }
 
 export function TodayPickCard({
@@ -154,6 +160,12 @@ export function TodayPickCard({
   }
 
   const outfit = data.outfits[index % data.outfits.length]
+  const activeNotes = outfit.notes.filter((n) => NOTE_TEXT[n])
+  const copyMotion = {
+    initial: hadCachedPickRef.current && index === 0 ? false : { opacity: 0.45 },
+    animate: { opacity: isRefreshing ? 0.55 : 1 },
+    transition: { duration: 0.16, ease: [0.16, 1, 0.3, 1] },
+  } as const
   const busy = saving || isRefreshing
 
   async function adopt() {
@@ -201,7 +213,7 @@ export function TodayPickCard({
           </span>
         )}
       </div>
-      <div className="flex gap-3.5">
+      <div className="today-pick-body">
         <OutfitCollagePreview
           key={`collage-${outfit.key}`}
           items={outfit.items}
@@ -210,44 +222,60 @@ export function TodayPickCard({
           occasions={[data.occasion]}
           priority
           refreshing={isRefreshing}
-          className="w-[46%] md:w-[200px] lg:w-[220px] shrink-0 self-start"
+          className="w-full self-start md:row-span-2"
         />
         <motion.div
           key={`copy-${outfit.key}`}
-          initial={hadCachedPickRef.current && index === 0 ? false : { opacity: 0.45 }}
-          animate={{ opacity: isRefreshing ? 0.55 : 1 }}
-          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-          className="min-w-0 flex-1 space-y-2.5"
+          {...copyMotion}
+          className="min-w-0 flex flex-col gap-1.5 md:gap-2.5 pt-0.5 [container-type:inline-size]"
         >
-          <p className="text-body-sm font-bold leading-snug">{outfit.reason}</p>
-          <ul className="space-y-1">
-            {outfit.items.map((i) => (
-              <li key={i.id}>
-                <button
-                  type="button"
-                  className="max-w-full truncate text-left text-caption text-fg-secondary hover:text-accent-fg"
-                  onClick={() => navigate(`/items/${i.id}`)}
-                >
-                  {i.name}
-                </button>
-              </li>
-            ))}
+          <p className="text-body-sm md:text-[15px] md:leading-[22px] font-extrabold tracking-[-0.015em] text-fg break-words">
+            {renderReason(outfit.reason)}
+          </p>
+          <ul className="today-pick-list">
+            {outfit.items.map((item) => {
+              const slot = item.slot || item.category?.slot
+              const label = SLOT_LIST.find((s) => s.key === slot)?.label
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="group today-pick-row-btn"
+                    onClick={() => navigate(`/items/${item.id}`)}
+                  >
+                    <span className="today-pick-item flex-1">
+                      {label && <span className="today-pick-slot">{label}</span>}
+                      <span className="min-w-0 flex-1 truncate text-body-sm font-bold text-fg transition-colors duration-150 group-hover:text-accent-fg">
+                        {item.name}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
           </ul>
-          {outfit.notes.map((n) =>
-            NOTE_TEXT[n] ? (
-              <p key={n} className="text-micro text-fg-tertiary">
-                {NOTE_TEXT[n]}
-              </p>
-            ) : null,
-          )}
         </motion.div>
+        {activeNotes.length > 0 && (
+          <motion.div key={`notes-${outfit.key}`} {...copyMotion} className="today-pick-notes space-y-1.5">
+            {activeNotes.map((n) => (
+              <p key={n} className="today-pick-note">
+                <Thermometer size={14} strokeWidth={2.4} className="today-pick-note-icon" aria-hidden />
+                <span>{NOTE_TEXT[n]}</span>
+              </p>
+            ))}
+          </motion.div>
+        )}
       </div>
       {error && (
         <p role="alert" className="text-caption font-bold text-danger">
           {error}
         </p>
       )}
-      <div className="flex items-center gap-2">
+      <div
+        className={onCustomize
+          ? 'grid grid-cols-[3fr_3fr_4fr] gap-2 max-sm:[&>button]:px-0'
+          : 'flex items-center gap-2'}
+      >
         <button
           type="button"
           className="btn-ghost min-h-[44px] px-3 shrink-0"
@@ -261,7 +289,7 @@ export function TodayPickCard({
         {onCustomize && (
           <button
             type="button"
-            className="btn-ghost min-h-[44px] px-3 shrink-0"
+            className="btn-ghost min-h-[44px] px-3"
             disabled={busy}
             onClick={() => onCustomize({ items: outfit.items, occasions: [data.occasion] })}
           >
@@ -280,6 +308,19 @@ export function TodayPickCard({
         </button>
       </div>
     </motion.article>
+  )
+}
+
+function renderReason(reason: string) {
+  const parts = reason.split(/(「[^」]+」)/g)
+  return parts.map((part, idx) =>
+    part.startsWith('「') && part.endsWith('」') ? (
+      <span key={idx} className="today-pick-anchor">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
   )
 }
 

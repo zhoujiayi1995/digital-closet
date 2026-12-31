@@ -10,6 +10,8 @@ const vite = await createServer({
 
 const {
   buildIdlePanelBadge,
+  buildItemsMetricHint,
+  buildOutfitsMetricHint,
   buildUtilizationMetric,
   formatWardrobeUtilizationBadge,
   hasStatsItems,
@@ -184,4 +186,26 @@ test('idle panel badge and empty message stay active-only and format 365-day thr
     cost: { total_wears: 5 },
   })
   assert.equal(buildIdlePanelBadge(dormantCustomOnly), '超 60 天 · 2 件')
+})
+
+test('items and outfits metric hints summarize factual wardrobe breakdown', () => {
+  assert.equal(buildItemsMetricHint(overview()), '')
+  assert.equal(
+    buildItemsMetricHint(overview({ wardrobe: { total_items: 13, active_items: 13, stored_items: 0 } })),
+    '全部在柜',
+  )
+  assert.equal(
+    buildItemsMetricHint(overview({ wardrobe: { total_items: 6, active_items: 0, stored_items: 6 } })),
+    '全部已收纳',
+  )
+  assert.equal(
+    buildItemsMetricHint(overview({ wardrobe: { total_items: 13, active_items: 10, stored_items: 3 } })),
+    '在柜 10 · 收纳 3',
+  )
+  assert.equal(
+    buildItemsMetricHint(overview({ wardrobe: { total_items: 11, active_items: 8, stored_items: 2 } })),
+    '在柜 8 · 收纳 2 · 待处理 1',
+  )
+  assert.equal(buildOutfitsMetricHint(overview({ total_outfits: 0 })), '去创建第一套')
+  assert.equal(buildOutfitsMetricHint(overview({ total_outfits: 5 })), '已保存搭配')
 })

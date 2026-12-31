@@ -2,12 +2,27 @@ import { LoadError } from '../../components/ui/LoadError'
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, Award, BarChart3, Clock3, Plus, Thermometer } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Award,
+  BarChart3,
+  Clock3,
+  Layers,
+  Plus,
+  Shirt,
+  Tag,
+  Thermometer,
+  Wallet,
+  type LucideIcon,
+} from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, XAxis, YAxis } from 'recharts'
 import { statsApi } from '../../api'
 import { ItemThumb, Panel, Skeleton, bandColor } from '../../components/ui/primitives'
 import {
   buildIdlePanelBadge,
+  buildItemsMetricHint,
+  buildOutfitsMetricHint,
   buildUtilizationMetric,
   idleEmptyMessage,
   type StatsOverview,
@@ -166,8 +181,8 @@ export default function StatsPage() {
         <EmptyWardrobeStats onAdd={() => navigate('/wardrobe')} />
       ) : (
         <>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            <div className="lg:col-span-5 flex flex-col">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <div className="flex flex-col">
               <UtilizationHero
                 loading={false}
                 value={utilizationMetric?.value || '—'}
@@ -176,22 +191,50 @@ export default function StatsPage() {
               />
             </div>
 
-            <div className="lg:col-span-7 grid grid-cols-2 gap-3 content-stretch">
-              <Metric label="单品总数" loading={false} value={`${totalItems} 件`} />
-              <Metric label="搭配总数" loading={false} value={`${o.total_outfits || 0} 套`} />
+            <div className="grid grid-cols-2 gap-3 content-stretch">
+              <Metric
+                label="单品总数"
+                icon={Shirt}
+                tone="lime"
+                loading={false}
+                value={String(totalItems)}
+                unit="件"
+                hint={buildItemsMetricHint(o)}
+                compact={hasPricedItems}
+                onClick={() => navigate('/wardrobe')}
+              />
+              <Metric
+                label="搭配总数"
+                icon={Layers}
+                tone="violet"
+                loading={false}
+                value={String(o.total_outfits || 0)}
+                unit="套"
+                hint={buildOutfitsMetricHint(o)}
+                compact={hasPricedItems}
+                onClick={() => navigate('/outfits')}
+              />
               {hasPricedItems && (
                 <>
                   <Metric
                     label="平均每次成本"
+                    icon={Tag}
+                    tone="cyan"
                     loading={false}
-                    value={o.cost.average_cost_per_wear ? `¥${o.cost.average_cost_per_wear}` : '—'}
-                    hint={o.cost.average_cost_per_wear ? '按已填价且穿过的衣服算' : '穿一次后开始计算'}
+                    prefix={o.cost.average_cost_per_wear ? '¥' : undefined}
+                    value={o.cost.average_cost_per_wear || '—'}
+                    hint={o.cost.average_cost_per_wear ? '已填价且穿过' : '穿一次后开始计算'}
+                    compact
                   />
                   <Metric
                     label="衣橱总价"
+                    icon={Wallet}
+                    tone="neutral"
                     loading={false}
-                    value={`¥${o.wardrobe.total_value || '0'}`}
+                    prefix="¥"
+                    value={o.wardrobe.total_value || '0'}
                     hint={withoutPrice ? `已填价 ${pricedCount} / ${totalItems} 件` : '全部已填价'}
+                    compact
                   />
                 </>
               )}
@@ -292,14 +335,23 @@ export default function StatsPage() {
 function StatsLoadingSkeleton() {
   return (
     <div className="space-y-4">
-      <UtilizationHero loading value="" percent={null} hint="" />
-      <div className="grid grid-cols-2 gap-3">
-        <Metric label="单品总数" loading value="" />
-        <Metric label="搭配总数" loading value="" />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+        <div className="flex flex-col">
+          <UtilizationHero loading value="" percent={null} hint="" />
+        </div>
+        <div className="grid grid-cols-2 gap-3 content-stretch">
+          <Metric label="单品总数" icon={Shirt} tone="lime" loading value="" />
+          <Metric label="搭配总数" icon={Layers} tone="violet" loading value="" />
+        </div>
       </div>
-      <Panel zh="该轮到它们了">
-        <Skeleton className="h-40 w-full" />
-      </Panel>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+        <Panel className="h-full" zh="该轮到它们了">
+          <Skeleton className="h-40 w-full" />
+        </Panel>
+        <Panel className="h-full" zh="穿着排行">
+          <Skeleton className="h-40 w-full" />
+        </Panel>
+      </div>
     </div>
   )
 }
@@ -315,23 +367,33 @@ function UtilizationHero({
   hint: string
   loading: boolean
 }) {
+  const isPercent = value.endsWith('%')
   return (
-    <section className="sticker-card card-hero p-5 min-w-0 flex-1 flex flex-col justify-center">
-      <div className="label">近 1 年利用率</div>
+    <section className="sticker-card card-hero p-5 min-w-0 flex-1 flex flex-col justify-between gap-4">
+      <div className="text-caption font-bold text-fg-secondary">近 1 年利用率</div>
       {loading ? (
-        <div className="mt-2.5 space-y-3">
-          <Skeleton className="h-9 w-24" />
+        <div className="space-y-3">
+          <Skeleton className="h-10 w-24" />
           <Skeleton className="h-2.5 w-full rounded-full" />
         </div>
       ) : (
-        <>
-          <div className="mt-2 flex items-baseline justify-between gap-3 flex-wrap">
-            <div className="metric text-[36px] leading-none tabular text-accent-fg">{value}</div>
+        <div>
+          <div className="flex items-baseline justify-between gap-3 flex-wrap">
+            <div className="metric leading-none tabular text-accent-fg flex items-baseline">
+              {isPercent ? (
+                <>
+                  <span className="text-[38px] md:text-[42px] leading-none">{value.slice(0, -1)}</span>
+                  <span className="font-display font-bold text-[18px] opacity-80 ml-0.5 leading-none">%</span>
+                </>
+              ) : (
+                <span className="text-[38px] md:text-[42px] leading-none">{value}</span>
+              )}
+            </div>
             <p className="text-caption text-fg-secondary tabular">{hint}</p>
           </div>
           {percent !== null && (
             <div
-              className="mt-3.5 h-2.5 rounded-full bg-sunken overflow-hidden"
+              className="mt-3.5 h-2.5 rounded-full bg-sunken border border-line overflow-hidden"
               role="progressbar"
               aria-valuenow={percent}
               aria-valuemin={0}
@@ -344,7 +406,7 @@ function UtilizationHero({
               />
             </div>
           )}
-        </>
+        </div>
       )}
     </section>
   )
@@ -386,28 +448,103 @@ function EmptyWardrobeStats({ onAdd }: { onAdd: () => void }) {
   )
 }
 
+type MetricTone = 'lime' | 'violet' | 'cyan' | 'neutral'
+
 function Metric({
   label,
   value,
+  unit,
+  prefix,
   hint,
+  icon: Icon,
+  tone = 'neutral',
+  compact = false,
   loading,
+  onClick,
 }: {
   label: string
   value: string
+  unit?: string
+  prefix?: string
   hint?: string
+  icon?: LucideIcon
+  tone?: MetricTone
+  compact?: boolean
   loading: boolean
+  onClick?: () => void
 }) {
+  const interactive = Boolean(onClick && !loading)
+  const cardClass = `sticker-card stat-metric-card h-full min-w-0 flex flex-col justify-between ${
+    compact ? 'p-3.5 md:p-4 min-h-[104px]' : 'p-4 md:p-5 min-h-[120px]'
+  } ${interactive ? 'pressable group text-left cursor-pointer' : ''}`
+
+  const content = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-caption font-bold text-fg-secondary truncate">{label}</span>
+        {Icon && (
+          <span className="stat-metric-icon" data-metric-tone={tone} aria-hidden="true">
+            <Icon size={15} strokeWidth={2.2} />
+          </span>
+        )}
+      </div>
+      <div className={compact ? 'mt-3' : 'mt-3.5'}>
+        {loading ? (
+          <>
+            <Skeleton className="h-8 w-20" />
+            <Skeleton className="h-3.5 w-24 mt-2.5" />
+          </>
+        ) : (
+          <>
+            <div className="flex items-baseline gap-1 min-w-0 flex-wrap">
+              {prefix && (
+                <span className="font-display font-bold text-[15px] md:text-[17px] text-fg-secondary leading-none">
+                  {prefix}
+                </span>
+              )}
+              <span
+                className={`metric leading-none tabular break-all ${
+                  compact ? 'text-[24px] xl:text-[28px]' : 'text-[30px] md:text-[34px]'
+                }`}
+              >
+                {value}
+              </span>
+              {unit && (
+                <span className="text-[13px] font-bold text-fg-tertiary leading-none ml-0.5">
+                  {unit}
+                </span>
+              )}
+            </div>
+            {(hint || interactive) && (
+              <div className="mt-2.5 pt-2 border-t border-line/70 flex items-center justify-between gap-2 min-w-0">
+                <span className="text-[11px] leading-[16px] text-fg-tertiary tabular">{hint}</span>
+                {interactive && (
+                  <ArrowUpRight
+                    size={13}
+                    strokeWidth={2.2}
+                    aria-hidden="true"
+                    className="shrink-0 text-fg-tertiary transition-transform duration-150 group-hover:text-fg group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+                  />
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  )
+
+  if (interactive) {
+    return (
+      <button type="button" data-metric-tone={tone} className={cardClass} onClick={onClick}>
+        {content}
+      </button>
+    )
+  }
+
   return (
-    <div className="sticker-card card-flat p-4 min-w-0">
-      <div className="label">{label}</div>
-      {loading ? (
-        <Skeleton className="h-9 w-20 mt-2" />
-      ) : (
-        <>
-          <div className="metric text-[24px] leading-tight mt-2 tabular break-all">{value}</div>
-          {hint && <p className="text-caption text-fg-tertiary mt-1 tabular">{hint}</p>}
-        </>
-      )}
+    <div data-metric-tone={tone} className={cardClass}>
+      {content}
     </div>
   )
 }

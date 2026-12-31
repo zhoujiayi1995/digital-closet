@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +42,7 @@ def _svc(session, settings, images, jobs, user, redis=None) -> ItemService:
 async def upload(
     files: list[UploadFile] = File(...),
     allow_cloud: bool = False,
+    category_ids: list[int] | None = Form(default=None),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
     settings=Depends(settings_dep),
@@ -53,7 +54,11 @@ async def upload(
     for f in files:
         data = await f.read()
         blobs.append((data, f.filename or "upload.jpg"))
-    items = await _svc(session, settings, images, jobs, user, redis=redis).upload(blobs, allow_cloud=allow_cloud)
+    items = await _svc(session, settings, images, jobs, user, redis=redis).upload(
+        blobs,
+        allow_cloud=allow_cloud,
+        category_ids=category_ids,
+    )
     return {"items": items}
 
 

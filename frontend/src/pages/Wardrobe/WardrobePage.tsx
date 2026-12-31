@@ -333,7 +333,20 @@ function WardrobeContent() {
             <button
               type="button"
               className="btn-primary min-h-[36px] px-3 text-caption"
-              onClick={() => void uploadToWardrobe(upload.failed, upload.cloud)}
+              onClick={() => {
+                if (!upload.cloud && upload.failed.some((e) => typeof e.categoryId !== 'number')) {
+                  uploadPicker.openCategoryPicker(
+                    upload.failed.map((e) => e.file),
+                    false,
+                    {
+                      initialCategories: upload.failed.map((e) => e.categoryId ?? null),
+                      clearStoreKey: 'failed',
+                    },
+                  )
+                  return
+                }
+                void uploadToWardrobe(upload.failed, upload.cloud)
+              }}
             >
               重试
             </button>
@@ -353,7 +366,20 @@ function WardrobeContent() {
             <button
               type="button"
               className="btn-primary min-h-[36px] px-3 text-caption"
-              onClick={() => void uploadToWardrobe(upload.quotaBlocked, false)}
+              onClick={() => {
+                if (upload.quotaBlocked.every((e) => typeof e.categoryId === 'number')) {
+                  void uploadToWardrobe(upload.quotaBlocked, false)
+                  return
+                }
+                uploadPicker.openCategoryPicker(
+                  upload.quotaBlocked.map((e) => e.file),
+                  false,
+                  {
+                    initialCategories: upload.quotaBlocked.map((e) => e.categoryId ?? null),
+                    clearStoreKey: 'quotaBlocked',
+                  },
+                )
+              }}
             >
               仅存入衣橱
             </button>

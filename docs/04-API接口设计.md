@@ -1072,7 +1072,10 @@ GET /api/v1/styling/today?date=2026-12-24&occasion=commute
 
 - `status`：`ok` / `not_enough_items` / `no_city` / `weather_unavailable` / `no_match`，都返回 200，由客户端给出对应的下一步。
 - `outfits` 最多 4 套，优先安排很久没穿或从没穿过的单品，供「换一套」在本地切换。
-- `notes`：`missing_outer` 需要外套但没有合适的 / `warmth_stretched` 厚薄不完全合适。
+- `notes` 每套最多返回一条厚薄建议。普通天气下单件轻微偏差不提示，内搭与外套一起判断，连体装同时覆盖上下身。严寒或酷热时可针对单个部位提醒。
+  - `missing_outer` 缺少必要外套，优先于其他建议。
+  - `warmer_outer` 换厚外套，`warmer_bottom` 加强腿部保暖。
+  - `lighter_outer`、`lighter_top`、`lighter_bottom`、`lighter_onepiece` 分别建议换薄外套、上装、下装或连体装，`lighter_outfit` 建议上下装都换薄。
 
 ### `POST /api/v1/styling/suggest`
 

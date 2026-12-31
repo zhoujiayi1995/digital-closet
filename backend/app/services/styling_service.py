@@ -29,6 +29,7 @@ from app.domain.enums import (
     STYLE_LABELS,
     JobType,
     Slot,
+    TemperatureBand,
 )
 from app.domain.outfit_rules import (
     color_clash,
@@ -45,7 +46,7 @@ from app.domain.styling import (
     styling_band,
     warmth_gap,
 )
-from app.domain.temperature import build_advice
+from app.domain.temperature import TemperatureBandDef, build_advice
 from app.domain.weather_codes import lookup_weather_code
 from app.models.ai import AIFeedback, AISuggestion, AISuggestionItem, AISuggestionOutfit
 from app.models.item import Item
@@ -673,20 +674,11 @@ class StylingService:
                     continue
                 seen.add(signature)
                 used.update(i.id for i in chosen if _slot(i) in anchor_slots)
-                notes = []
-                if needs_outer and not any(_slot(i) == Slot.OUTER for i in chosen):
-                    notes.append("missing_outer")
-                if any(
-                    not band.warmth_min <= effective_warmth(i.warmth_level, i.category_id) <= band.warmth_max
-                    for i in chosen
-                    if _slot(i) in (Slot.TOP, Slot.BOTTOM, Slot.ONEPIECE, Slot.OUTER)
-                ):
-                    notes.append("warmth_stretched")
                 picks.append(
                     {
                         "anchor": anchor,
                         "items": chosen,
-                        "notes": notes,
+                        "notes": _today_warmth_notes(chosen, band),
                         "reason": _today_reason(anchor, target),
                     }
                 )
@@ -1533,6 +1525,44 @@ def _idle_days(item: Item, today: date) -> int:
     created_at = getattr(item, "created_at", None)
     owned_days = (today - created_at.date()).days if created_at else 0
     return max(NEVER_WORN_IDLE_DAYS, owned_days)
+
+
+def _today_warmth_notes(items: list[Item], band: TemperatureBandDef) -> list[str]:
+    """Give at most one actionable tip for a complete, weather-filtered outfit."""
+    levels = {
+        _slot(item): effective_warmth(item.warmth_level, item.category_id)
+        for item in items
+        if _slot(item) in (Slot.TOP, Slot.BOTTOM, Slot.ONEPIECE, Slot.OUTER)
+    }
+    outer = levels.get(Slot.OUTER)
+    if band.needs_outer and outer is None:
+        return ["missing_outer"]
+
+    # A one-piece covers both regions. A jacket can compensate for a thin
+    # inner layer, but it cannot make a thin bottom warmer in freezing weather.
+    onepiece = levels.get(Slot.ONEPIECE)
+    upper = onepiece or levels[Slot.TOP]
+    lower = onepiece or levels[Slot.BOTTOM]
+    freezing = band.key == TemperatureBand.FRIGID
+    if outer is not None and outer < band.warmth_min and (upper < band.warmth_min or freezing):
+        return ["warmer_outer"]
+    if freezing and lower < band.warmth_min:
+        return ["warmer_bottom"]
+
+    # Recall allows a one-level gap. Ignore an isolated gap unless the
+    # weather is extreme, or both layers on the same body area are too heavy.
+    upper_hot = upper > band.warmth_max
+    lower_hot = lower > band.warmth_max
+    if upper_hot and outer is not None and outer > band.warmth_max:
+        return ["lighter_outer"]
+    if upper_hot and lower_hot:
+        return ["lighter_onepiece" if onepiece else "lighter_outfit"]
+    if band.key == TemperatureBand.SWELTERING:
+        if upper_hot:
+            return ["lighter_top"]
+        if lower_hot:
+            return ["lighter_bottom"]
+    return []
 
 
 def _today_reason(anchor: Item, today: date) -> str:

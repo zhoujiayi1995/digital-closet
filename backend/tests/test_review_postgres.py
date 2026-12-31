@@ -294,7 +294,9 @@ async def test_upload_without_cloud_consent_never_calls_provider(
     storage = LocalFsProvider(str(tmp_path))
     async with sessions() as session:
         svc = ItemService(session, cfg, ImageService(cfg, storage), JobService(session, cfg), uid)
-        (result,) = await svc.upload([(sample_photo(), "item.jpg")], allow_cloud=allow_cloud)
+        (result,) = await svc.upload(
+            [(sample_photo(), "item.jpg")], allow_cloud=allow_cloud, category_ids=[100]
+        )
         # User can also disable AI between submission and execution.
         (await session.get(UserSettings, uid)).ai_enabled = enabled
         await session.commit()
@@ -315,7 +317,10 @@ async def test_upload_rejection_saves_none_of_the_batch(db, tmp_path):
         before = await session.scalar(count)
         svc = ItemService(session, cfg, ImageService(cfg, storage), JobService(session, cfg), uid)
         with pytest.raises(AppError):
-            await svc.upload([(sample_photo(), "good.jpg"), (b"not an image", "bad.jpg")])
+            await svc.upload(
+                [(sample_photo(), "good.jpg"), (b"not an image", "bad.jpg")],
+                category_ids=[100, 200],
+            )
     async with sessions() as session:
         assert await session.scalar(count) == before
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
@@ -1724,7 +1729,10 @@ async def test_upload_rolls_back_all_photos_and_jobs_before_publication(db, tmp_
         monkeypatch.setattr(jobs, "stage", stage_one)
         service = ItemService(session, cfg, images, jobs, uid)
         with pytest.raises(RuntimeError, match="staging failed"):
-            await service.upload([(sample_photo(), "a.jpg"), (sample_photo(), "b.jpg")])
+            await service.upload(
+                [(sample_photo(), "a.jpg"), (sample_photo(), "b.jpg")],
+                category_ids=[100, 200],
+            )
 
     async with sessions() as session:
         assert await session.scalar(select(func.count(Item.id)).where(Item.user_id == uid)) == 1
@@ -1747,7 +1755,7 @@ async def test_partial_thumbnail_write_is_cleaned_up(db, tmp_path):
         images = ImageService(cfg, Storage(str(tmp_path)))
         svc = ItemService(session, cfg, images, JobService(session, cfg), uid)
         with pytest.raises(OSError, match="interrupted"):
-            await svc.upload([(sample_photo(), "a.jpg")])
+            await svc.upload([(sample_photo(), "a.jpg")], category_ids=[100])
         assert not any(p.is_file() for p in tmp_path.rglob("*"))
 
 

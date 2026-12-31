@@ -3,26 +3,32 @@ export const UPLOAD_PICK_LIMIT = 30
 export const UPLOAD_BATCH_SIZE = 3
 const MAX_BATCH_BYTES = 18 * 1024 * 1024
 
+export interface UploadEntry {
+  file: File
+  categoryId?: number
+}
+
 export interface UploadedItem {
   id: string
+  category_id?: number
   job_id?: string
   queue_position?: number
   estimated_wait_seconds?: number
 }
 
-export interface UploadDeps {
-  prepare: (file: File) => Promise<File>
-  send: (files: File[]) => Promise<UploadedItem[]>
+export interface UploadDeps<T = File> {
+  prepare: (file: T) => Promise<T>
+  send: (files: T[]) => Promise<UploadedItem[]>
   /** False once the account changed; nothing more may be sent then. */
   isCurrent: () => boolean
   onUploaded: (items: UploadedItem[], doneCount: number) => void
 }
 
-export interface UploadOutcome {
+export interface UploadOutcome<T = File> {
   uploaded: number
-  failed: File[]
+  failed: T[]
   /** Not sent because the daily cloud quota ran out. */
-  quotaBlocked: File[]
+  quotaBlocked: T[]
   message: string
 }
 
@@ -30,16 +36,21 @@ interface HttpError {
   response?: { status?: number; data?: { error?: { code?: string; message?: string } } }
 }
 
-function splitBySize(files: File[]): File[][] {
-  const total = files.reduce((sum, f) => sum + f.size, 0)
+function itemSize(item: unknown): number {
+  const candidate = item as { size?: number; file?: { size?: number } }
+  return candidate.file?.size ?? candidate.size ?? 0
+}
+
+function splitBySize<T>(files: T[]): T[][] {
+  const total = files.reduce((sum, f) => sum + itemSize(f), 0)
   return files.length > 1 && total > MAX_BATCH_BYTES ? files.map((f) => [f]) : [files]
 }
 
-export async function uploadInBatches(files: File[], deps: UploadDeps): Promise<UploadOutcome> {
-  const outcome: UploadOutcome = { uploaded: 0, failed: [], quotaBlocked: [], message: '' }
+export async function uploadInBatches<T = File>(files: T[], deps: UploadDeps<T>): Promise<UploadOutcome<T>> {
+  const outcome: UploadOutcome<T> = { uploaded: 0, failed: [], quotaBlocked: [], message: '' }
 
   /** Returns false when the remaining files must not be attempted. */
-  async function sendGroup(originals: File[], prepared: File[]): Promise<boolean> {
+  async function sendGroup(originals: T[], prepared: T[]): Promise<boolean> {
     if (!deps.isCurrent()) return false
     try {
       const items = await deps.send(prepared)
