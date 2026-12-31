@@ -181,7 +181,7 @@ function SessionsSheetContent({
                         type="button"
                         aria-label="删除对话"
                         disabled={Boolean(deletingId)}
-                        className="p-1.5 text-fg-tertiary hover:text-danger disabled:opacity-50"
+                        className="p-1.5 text-danger-muted disabled:opacity-50"
                         onClick={() => {
                           setRenamingId(null)
                           void deleteSession(s.id)

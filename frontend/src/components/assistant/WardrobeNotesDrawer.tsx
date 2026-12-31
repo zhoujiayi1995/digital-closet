@@ -346,7 +346,7 @@ function WardrobeNotesContent({
                           <button
                             type="button"
                             disabled={Boolean(deletingId)}
-                            className="inline-flex items-center gap-1 rounded-md text-[11px] font-bold text-fg-tertiary hover:text-danger hover:bg-sunken px-2 py-1 transition-colors disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md text-[11px] font-bold text-danger-muted hover:bg-sunken px-2 py-1 transition-colors disabled:opacity-50"
                             onClick={() => {
                               setEditingId(null)
                               void removeNote(note.id)

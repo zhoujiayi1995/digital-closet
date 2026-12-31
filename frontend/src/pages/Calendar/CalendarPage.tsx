@@ -309,11 +309,11 @@ export default function CalendarPage() {
                           <button
                             type="button"
                             aria-label="删除记录"
-                            className="btn-icon min-w-[30px] min-h-[30px] text-fg-tertiary hover:text-danger"
+                            className="btn-icon min-w-[30px] min-h-[30px]"
                             disabled={busyId === log.id}
                             onClick={() => void removeLog(log.id)}
                           >
-                            <Trash2 size={13} strokeWidth={2} />
+                            <Trash2 size={13} strokeWidth={2} className="text-danger-muted" aria-hidden />
                           </button>
                         </div>
                       </div>

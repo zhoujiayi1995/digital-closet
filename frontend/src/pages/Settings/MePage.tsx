@@ -646,10 +646,10 @@ export default function MePage() {
                   <button
                     type="button"
                     disabled={portraitBusy !== null}
-                    className="btn-ghost min-h-[34px] px-2.5 text-caption"
+                    className="btn-ghost min-h-[34px] px-2.5 text-caption text-danger-muted enabled:hover:border-current"
                     onClick={() => void handleDeletePortrait()}
                   >
-                    <Trash2 size={13} strokeWidth={2} className="text-danger-muted" aria-hidden />
+                    <Trash2 size={13} strokeWidth={2} aria-hidden />
                     {portraitBusy === 'delete' ? '移除中' : '移除'}
                   </button>
                 )}
@@ -1196,7 +1196,7 @@ export default function MePage() {
           <span className="w-10 h-10 rounded-xl bg-sunken border-2 border-line-hard flex items-center justify-center shrink-0">
             <Trash2 size={18} strokeWidth={2.2} className="text-danger-muted" aria-hidden />
           </span>
-          <span id="clear-data-title" className="flex-1 text-body font-bold">清空数据</span>
+          <span id="clear-data-title" className="flex-1 text-body font-bold text-danger-muted">清空数据</span>
           <ChevronRight size={18} className="text-fg-tertiary shrink-0" aria-hidden />
         </button>
         <div className="ml-[68px] mr-4 border-t border-line" />
@@ -1284,7 +1284,7 @@ export default function MePage() {
               </button>
               <button
                 type="button"
-                className="btn-danger min-h-[40px] px-4 text-caption"
+                className="btn-danger btn-danger-muted min-h-[40px] px-4 text-caption"
                 onClick={() => {
                   setPortraitPreviewOpen(false)
                   void handleDeletePortrait()

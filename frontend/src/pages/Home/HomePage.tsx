@@ -319,11 +319,11 @@ export default function HomePage() {
                   <button
                     type="button"
                     aria-label="删除今日计划"
-                    className="btn-icon min-w-[34px] min-h-[34px] text-fg-tertiary hover:text-danger"
+                    className="btn-icon min-w-[34px] min-h-[34px]"
                     disabled={busyId === plannedToday.id}
                     onClick={() => void deleteLog(plannedToday.id)}
                   >
-                    <Trash2 size={14} strokeWidth={2} />
+                    <Trash2 size={14} strokeWidth={2} className="text-danger-muted" aria-hidden />
                   </button>
                 </div>
               </motion.div>

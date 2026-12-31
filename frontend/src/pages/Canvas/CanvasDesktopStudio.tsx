@@ -532,7 +532,7 @@ export function CanvasDesktopStudio({
         {/* 右栏：常驻属性与图层面板 */}
         <aside
           aria-label="画布属性面板"
-          className="flex flex-col min-h-0 border-l-2 border-line-hard canvas-studio-panel overflow-y-auto p-4 space-y-4"
+          className="flex flex-col min-h-0 border-l-2 border-line-hard canvas-studio-panel overflow-y-auto no-scrollbar p-4 space-y-4"
         >
           {/* 画布图层栈 */}
           <section aria-label="画布图层" className="sticker-card card-flat p-3.5 space-y-2.5">
@@ -567,7 +567,7 @@ export function CanvasDesktopStudio({
                 </button>
                 <button
                   type="button"
-                  className="btn-ghost border-0 shadow-none bg-transparent hover:bg-elevated min-h-[30px] px-1 text-[11px] text-danger"
+                  className="btn-ghost border-0 shadow-none bg-transparent hover:bg-elevated min-h-[30px] px-1 text-[11px] text-danger-muted"
                   aria-label="删除元素"
                   onClick={() => onRemoveLayer(selected.clientId)}
                 >
@@ -580,7 +580,7 @@ export function CanvasDesktopStudio({
             {layersTopFirst.length === 0 ? (
               <p className="text-caption text-fg-tertiary py-2">添加衣物后可在此调整叠放顺序</p>
             ) : (
-              <ul className="space-y-1.5 max-h-[240px] overflow-y-auto pr-0.5">
+              <ul className="space-y-1.5 max-h-[240px] overflow-y-auto no-scrollbar">
                 {layersTopFirst.map((l) => {
                   const isSel = l.clientId === selectedId
                   return (

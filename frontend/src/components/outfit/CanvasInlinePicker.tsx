@@ -238,7 +238,7 @@ export function CanvasInlinePicker({
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar p-3">
         {wardrobe.isError ? (
           <div className="py-10 text-center space-y-2.5">
             <p className="text-caption text-fg-secondary">衣橱单品加载失败</p>

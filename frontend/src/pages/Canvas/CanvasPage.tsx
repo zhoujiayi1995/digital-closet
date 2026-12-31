@@ -988,7 +988,7 @@ export default function CanvasPage() {
           </button>
           <button
             type="button"
-            className="btn-ghost border-0 shadow-none bg-transparent hover:bg-danger/10 min-h-[36px] px-2 text-caption text-danger"
+            className="btn-ghost border-0 shadow-none bg-transparent hover:bg-sunken min-h-[36px] px-2 text-caption text-danger-muted"
             aria-label="删除元素"
             onClick={() => store.removeLayer(selected.clientId)}
           >
@@ -1567,7 +1567,7 @@ function OutfitAiRenderContent({
         <div
           className={
             hasStageContent
-              ? 'space-y-4 md:space-y-0 md:w-[300px] lg:w-[348px] md:shrink-0 md:flex md:flex-col md:gap-4 md:overflow-y-auto overscroll-contain md:border-r-2 md:border-line-hard md:bg-elevated md:p-5'
+              ? 'space-y-4 md:space-y-0 md:w-[300px] lg:w-[348px] md:shrink-0 md:flex md:flex-col md:gap-4 md:overflow-y-auto overscroll-contain no-scrollbar md:border-r-2 md:border-line-hard md:bg-elevated md:p-5'
               : 'space-y-4'
           }
         >
@@ -1844,7 +1844,7 @@ function OutfitAiRenderContent({
                 )}
                 <button
                   type="button"
-                  className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-fg-secondary hover:text-danger hover:border-danger"
+                  className="btn-ghost shrink-0 min-h-[42px] px-3.5 text-body-sm text-danger-muted enabled:hover:border-current"
                   aria-label="删除当前效果图"
                   disabled={coverBusy || Boolean(deletingId)}
                   onClick={() => {

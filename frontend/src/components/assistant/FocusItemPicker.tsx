@@ -145,7 +145,7 @@ export function FocusItemPicker({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
+        <div className="flex-1 overflow-y-auto no-scrollbar p-4 pb-[max(16px,env(safe-area-inset-bottom))]">
           {itemsQ.isError ? (
             <button className="btn-text" onClick={() => void itemsQ.refetch()}>加载失败，重试</button>
           ) : itemsQ.isLoading ? (

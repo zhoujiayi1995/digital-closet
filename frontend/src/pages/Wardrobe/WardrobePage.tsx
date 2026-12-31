@@ -801,7 +801,7 @@ function WardrobeContent() {
               </button>
               <button
                 type="button"
-                className="chip min-h-[36px] text-caption border-danger text-danger"
+                className="chip min-h-[36px] text-caption border-current text-danger-muted enabled:hover:border-current enabled:hover:text-danger-muted enabled:hover:bg-sunken"
                 disabled={!selectedIds.length || batchBusy}
                 onClick={() => {
                   setBatchDeleteError('')
