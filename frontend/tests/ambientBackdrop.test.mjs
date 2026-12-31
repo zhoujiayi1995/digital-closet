@@ -54,13 +54,19 @@ test('ambient backdrop is fixed and extended beyond the viewport with progressiv
   assert.match(componentDesktopBlock, /transform:\s*translateX\(-50%\);/)
 })
 
+test('backdrop artwork starts below the top safe area without moving its bottom edge', () => {
+  const stage = extractBlock(read('src/styles/globals.css'), /\.ambient-backdrop-stage\s*\{/)
+
+  assert.match(stage, /--backdrop-safe-top:\s*env\(safe-area-inset-top,\s*0px\);/)
+  assert.match(stage, /top:\s*calc\(var\(--backdrop-bleed-y\)\s*\+\s*var\(--backdrop-safe-top\)\);/)
+  assert.match(stage, /height:\s*calc\(var\(--backdrop-stage-h\)\s*-\s*var\(--backdrop-safe-top\)\);/)
+})
+
 test('ambient backdrop stage lets glows bleed cleanly and does not use sticky or 100dvh', () => {
   const css = read('src/styles/globals.css')
   const stage = extractBlock(css, /\.ambient-backdrop-stage\s*\{/)
 
   assert.match(stage, /position:\s*absolute;/)
-  assert.match(stage, /top:\s*var\(--backdrop-bleed-y\);/)
-  assert.match(stage, /height:\s*var\(--backdrop-stage-h\);/)
   assert.match(stage, /overflow:\s*visible;/)
   assert.doesNotMatch(stage, /position:\s*sticky/)
   assert.doesNotMatch(stage, /100dvh/)

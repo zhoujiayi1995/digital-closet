@@ -24,6 +24,7 @@ import {
 } from '../../lib/wearPicker'
 import type { CanvasLayer } from '../../stores/canvasStore'
 import { ItemThumb, SkeletonGrid, SortSelect } from '../ui/primitives'
+import { PickerNoResults } from '../wear/PickerNoResults'
 
 export function CanvasInlinePicker({
   layers,
@@ -256,20 +257,7 @@ export function CanvasInlinePicker({
             </button>
           </div>
         ) : !filtered.length ? (
-          <div className="py-8 text-center space-y-2">
-            <p className="text-caption text-fg-secondary">没有符合条件的单品</p>
-            <button
-              type="button"
-              className="btn-ghost min-h-[32px] px-3 text-caption"
-              onClick={() => {
-                setSearch('')
-                setSlot('')
-                setOnlySuitable(false)
-              }}
-            >
-              清空筛选
-            </button>
-          </div>
+          <PickerNoResults setSearch={setSearch} setSlot={setSlot} setOnlySuitable={setOnlySuitable} />
         ) : (
           <div className="grid grid-cols-2 2xl:grid-cols-3 gap-2 pb-2">
             {filtered.map((item) => {

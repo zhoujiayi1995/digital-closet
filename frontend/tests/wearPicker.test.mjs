@@ -2,10 +2,12 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 
 const vite = await createServer({
   configFile: false,
+  esbuild: { jsx: 'automatic' },
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },
 })
@@ -99,6 +101,24 @@ test('filterAndSortPickerItems combines slot, search, and full weather-suitable 
     filterAndSortPickerItems(catalog, { search: '牛仔' }).map((i) => i.id),
     ['bottom-recent'],
   )
+})
+
+test('PickerNoResults clears search, category and temperature in one click', async () => {
+  const { PickerNoResults } = await vite.ssrLoadModule('/src/components/wear/PickerNoResults.tsx')
+  const filters = { search: '牛仔', slot: 'bottom', onlySuitable: true, suitableIds: new Set(['top-fav']) }
+  assert.equal(filterAndSortPickerItems(catalog, filters).length, 0)
+
+  const view = PickerNoResults({
+    setSearch: (value) => { filters.search = value },
+    setSlot: (value) => { filters.slot = value },
+    setOnlySuitable: (value) => { filters.onlySuitable = value },
+  })
+  assert.match(renderToStaticMarkup(view), /没有符合条件的单品/)
+  const buttons = view.props.children.filter((child) => child.type === 'button')
+  assert.equal(buttons.length, 1)
+  assert.equal(buttons[0].props.children, '清空筛选')
+  buttons[0].props.onClick()
+  assert.equal(filterAndSortPickerItems(catalog, filters).length, catalog.length)
 })
 
 test('countSelectedBySlot, itemSlotKey, itemThumbUrl handle both full and brief items', () => {

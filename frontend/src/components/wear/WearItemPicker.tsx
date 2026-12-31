@@ -14,6 +14,7 @@ import {
 } from '../../lib/wearPicker'
 import type { SheetDragProps } from '../ui/BottomSheet'
 import { ItemThumb, SkeletonGrid, SortSelect } from '../ui/primitives'
+import { PickerNoResults } from './PickerNoResults'
 
 export type WearPickItem = WearPickerItemLike
 
@@ -335,44 +336,7 @@ export function WearItemPicker({
             </button>
           </div>
         ) : !filtered.length ? (
-          <div className="py-10 text-center space-y-3">
-            <p className="text-body-sm text-fg-secondary">
-              {effectiveOnlySuitable
-                ? '当前筛选下没有适合今日温度的单品'
-                : search.trim()
-                  ? `没有匹配「${search.trim()}」的单品`
-                  : '这个部位暂时没有单品'}
-            </p>
-            <div className="flex items-center justify-center gap-2 flex-wrap">
-              {effectiveOnlySuitable && (
-                <button
-                  type="button"
-                  className="btn-ghost min-h-[36px] px-3.5 text-caption"
-                  onClick={() => setOnlySuitable(false)}
-                >
-                  关闭适温
-                </button>
-              )}
-              {search.trim() && (
-                <button
-                  type="button"
-                  className="btn-ghost min-h-[36px] px-3.5 text-caption"
-                  onClick={() => setSearch('')}
-                >
-                  清空搜索
-                </button>
-              )}
-              {slot && (
-                <button
-                  type="button"
-                  className="btn-ghost min-h-[36px] px-3.5 text-caption"
-                  onClick={() => setSlot('')}
-                >
-                  查看全部部位
-                </button>
-              )}
-            </div>
-          </div>
+          <PickerNoResults setSearch={setSearch} setSlot={setSlot} setOnlySuitable={setOnlySuitable} />
         ) : (
           <div className="grid grid-cols-3 md:grid-cols-4 gap-2.5 pb-2">
             {filtered.map((item) => {

@@ -461,7 +461,7 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
                 >
                   <Shuffle size={17} strokeWidth={2.5} />
                 </motion.span>
-                {canSwap ? '随机换一套' : bodyType === 'onepiece' ? '换成上装和下装' : '换成连体装'}
+                {canSwap ? '随机换一套' : bodyType === 'onepiece' ? '改搭上下装' : '改搭连体装'}
               </motion.button> : lockedCount ? (
                 <p className="text-caption py-2">先解锁想换的单品，或到衣橱添加同类衣物。</p>
               ) : (
@@ -502,13 +502,35 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
           {/* 叠穿槽位开关 */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar md:flex-wrap pb-0.5 empty:hidden">
             {hasBoth && (
-              <button
-                type="button"
-                className={`chip shrink-0 ${bodyType === 'onepiece' ? 'chip-violet-on' : ''}`}
-                onClick={switchBody}
+              <div
+                role="group"
+                aria-label="搭配版型"
+                className="inline-flex shrink-0 items-center p-0.5 min-h-[36px] rounded-[var(--radius-md)] bg-sunken border-[1.5px] border-line-strong"
               >
-                {bodyType === 'onepiece' ? '切上装和下装' : '切连体装'}
-              </button>
+                {(
+                  [
+                    { key: 'separates', label: '上下装' },
+                    { key: 'onepiece', label: '连体装' },
+                  ] as const
+                ).map((opt) => {
+                  const active = bodyType === opt.key
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setBodyType(opt.key)}
+                      className={`min-h-[30px] px-2.5 rounded-[calc(var(--radius-md)-3px)] text-body-sm whitespace-nowrap transition-colors border ${
+                        active
+                          ? 'bg-accent-violet text-accent-violet-ink border-[#0b0c0f] font-extrabold shadow-[1.5px_1.5px_0_#000000]'
+                          : 'text-fg-secondary border-transparent font-semibold hover:text-fg'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
             )}
             {OPTIONAL_SLOTS.map((slot) => {
               const count = bySlot[slot]?.length || 0

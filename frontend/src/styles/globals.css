@@ -266,12 +266,14 @@
   }
 
   .ambient-backdrop-stage {
+    /* 装饰从正文的安全区起点开始，底边仍贴齐原视口。 */
+    --backdrop-safe-top: env(safe-area-inset-top, 0px);
     position: absolute;
-    top: var(--backdrop-bleed-y);
+    top: calc(var(--backdrop-bleed-y) + var(--backdrop-safe-top));
     left: 50%;
     transform: translateX(-50%);
     width: min(calc(100% - var(--backdrop-bleed-x) * 2), 430px);
-    height: var(--backdrop-stage-h);
+    height: calc(var(--backdrop-stage-h) - var(--backdrop-safe-top));
     overflow: visible;
   }
 
