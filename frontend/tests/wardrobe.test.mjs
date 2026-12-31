@@ -537,6 +537,9 @@ test('upload category sheet uses default item names instead of photo filenames a
   assert.equal(uploadSheetSrc.includes('{file.name || `单品图片 ${idx + 1}`}'), false)
   assert.equal(uploadSheetSrc.includes('resolveUploadItemName'), true)
   assert.equal(uploadSheetSrc.includes('aria-label={`第 ${idx + 1} 件单品名称`}'), true)
+  assert.equal(uploadSheetSrc.includes('upload-item-name'), true)
+  assert.equal(uploadSheetSrc.includes('data-title='), true)
+  assert.equal(uploadSheetSrc.includes('min-w-0 flex-1 bg-transparent border-0 p-0 text-caption font-bold'), false)
 
   const { defaultUploadItemName, resolveUploadItemName, nearestWardrobeColorName } = await vite.ssrLoadModule('/src/lib/uploadItemName.ts')
   assert.equal(defaultUploadItemName({ colorName: '黑色', categoryId: 300 }), '黑色外套')

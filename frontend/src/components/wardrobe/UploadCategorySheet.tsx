@@ -389,29 +389,33 @@ export function UploadCategorySheet({
                           <span className="text-[11px] font-mono text-fg-tertiary tabular shrink-0">
                             {idx + 1}.
                           </span>
-                          <input
-                            ref={(el) => { nameInputRefs.current[idx] = el }}
-                            className="min-w-0 flex-1 bg-transparent border-0 p-0 text-caption font-bold text-fg outline-none"
-                            value={names[idx] ?? displayName}
-                            maxLength={50}
-                            aria-label={`第 ${idx + 1} 件单品名称`}
-                            onChange={(e) => onNameChange(idx, e.target.value)}
-                            onBlur={(e) => {
-                              const next = normalizeUploadItemName(e.target.value)
-                              onNameChange(idx, next && next !== defaultName ? next : null)
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                            }}
-                          />
-                          <button
-                            type="button"
-                            aria-label={`编辑第 ${idx + 1} 件单品名称`}
-                            className="p-0.5 text-fg-tertiary hover:text-fg shrink-0"
+                          <div
+                            className="upload-item-name min-w-0"
+                            data-title={names[idx] ?? displayName}
                             onClick={() => nameInputRefs.current[idx]?.focus()}
                           >
-                            <Pencil size={13} strokeWidth={2.2} aria-hidden="true" />
-                          </button>
+                            <input
+                              ref={(el) => { nameInputRefs.current[idx] = el }}
+                              className="upload-item-name-input"
+                              value={names[idx] ?? displayName}
+                              maxLength={50}
+                              aria-label={`第 ${idx + 1} 件单品名称`}
+                              onChange={(e) => onNameChange(idx, e.target.value)}
+                              onBlur={(e) => {
+                                const next = normalizeUploadItemName(e.target.value)
+                                onNameChange(idx, next && next !== defaultName ? next : null)
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                              }}
+                            />
+                            <Pencil
+                              size={13}
+                              strokeWidth={2.2}
+                              className="upload-item-name-pencil shrink-0 pointer-events-none"
+                              aria-hidden="true"
+                            />
+                          </div>
                           {selected === null && (
                             isCurrentActive ? (
                               <span className="px-1.5 py-0.5 rounded bg-accent text-[#0b0c0f] text-[10px] font-bold shrink-0">
