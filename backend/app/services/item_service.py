@@ -936,3 +936,19 @@ def _auto_name(color_key: str | None, category_name: str) -> str:
 
     color = COLOR_BY_KEY[color_key].name_zh if color_key and color_key in COLOR_BY_KEY else ""
     return f"{color}{category_name}"[:50]
+
+
+def preview_upload_colors(images: ImageService, settings: Settings, files: list[bytes]) -> list[dict]:
+    """Extract primary colors for upload previews without storing photos or creating items."""
+    if not files:
+        raise ValidationFailed("请选择图片")
+    if len(files) > settings.UPLOAD_MAX_BATCH:
+        raise ValidationFailed(f"一次最多上传 {settings.UPLOAD_MAX_BATCH} 张")
+    if any(len(data) > settings.UPLOAD_MAX_FILE_SIZE for data in files):
+        raise ValidationFailed("文件超限", [{"field": "files", "message": "单文件不能超过 20MB"}])
+    items: list[dict] = []
+    for data in files:
+        prepared, *_ = images.prepare_upload(data)
+        primary, _ = images.extract_colors(prepared)
+        items.append({"primary_color": color_payload(primary)})
+    return items

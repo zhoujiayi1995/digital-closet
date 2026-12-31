@@ -109,6 +109,11 @@ export const itemsApi = {
   batch: (body: { item_ids: string[]; action: string; payload?: object }) =>
     api.post('/items/batch', body).then((r) => r.data),
   facets: () => api.get('/items/facets').then((r) => r.data),
+  previewColors: (files: File[]) => {
+    const form = new FormData()
+    files.forEach((file) => form.append('files', file))
+    return api.post('/items/preview-colors', form).then((r) => r.data)
+  },
   identify: (file: File) => {
     const form = new FormData()
     form.append('file', file)

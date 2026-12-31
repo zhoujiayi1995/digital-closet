@@ -7,7 +7,7 @@ import {
   defaultUploadItemName,
   normalizeUploadItemName,
   resolveUploadItemName,
-  sampleUploadColorName,
+  previewUploadColorName,
 } from '../../lib/uploadItemName'
 import { BottomSheet } from '../ui/BottomSheet'
 
@@ -138,7 +138,7 @@ export function UploadCategorySheet({
     let cancelled = false
     setColorNames(files.map(() => null))
     files.forEach((file, idx) => {
-      void sampleUploadColorName(file).then((colorName) => {
+      void previewUploadColorName(file).then((colorName) => {
         if (cancelled || !colorName) return
         setColorNames((prev) => {
           if (prev.length !== files.length) return prev

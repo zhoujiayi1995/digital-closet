@@ -15,7 +15,7 @@ from app.deps import (
 )
 from app.models.user import User
 from app.services.item_identify_service import ItemIdentifyService
-from app.services.item_service import ItemService
+from app.services.item_service import ItemService, preview_upload_colors
 
 router = APIRouter(prefix="/items", tags=["items"])
 
@@ -139,6 +139,17 @@ async def similar_items(
     return await _svc(session, settings, images, jobs, user).similar(
         category_id, color=color, color_hex=color_hex, material=material, warmth=warmth,
     )
+
+
+@router.post("/preview-colors")
+async def preview_colors(
+    files: list[UploadFile] = File(...),
+    user: User = Depends(current_user),
+    settings=Depends(settings_dep),
+    images=Depends(image_service_dep),
+):
+    blobs = [await f.read() for f in files]
+    return {"items": preview_upload_colors(images, settings, blobs)}
 
 
 @router.post("/identify")

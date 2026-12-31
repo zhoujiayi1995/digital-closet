@@ -474,6 +474,28 @@ files: [File, File, ...]   // 最多 9 个
 }
 ```
 
+### `POST /api/v1/items/preview-colors`
+
+上传前预览主色，供选择部位窗口生成默认名称。照片不落盘，也不创建单品。取色复用入库后的 `extract_colors`，返回字段与单品主色一致。
+
+```http
+POST /api/v1/items/preview-colors
+Content-Type: multipart/form-data
+
+files: [File, File, ...]   // 最多 9 个
+```
+
+```json
+{
+  "items": [
+    { "primary_color": { "key": "black", "name_zh": "黑色", "hex": "#1A1A1A", "group": "neutral" } },
+    { "primary_color": null }
+  ]
+}
+```
+
+无法判断主色时对应项的 `primary_color` 为 `null`。校验规则与上传相同：未选图片、超过批量上限或单文件超过 20MB 返回 422。
+
 ### `POST /api/v1/items/identify`
 
 购买前拍照识别。照片会发给云端视觉模型，但不落盘，也不创建单品。
