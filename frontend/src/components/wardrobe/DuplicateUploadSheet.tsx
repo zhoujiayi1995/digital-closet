@@ -16,13 +16,6 @@ const STATUS_BADGE: Record<string, string> = {
   pending_disposal: '待处理',
 }
 
-function formatDate(iso?: string | null): string | null {
-  if (!iso) return null
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return null
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
 function FileThumb({ file, url, index }: { file?: File; url?: string; index: number }) {
   const [broken, setBroken] = useState(false)
 
@@ -216,7 +209,6 @@ export function DuplicateUploadSheet({
                     ? '原图相同'
                     : '画面一致'
               const statusLabel = existing?.status ? STATUS_BADGE[existing.status] : null
-              const addedDate = formatDate(existing?.created_at)
 
               return (
                 <div
@@ -282,7 +274,6 @@ export function DuplicateUploadSheet({
                           </div>
                           <div className="text-[11px] text-fg-secondary truncate">
                             {existing.category_name}
-                            {addedDate ? ` · ${addedDate}` : ''}
                           </div>
                           {onInspectItem && (
                             <button
