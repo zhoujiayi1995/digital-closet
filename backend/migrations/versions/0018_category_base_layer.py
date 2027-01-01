@@ -1,6 +1,6 @@
 """Add top base_layer (155) and rename intimate undershirt (813).
 
-Revision ID: 0018_category_base_layer_and_undershirt
+Revision ID: 0018_category_base_layer
 Revises: 0017_image_visual_hash
 Create Date: 2027-01-01
 """
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import ARRAY, TEXT
 
-revision = "0018_category_base_layer_and_undershirt"
+revision = "0018_category_base_layer"
 down_revision = "0017_image_visual_hash"
 branch_labels = None
 depends_on = None
