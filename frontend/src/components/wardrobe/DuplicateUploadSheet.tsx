@@ -263,7 +263,7 @@ export function DuplicateUploadSheet({
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-[10px] font-mono text-fg-tertiary">待上传</div>
                         <div className="text-caption font-bold text-fg truncate">
-                          {file.name || `图片 ${index + 1}`}
+                          {files.length > 1 ? `第 ${index + 1} 张照片` : '本次选择'}
                         </div>
                       </div>
                     </div>
@@ -305,10 +305,10 @@ export function DuplicateUploadSheet({
                         />
                         <div className="min-w-0 space-y-0.5">
                           <div className="text-[10px] font-mono text-fg-tertiary">
-                            同批第 {(refIndex ?? 0) + 1} 张
+                            同批已有
                           </div>
                           <div className="text-caption font-bold text-fg truncate">
-                            {refFile?.name || `图片 ${(refIndex ?? 0) + 1}`}
+                            第 {(refIndex ?? 0) + 1} 张照片
                           </div>
                           <div className="text-[11px] text-fg-secondary">
                             与前面照片相同
