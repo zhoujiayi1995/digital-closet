@@ -27,6 +27,25 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml config --q
 docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
 ```
 
+生产机当前目录是 `/opt/digital-closet`，站点端口是 `9698`。服务器上若已有 `docker-compose.prod.yml`，部署脚本会优先使用它，并保留现有 `.env` 与数据卷。
+
+### GitHub Actions 自动部署
+
+`.github/workflows/deploy.yml` 会在 Pull Request 上跑测试；`main` 有新提交时，测试通过后把代码同步到生产机，再执行 `scripts/deploy-production.sh` 重建并重启 Docker 服务。
+
+在仓库 Settings → Secrets and variables → Actions 中配置：
+
+| Secret | 是否必填 | 说明 |
+| --- | --- | --- |
+| `DEPLOY_SSH_KEY` | 二选一 | 可登录生产机的 SSH 私钥全文，优先使用 |
+| `DEPLOY_PASSWORD` | 二选一 | 服务器登录密码。当前生产机 `authorized_keys` 为空，可先用这项 |
+| `DEPLOY_HOST` | 可选 | 默认 `117.72.196.124` |
+| `DEPLOY_USER` | 可选 | 默认 `root` |
+| `DEPLOY_PORT` | 可选 | 默认 `22` |
+| `DEPLOY_PATH` | 可选 | 默认 `/opt/digital-closet` |
+
+GitHub 托管的 Runner 需要能访问该主机的 SSH 端口。未配置上述登录密钥或密码时，部署任务会失败并停止，不会改动线上服务。
+
 - 先备份数据库和图片。生产环境的 `APP_SECRET_KEY` 应独立随机生成，至少 32 个字符。`DB_PASSWORD` 至少 12 个字符，与 `DATABASE_URL` 内的密码保持一致。已有 PostgreSQL 数据卷需要同步修改库内用户密码，改环境变量不会变更已有角色。
 - 在可信的 HTTPS 入口提供服务，配置实际站点的 `CORS_ORIGINS` 与 `APP_BASE_URL`。默认 Web 监听 `127.0.0.1:8080`，可用 `WEB_BIND_ADDRESS` 调整。生产 Cookie 仅通过 HTTPS 发送。
 - 默认链路为 Web 容器中的 Nginx 转发至 API。API 只信任独立网络中的 Web 地址。若网段冲突可调整 `PROXY_NET_PREFIX`。前方还有负载均衡器时，需在 Nginx 配置仅信任该入口的真实 IP 解析，否则限流将使用上游代理地址。仓库的 Caddyfile 是可选示例，若由 Caddy 直接访问 API，同步调整可信来源。
