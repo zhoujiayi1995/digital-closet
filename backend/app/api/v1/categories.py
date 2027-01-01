@@ -30,7 +30,7 @@ def _tree() -> list[dict]:
 
 @router.get("")
 async def list_categories(request: Request, response: Response, flat: bool = False):
-    etag = '"categories-v1"'
+    etag = '"categories-v2"'
     if request and request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     if response:

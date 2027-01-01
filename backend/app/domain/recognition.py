@@ -24,11 +24,12 @@ def recognition_dictionaries() -> dict[str, dict[str, str]]:
 
 def categories_hint_for_gender(gender: str) -> list[dict]:
     female_only_parents = {240, 410, 550}  # 半身裙、连衣裙、高跟鞋
+    female_only_ids = {811, 831, 832}  # 文胸、连体泳衣、分体泳衣
     hints = []
     for c in L3_CATEGORIES:
-        if c.id == PENDING_CATEGORY_ID or c.slot == "intimate":
+        if c.id == PENDING_CATEGORY_ID:
             continue
-        if gender == "male" and c.parent_id in female_only_parents:
+        if gender == "male" and (c.parent_id in female_only_parents or c.id in female_only_ids):
             continue
         hints.append({"code": c.code, "name_zh": c.name_zh, "slot": c.slot})
     return hints

@@ -168,7 +168,7 @@ class OpenAICompatibleProvider(StylingProvider):
 
         prompt_parts = [
             "请仔细观察图片中的这件服饰单品，严格从以下枚举中选取最准确的属性并以 JSON 返回（注意：所有字段都只填冒号前的英文 key/code，不要带上中文）：",
-            f"\n1. category_code（必选其一，只输出英文 code 如 tshirt_short）：\n{cats_text}",
+            f"\n1. category_code（必选其一，只输出英文 code 如 tshirt_short；可外穿或作为外套可见内搭的打底衫归入上装 base_layer，仅贴身穿着的内衣/打底内衣/保暖内衣/睡衣家居服/泳装归入内衣家居）：\n{cats_text}",
             f"\n2. material（单选英文 key，不确定则 null）：{mat_text}",
             "\n3. warmth_level（1~5 整数：1极薄/夏装，2轻薄/春秋内搭，3中等/卫衣风衣牛仔，4保暖/大衣棉服，5极暖/羽绒雪地靴）",
             f"\n4. seasons（多选英文 key 数组）：{season_text}",

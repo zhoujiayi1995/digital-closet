@@ -79,6 +79,7 @@ CATEGORY_SEED: list[CategorySeed] = [
     _c(152, 150, 3, "tank", "背心", "top", 1, SUMMER, 152),
     _c(153, 150, 3, "bandeau", "抹胸", "top", 1, SUMMER, 153),
     _c(154, 150, 3, "vest", "马甲", "top", 2, SPRING_AUTUMN, 154),
+    _c(155, 150, 3, "base_layer", "打底衫", "top", 2, AUTUMN_WINTER, 155),
     # L2 下装
     _c(210, 200, 2, "trousers", "长裤", "bottom", None, (), 21),
     _c(220, 200, 2, "jeans", "牛仔裤", "bottom", None, (), 22),
@@ -237,7 +238,7 @@ CATEGORY_SEED: list[CategorySeed] = [
     _c(830, 800, 2, "swimwear", "泳装", "intimate", None, (), 83),
     _c(811, 810, 3, "bra", "文胸", "intimate", 1, ALL, 811),
     _c(812, 810, 3, "briefs", "内裤", "intimate", 1, ALL, 812),
-    _c(813, 810, 3, "undershirt", "打底衫", "intimate", 2, AUTUMN_WINTER, 813),
+    _c(813, 810, 3, "undershirt", "打底内衣", "intimate", 2, AUTUMN_WINTER, 813),
     _c(814, 810, 3, "thermal", "保暖内衣", "intimate", 4, WINTER, 814),
     _c(821, 820, 3, "pajamas", "睡衣", "intimate", 2, ALL, 821),
     _c(822, 820, 3, "lounge_set", "家居套装", "intimate", 2, ALL, 822),

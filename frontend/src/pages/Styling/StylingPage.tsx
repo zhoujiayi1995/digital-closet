@@ -28,7 +28,7 @@ import {
   getBackdropInfo,
   selectBackdropForOutfit,
 } from '../../lib/outfitLayout'
-import { SLOT_BY_KEY, isStylableItem, isUncategorized, type SlotDef } from '../../lib/slots'
+import { SLOT_BY_KEY, isStylableItem, isUncategorized, type StylingSlotDef } from '../../lib/slots'
 import { SPRING_CARD, SPRING_SNAPPY, SPRING_STAMP } from '../../lib/motion'
 
 interface WardrobeItem {
@@ -45,7 +45,7 @@ interface WardrobeItem {
   status: string
 }
 
-const OPTIONAL_SLOTS: SlotDef['key'][] = ['outer', 'shoes', 'bag', 'accessory']
+const OPTIONAL_SLOTS: StylingSlotDef['key'][] = ['outer', 'shoes', 'bag', 'accessory']
 
 export default function StylingPage() {
   const [params] = useSearchParams()
@@ -112,7 +112,7 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
   }, [allUsable])
 
   const [bodyType, setBodyType] = useState<'separates' | 'onepiece'>('separates')
-  const [enabledExtras, setEnabledExtras] = useState<SlotDef['key'][]>(['outer', 'shoes'])
+  const [enabledExtras, setEnabledExtras] = useState<StylingSlotDef['key'][]>(['outer', 'shoes'])
   const [indices, setIndices] = useState<Record<string, number>>({})
   const [locked, setLocked] = useState<Record<string, boolean>>({})
   const [directions, setDirections] = useState<Record<string, number>>({})
@@ -128,7 +128,7 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
       const target = allUsable.find((i) => i.id === focusItemId)
       if (target) {
         initFocusDone.current = focusItemId
-        const slot = (target.category?.slot || 'top') as SlotDef['key']
+        const slot = (target.category?.slot || 'top') as StylingSlotDef['key']
         const list = bySlot[slot] || []
         const idx = Math.max(0, list.findIndex((i) => i.id === focusItemId))
         setIndices((prev) => ({ ...prev, [slot]: idx }))
@@ -162,15 +162,15 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
     return () => window.clearTimeout(t)
   }, [notice])
 
-  const activeSlots: SlotDef['key'][] = useMemo(() => {
-    const core: SlotDef['key'][] =
-      bodyType === 'onepiece' ? ['onepiece'] : (['top', 'bottom'] as SlotDef['key'][])
-    const ordered: SlotDef['key'][] = []
+  const activeSlots: StylingSlotDef['key'][] = useMemo(() => {
+    const core: StylingSlotDef['key'][] =
+      bodyType === 'onepiece' ? ['onepiece'] : (['top', 'bottom'] as StylingSlotDef['key'][])
+    const ordered: StylingSlotDef['key'][] = []
     if (enabledExtras.includes('outer') && (bySlot.outer?.length || 0) > 0) ordered.push('outer')
     for (const c of core) {
       if ((bySlot[c]?.length || 0) > 0) ordered.push(c)
     }
-    for (const extra of ['shoes', 'bag', 'accessory'] as SlotDef['key'][]) {
+    for (const extra of ['shoes', 'bag', 'accessory'] as StylingSlotDef['key'][]) {
       if (enabledExtras.includes(extra) && (bySlot[extra]?.length || 0) > 0) ordered.push(extra)
     }
     return ordered
@@ -184,10 +184,10 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
         const idx = ((indices[slot] || 0) % list.length + list.length) % list.length
         return { slot, item: list[idx], idx, total: list.length }
       })
-      .filter(Boolean) as { slot: SlotDef['key']; item: WardrobeItem; idx: number; total: number }[]
+      .filter(Boolean) as { slot: StylingSlotDef['key']; item: WardrobeItem; idx: number; total: number }[]
   }, [activeSlots, bySlot, indices])
 
-  function stepSlot(slot: SlotDef['key'], delta: number) {
+  function stepSlot(slot: StylingSlotDef['key'], delta: number) {
     const list = bySlot[slot] || []
     if (list.length <= 1) return
     setDirections((d) => ({ ...d, [slot]: delta }))
@@ -219,11 +219,11 @@ function MixRoulette({ focusItemId }: { focusItemId: string }) {
     })
   }
 
-  function toggleLock(slot: SlotDef['key']) {
+  function toggleLock(slot: StylingSlotDef['key']) {
     setLocked((prev) => ({ ...prev, [slot]: !prev[slot] }))
   }
 
-  function toggleExtra(slot: SlotDef['key']) {
+  function toggleExtra(slot: StylingSlotDef['key']) {
     setEnabledExtras((prev) => (prev.includes(slot) ? prev.filter((x) => x !== slot) : [...prev, slot]))
   }
 

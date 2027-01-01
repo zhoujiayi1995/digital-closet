@@ -61,9 +61,6 @@ const STATUS_LABEL: Record<string, string> = {
   disposed: '已出清',
 }
 
-// Has no slot chip of its own, so the fine category picker offers it separately.
-const INTIMATE_CATEGORY_ID = 800
-
 function FieldLabel({ action, children }: { action?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-2 mb-2">
@@ -120,7 +117,6 @@ export default function ItemDetailPage() {
   const prevRunningRef = useRef<Record<string, JobRecord>>({})
 
   const [fineCatOpen, setFineCatOpen] = useState(false)
-  const [browseIntimate, setBrowseIntimate] = useState(false)
   const [seasonOpen, setSeasonOpen] = useState(false)
 
   // 折叠区可选字段草稿
@@ -149,11 +145,10 @@ export default function ItemDetailPage() {
 
   const tree = (cats.data || []) as CategoryNode[]
   const currentSlot = item?.category?.id === 997 ? '' : item?.category?.slot || ''
-  const currentL1 =
-    currentSlot === 'intimate' ? INTIMATE_CATEGORY_ID : SLOT_LIST.find((s) => s.key === currentSlot)?.categoryId ?? null
-  const pickerL1 = browseIntimate ? INTIMATE_CATEGORY_ID : currentL1
+  const isIntimate = currentSlot === 'intimate'
+  const currentL1 = SLOT_LIST.find((s) => s.key === currentSlot)?.categoryId ?? null
   const l2Groups = useMemo(() => {
-    const parent = tree.find((n) => n.id === pickerL1)
+    const parent = tree.find((n) => n.id === currentL1)
     if (!parent) return []
     return (parent.children || [])
       .map((l2) => ({
@@ -162,7 +157,7 @@ export default function ItemDetailPage() {
         leaves: (l2.children || []).filter((leaf) => leaf.level === 3 && leaf.id !== 997),
       }))
       .filter((g) => g.leaves.length > 0)
-  }, [pickerL1, tree])
+  }, [currentL1, tree])
 
   const colors = (dicts.data?.colors || []) as DictColor[]
   const materials = (dicts.data?.materials || []) as DictEntry[]
@@ -296,8 +291,7 @@ export default function ItemDetailPage() {
   const displaySrc = viewOriginal && item.original_image_url ? item.original_image_url : cutoutSrc
   const currentThickness = warmthToThickness(item.warmth_level)
   const pathParts: string[] = currentSlot ? (item.category?.path || '').split(' / ') : []
-  // The slot chip already names the top level, except for intimates, which have no chip.
-  const fineCategory = (currentSlot === 'intimate' ? pathParts : pathParts.slice(1)).join(' / ')
+  const fineCategory = pathParts.slice(1).join(' / ')
   const itemSeasons = (item.seasons || []) as string[]
   const seasonNames = seasonsDict.filter((s) => itemSeasons.includes(s.key)).map((s) => s.name_zh)
   const seasonText =
@@ -430,7 +424,6 @@ export default function ItemDetailPage() {
   }
 
   function toggleFineCategory() {
-    setBrowseIntimate(false)
     setFineCatOpen((v) => !v)
   }
 
@@ -440,7 +433,6 @@ export default function ItemDetailPage() {
       toggleFineCategory()
       return
     }
-    setBrowseIntimate(false)
     setFineCatOpen(false)
     void saveField({ category_id: slot.categoryId })
   }
@@ -649,7 +641,7 @@ export default function ItemDetailPage() {
 
           {/* 宽屏下左侧放置快捷搭配按钮；移动端在右侧标题下方 */}
           <div className="hidden md:block space-y-2.5">
-            <div className="grid grid-cols-2 gap-2 xl:gap-3">
+            <div className={`grid gap-2 xl:gap-3 ${isIntimate ? 'grid-cols-1' : 'grid-cols-2'}`}>
               <button
                 type="button"
                 className="btn-primary w-full min-h-[46px] px-1.5 text-body-sm xl:text-body"
@@ -658,14 +650,16 @@ export default function ItemDetailPage() {
                 <Palette size={17} strokeWidth={2.3} />
                 用它自由搭配
               </button>
-              <button
-                type="button"
-                className="btn-ghost w-full min-h-[46px] px-1.5 text-body-sm"
-                onClick={() => navigate(`/styling?item=${item.id}`)}
-              >
-                <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
-                用它灵感试搭
-              </button>
+              {!isIntimate && (
+                <button
+                  type="button"
+                  className="btn-ghost w-full min-h-[46px] px-1.5 text-body-sm"
+                  onClick={() => navigate(`/styling?item=${item.id}`)}
+                >
+                  <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
+                  用它灵感试搭
+                </button>
+              )}
             </div>
             {me?.settings?.ai_enabled && capabilities.data?.assistant_enabled && (
               <button
@@ -722,7 +716,7 @@ export default function ItemDetailPage() {
             </div>
 
             <div className="md:hidden space-y-2.5">
-              <div className="grid grid-cols-2 gap-3">
+              <div className={`grid gap-3 ${isIntimate ? 'grid-cols-1' : 'grid-cols-2'}`}>
                 <button
                   type="button"
                   className="btn-primary w-full min-h-[48px]"
@@ -731,14 +725,16 @@ export default function ItemDetailPage() {
                   <Palette size={17} strokeWidth={2.3} />
                   用它自由搭配
                 </button>
-                <button
-                  type="button"
-                  className="btn-ghost w-full min-h-[48px] text-body"
-                  onClick={() => navigate(`/styling?item=${item.id}`)}
-                >
-                  <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
-                  用它灵感试搭
-                </button>
+                {!isIntimate && (
+                  <button
+                    type="button"
+                    className="btn-ghost w-full min-h-[48px] text-body"
+                    onClick={() => navigate(`/styling?item=${item.id}`)}
+                  >
+                    <Shuffle size={17} strokeWidth={2.3} className="text-accent-violet" />
+                    用它灵感试搭
+                  </button>
+                )}
               </div>
               {me?.settings?.ai_enabled && capabilities.data?.assistant_enabled && (
                 <button
@@ -831,6 +827,9 @@ export default function ItemDetailPage() {
               </button>
             ))}
           </div>
+          {isIntimate && (
+            <p className="mt-2 text-caption text-fg-tertiary">不参与自动推荐与灵感试搭</p>
+          )}
           <button
             type="button"
             aria-expanded={fineCatOpen}
@@ -842,7 +841,7 @@ export default function ItemDetailPage() {
           </button>
           {fineCatOpen && (
             <div className="mt-1 space-y-3 p-3 rounded-xl bg-sunken border border-line">
-              {pickerL1 === null && <p className="text-caption text-fg-tertiary">先在上方选择部位</p>}
+              {currentL1 === null && <p className="text-caption text-fg-tertiary">先在上方选择部位</p>}
               {l2Groups.map((g) => (
                 <div key={g.id}>
                   <div className="text-micro text-fg-tertiary mb-1.5">{g.name}</div>
@@ -864,11 +863,6 @@ export default function ItemDetailPage() {
                   </div>
                 </div>
               ))}
-              {currentSlot !== 'intimate' && (
-                <button type="button" className="btn-text text-caption" onClick={() => setBrowseIntimate((v) => !v)}>
-                  {browseIntimate ? '返回当前部位' : '其实是内衣家居？'}
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -1144,9 +1138,9 @@ export default function ItemDetailPage() {
             <button
               type="button"
               className="btn-text"
-              onClick={() => navigate(`/styling?item=${item.id}`)}
+              onClick={() => navigate(isIntimate ? `/canvas?add=${item.id}` : `/styling?item=${item.id}`)}
             >
-              用它搭第一套 →
+              {isIntimate ? '用它自由搭配 →' : '用它搭第一套 →'}
             </button>
           </div>
         )}

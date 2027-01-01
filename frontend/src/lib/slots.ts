@@ -1,18 +1,25 @@
-export interface SlotDef {
-  key: 'top' | 'bottom' | 'outer' | 'onepiece' | 'shoes' | 'bag' | 'accessory'
+export type StylingSlotKey =
+  | 'top'
+  | 'bottom'
+  | 'outer'
+  | 'onepiece'
+  | 'shoes'
+  | 'bag'
+  | 'accessory'
+
+export type SlotKey = StylingSlotKey | 'intimate'
+
+export interface SlotDef<K extends SlotKey = SlotKey> {
+  key: K
   categoryId: number
   label: string
   short: string
 }
 
-export interface UploadSlotDef {
-  key: SlotDef['key'] | 'intimate'
-  categoryId: number
-  label: string
-  short: string
-}
+export type StylingSlotDef = SlotDef<StylingSlotKey>
+export type UploadSlotDef = SlotDef
 
-export const SLOT_LIST: SlotDef[] = [
+export const STYLING_SLOT_LIST: StylingSlotDef[] = [
   { key: 'top', categoryId: 100, label: '上装', short: '上装' },
   { key: 'bottom', categoryId: 200, label: '下装', short: '下装' },
   { key: 'outer', categoryId: 300, label: '外套', short: '外套' },
@@ -22,16 +29,18 @@ export const SLOT_LIST: SlotDef[] = [
   { key: 'accessory', categoryId: 700, label: '配饰', short: '配饰' },
 ]
 
-export const INTIMATE_SLOT: UploadSlotDef = {
+export const INTIMATE_SLOT: SlotDef<'intimate'> = {
   key: 'intimate',
   categoryId: 800,
   label: '内衣家居',
   short: '内衣家居',
 }
 
-export const UPLOAD_SLOT_LIST: UploadSlotDef[] = [...SLOT_LIST, INTIMATE_SLOT]
+export const SLOT_LIST: SlotDef[] = [...STYLING_SLOT_LIST, INTIMATE_SLOT]
 
-export const SLOT_BY_KEY = Object.fromEntries(SLOT_LIST.map((s) => [s.key, s])) as Record<SlotDef['key'], SlotDef>
+export const UPLOAD_SLOT_LIST: SlotDef[] = SLOT_LIST
+
+export const SLOT_BY_KEY = Object.fromEntries(SLOT_LIST.map((s) => [s.key, s])) as Record<SlotKey, SlotDef>
 
 export const THICKNESS_OPTIONS = [
   { key: 'thin', label: '薄', levels: [1], hint: '春夏轻薄' },

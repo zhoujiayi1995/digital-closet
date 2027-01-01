@@ -456,16 +456,28 @@ test('uploadInBatches preserves categoryId on UploadEntry across batches, splits
   )
 })
 
-test('UPLOAD_SLOT_LIST includes all 7 primary slots plus intimate', async () => {
-  const { SLOT_LIST, UPLOAD_SLOT_LIST } = await vite.ssrLoadModule('/src/lib/slots.ts')
-  assert.equal(SLOT_LIST.length, 7)
-  assert.equal(UPLOAD_SLOT_LIST.length, 8)
+test('SLOT_LIST includes all 8 wardrobe slots while STYLING_SLOT_LIST keeps 7', async () => {
+  const { SLOT_BY_KEY, SLOT_LIST, STYLING_SLOT_LIST, UPLOAD_SLOT_LIST } = await vite.ssrLoadModule('/src/lib/slots.ts')
+  assert.equal(STYLING_SLOT_LIST.length, 7)
+  assert.equal(STYLING_SLOT_LIST.some((s) => s.key === 'intimate'), false)
+  assert.equal(SLOT_LIST.length, 8)
   assert.deepEqual(
-    UPLOAD_SLOT_LIST.map((s) => s.categoryId),
+    SLOT_LIST.map((s) => s.categoryId),
     [100, 200, 300, 400, 500, 600, 700, 800],
   )
-  assert.equal(UPLOAD_SLOT_LIST[7].key, 'intimate')
-  assert.equal(UPLOAD_SLOT_LIST[7].label, '内衣家居')
+  assert.equal(SLOT_LIST[7].key, 'intimate')
+  assert.equal(SLOT_LIST[7].label, '内衣家居')
+  assert.deepEqual(UPLOAD_SLOT_LIST, SLOT_LIST)
+  assert.equal(SLOT_BY_KEY.intimate.label, '内衣家居')
+})
+
+test('ItemDetailPage treats intimate as a regular slot and guards styling CTA', () => {
+  const detailSrc = readFileSync(resolve(process.cwd(), 'src/pages/ItemDetail/ItemDetailPage.tsx'), 'utf-8')
+  assert.equal(detailSrc.includes('browseIntimate'), false)
+  assert.equal(detailSrc.includes('其实是内衣家居？'), false)
+  assert.equal(detailSrc.includes('不参与自动推荐与灵感试搭'), true)
+  assert.match(detailSrc, /\{!isIntimate && \([\s\S]*?\/styling\?item=\$\{item\.id\}/)
+  assert.match(detailSrc, /isIntimate \? `\/canvas\?add=\$\{item\.id\}` : `\/styling\?item=\$\{item\.id\}`/)
 })
 
 test('findNextUnassignedIndex advances forward, skips assigned items, wraps around, and returns null when done', async () => {

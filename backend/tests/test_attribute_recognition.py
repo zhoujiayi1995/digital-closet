@@ -12,6 +12,7 @@ from app.config import Settings
 from app.domain.categories import CATEGORY_BY_CODE, PENDING_CATEGORY_ID
 from app.domain.enums import ItemStatus, JobStatus, JobType, SegmentationStatus
 from app.domain.recognition import categories_hint_for_gender
+from app.domain.styling import STYLING_IDS
 from app.workers.handlers.segmentation import process_job, run_attributes
 
 
@@ -101,15 +102,28 @@ class _FakeSession:
 
 def test_categories_hint_covers_all_slots_not_truncated():
     all_hints = categories_hint_for_gender("neutral")
+    by_code = {h["code"]: h for h in all_hints}
     slots = {h["slot"] for h in all_hints}
-    assert {"top", "bottom", "outer", "onepiece", "shoes", "bag", "accessory"} <= slots
-    assert "intimate" not in slots
+    assert {"top", "bottom", "outer", "onepiece", "shoes", "bag", "accessory", "intimate"} <= slots
+    assert by_code["base_layer"]["slot"] == "top"
+    assert by_code["base_layer"]["name_zh"] == "打底衫"
+    assert by_code["undershirt"]["slot"] == "intimate"
+    assert by_code["undershirt"]["name_zh"] == "打底内衣"
     assert len(all_hints) > 100
 
     male_hints = categories_hint_for_gender("male")
     male_codes = {h["code"] for h in male_hints}
     assert "dress_long" not in male_codes
+    assert {"bra", "swimsuit_one", "swimsuit_two"}.isdisjoint(male_codes)
+    assert {"briefs", "thermal", "pajamas", "swim_trunks", "base_layer"} <= male_codes
     assert "coat_trench" in male_codes
+
+
+def test_base_layer_is_stylable_while_undershirt_is_not():
+    assert CATEGORY_BY_CODE["base_layer"].id == 155
+    assert CATEGORY_BY_CODE["base_layer"].id in STYLING_IDS
+    assert CATEGORY_BY_CODE["undershirt"].id == 813
+    assert CATEGORY_BY_CODE["undershirt"].id not in STYLING_IDS
 
 
 @pytest.mark.asyncio
