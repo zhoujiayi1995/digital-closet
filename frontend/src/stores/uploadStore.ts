@@ -8,6 +8,7 @@ interface UploadState {
   cloud: boolean
   failed: UploadEntry[]
   quotaBlocked: UploadEntry[]
+  duplicates: UploadEntry[]
   message: string
   aiPromptDismissed: boolean
   aiEnabledInGuide: boolean
@@ -22,6 +23,7 @@ const IDLE = {
   cloud: false,
   failed: [] as UploadEntry[],
   quotaBlocked: [] as UploadEntry[],
+  duplicates: [] as UploadEntry[],
   message: '',
   aiPromptDismissed: false,
   aiEnabledInGuide: false,

@@ -7,6 +7,7 @@ import { Stage, Layer, Image as KImage, Line, Rect, Transformer } from 'react-ko
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AnimatePresence, motion } from 'framer-motion'
+import { format, isValid, parseISO } from 'date-fns'
 import {
   ArrowLeft,
   Check,
@@ -98,6 +99,7 @@ export default function CanvasPage() {
   const [backdropOpen, setBackdropOpen] = useState(false)
   const [titleFocused, setTitleFocused] = useState(false)
   const [savedDefaultName, setSavedDefaultName] = useState('')
+  const [outfitCreatedAt, setOutfitCreatedAt] = useState<string | null>(null)
   const [renderOpen, setRenderOpen] = useState(aiRenderParam)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -278,12 +280,15 @@ export default function CanvasPage() {
       loadedOutfitRef.current = null
       setMissingCount(0)
       setSavedDefaultName('')
+      setOutfitCreatedAt(null)
       return
     }
     if (loadedOutfitRef.current === outfitId) return
     loadedOutfitRef.current = outfitId
+    setOutfitCreatedAt(null)
     outfitsApi.get(outfitId).then((o) => {
       if (loadedOutfitRef.current !== outfitId) return
+      setOutfitCreatedAt(o.created_at || null)
       const s = useCanvasStore.getState()
       const loadedName = (o.name || '').trim()
       const usesDefault = isDefaultOutfitName(loadedName)
@@ -531,6 +536,9 @@ export default function CanvasPage() {
   const namePlaceholder = store.outfitId
     ? savedDefaultName || fallbackDefaultOutfitName(today)
     : nextDefaultNameQuery.data?.name || fallbackDefaultOutfitName(today)
+  const activeCreatedAt = outfitId && store.outfitId === outfitId ? outfitCreatedAt : null
+  const parsedCreatedAt = activeCreatedAt ? parseISO(activeCreatedAt) : null
+  const createdAtDate = parsedCreatedAt && isValid(parsedCreatedAt) ? parsedCreatedAt : null
 
   const sharedOverlays = (
     <>
@@ -605,6 +613,7 @@ export default function CanvasPage() {
           routeOutfitId={outfitId}
           name={store.name}
           namePlaceholder={namePlaceholder}
+          createdAtDate={createdAtDate}
           titleFocused={titleFocused}
           occasions={store.occasions}
           occasionsDict={occasionsDict}
@@ -691,9 +700,9 @@ export default function CanvasPage() {
       </header>
 
       {/* 搭配名称展示型直编标题行（默认名作为 placeholder 呈现） */}
-      <div className="shrink-0">
+      <div className="shrink-0 flex items-center justify-between gap-2 min-w-0">
         <div
-          className="canvas-title-bar"
+          className="canvas-title-bar flex-1 min-w-0"
           data-title={store.name || namePlaceholder}
           onClick={() => titleInputRef.current?.focus()}
         >
@@ -737,6 +746,16 @@ export default function CanvasPage() {
             />
           )}
         </div>
+        {createdAtDate && (
+          <span
+            aria-label="创建日期（只读）"
+            title={format(createdAtDate, 'yyyy年M月d日 HH:mm')}
+            className="shrink-0 text-caption font-semibold tabular text-fg-tertiary select-text cursor-default whitespace-nowrap"
+          >
+            <span className="hidden min-[380px]:inline">创建于 </span>
+            {format(createdAtDate, 'yyyy.MM.dd')}
+          </span>
+        )}
       </div>
 
       {saveError && (

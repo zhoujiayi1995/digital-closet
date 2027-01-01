@@ -53,6 +53,7 @@ class ImageAsset(Base):
     file_size: Mapped[int] = mapped_column(Integer, nullable=False)
     variants: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     checksum: Mapped[str | None] = mapped_column(String(64), index=True)
+    visual_hash: Mapped[str | None] = mapped_column(String(80), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

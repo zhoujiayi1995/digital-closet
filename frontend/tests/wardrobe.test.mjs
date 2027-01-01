@@ -56,7 +56,7 @@ test('uploads in small batches and reports progress', async () => {
   const out = await uploadInBatches(photos(7), deps)
   assert.deepEqual(sent.map((b) => b.length), [UPLOAD_BATCH_SIZE, UPLOAD_BATCH_SIZE, 1])
   assert.deepEqual(progress, [3, 6, 7])
-  assert.deepEqual(out, { uploaded: 7, failed: [], quotaBlocked: [], message: '' })
+  assert.deepEqual(out, { uploaded: 7, failed: [], quotaBlocked: [], duplicates: [], message: '' })
 })
 
 test('one rejected photo does not take its neighbours down', async () => {
@@ -302,7 +302,7 @@ test('cloud AI capability detection and summary adapt to configured server featu
   } = await vite.ssrLoadModule('/src/lib/uploadConsent.ts')
 
   const none = {
-    segmentation_provider: 'passthrough',
+    segmentation_provider: 'rembg_local',
     segmentation_configured: true,
     attribute_recognition_enabled: false,
     styling_enabled: false,
@@ -329,9 +329,10 @@ test('cloud AI capability detection and summary adapt to configured server featu
   assert.match(describeCloudAiSummary(full), /解锁衣橱顾问/)
   assert.equal(describeCloudAiSummary(full).includes('AI 搭配'), false)
   assert.match(describeUploadDialogAi(full), /抠图与识别衣物属性/)
+  assert.match(describeUploadDialogAi(full), /本地抠图由衣橱服务器完成/)
 
   const advisorOnly = {
-    segmentation_provider: 'passthrough',
+    segmentation_provider: 'rembg_local',
     attribute_recognition_enabled: false,
     assistant_enabled: true,
   }
@@ -340,7 +341,7 @@ test('cloud AI capability detection and summary adapt to configured server featu
   assert.match(describeCloudAiSummary(advisorOnly), /衣橱顾问/)
 
   const legacyStylingOnly = {
-    segmentation_provider: 'passthrough',
+    segmentation_provider: 'rembg_local',
     attribute_recognition_enabled: false,
     styling_enabled: true,
     assistant_enabled: false,
@@ -348,7 +349,7 @@ test('cloud AI capability detection and summary adapt to configured server featu
   assert.equal(hasAnyCloudAi(legacyStylingOnly), false)
 })
 
-test('upload cloud consent resolves every onboarding and settings combination accurately', async () => {
+test('AI off always cuts out locally and explicit cloud upload preferences are respected', async () => {
   const {
     resolveUploadCloudMode,
     buildInlineEnableAiPatch,
@@ -361,64 +362,36 @@ test('upload cloud consent resolves every onboarding and settings combination ac
     attribute_recognition_enabled: true,
   }
   const localCaps = {
-    segmentation_provider: 'passthrough',
+    segmentation_provider: 'rembg_local',
     attribute_recognition_enabled: false,
     assistant_enabled: true,
   }
 
-  assert.equal(resolveUploadCloudMode({ aiEnabled: false, onboardingCompleted: false, caps: localCaps }), 'direct_local')
+  assert.equal(resolveUploadCloudMode({ aiEnabled: false, caps: localCaps }), 'direct_local')
   assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'always', caps: uploadCaps }), 'direct_cloud')
   assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'never', caps: uploadCaps }), 'direct_local')
   assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'ask', caps: uploadCaps }), 'ask_existing_ai')
 
-  // Onboarding opt-in trigger and suppression guards
-  assert.equal(
-    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'ask', onboardingCompleted: false, caps: uploadCaps, dismissedInSession: false }),
-    'ask_onboarding_ai',
-  )
-  assert.equal(
-    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'ask', onboardingCompleted: false, caps: uploadCaps, dismissedInSession: true }),
-    'direct_local',
-  )
-  assert.equal(
-    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'never', onboardingCompleted: false, caps: uploadCaps, dismissedInSession: false }),
-    'direct_local',
-  )
-  assert.equal(
-    resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: 'ask', onboardingCompleted: true, caps: uploadCaps, dismissedInSession: false }),
-    'direct_local',
-  )
+  for (const mode of ['ask', 'always', 'never', undefined]) {
+    assert.equal(resolveUploadCloudMode({ aiEnabled: false, uploadCloudMode: mode, caps: uploadCaps }), 'direct_local')
+  }
+  assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'always', caps: localCaps }), 'direct_local')
+  assert.equal(resolveUploadCloudMode({ aiEnabled: true, uploadCloudMode: 'always', caps: null }), 'direct_local')
 
   // Settings patch builders never silently enable daily_ai_enabled
   assert.deepEqual(buildInlineEnableAiPatch(uploadCaps), { ai_enabled: true, upload_cloud_mode: 'always' })
   assert.deepEqual(buildInlineEnableAiPatch(localCaps), { ai_enabled: true })
 
-  assert.deepEqual(
-    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: true, rememberChoice: false }),
-    { ai_enabled: true },
-  )
-  assert.deepEqual(
-    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: true, rememberChoice: true }),
-    { ai_enabled: true, upload_cloud_mode: 'always' },
-  )
   assert.equal(
-    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: false, rememberChoice: false }),
+    buildUploadConsentPatch({ allowCloud: true, rememberChoice: false }),
     null,
   )
   assert.deepEqual(
-    buildUploadConsentPatch({ promptMode: 'ask_onboarding_ai', allowCloud: false, rememberChoice: true }),
-    { upload_cloud_mode: 'never' },
-  )
-  assert.equal(
-    buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: true, rememberChoice: false }),
-    null,
-  )
-  assert.deepEqual(
-    buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: true, rememberChoice: true }),
+    buildUploadConsentPatch({ allowCloud: true, rememberChoice: true }),
     { upload_cloud_mode: 'always' },
   )
   assert.deepEqual(
-    buildUploadConsentPatch({ promptMode: 'ask_existing_ai', allowCloud: false, rememberChoice: true }),
+    buildUploadConsentPatch({ allowCloud: false, rememberChoice: true }),
     { upload_cloud_mode: 'never' },
   )
 })

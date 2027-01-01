@@ -52,7 +52,9 @@ async def startup(ctx: dict) -> None:
     ctx["arq"] = ctx["redis"]
     ctx["redis"] = Redis.from_url(settings.REDIS_URL, decode_responses=True)
     ctx["storage_provider"] = build_storage_provider(settings)
-    ctx["segmentation_provider"] = build_segmentation_provider(settings)
+    ctx["local_segmentation_provider"] = build_segmentation_provider(settings)
+    if settings.effective_segmentation_provider != "rembg_local":
+        ctx["segmentation_provider"] = build_segmentation_provider(settings, allow_cloud=True)
     ctx["styling_provider"] = build_styling_provider(settings)
     ctx["image_gen_provider"] = build_image_gen_provider(settings)
     ctx["weather_provider"] = build_weather_provider(settings)

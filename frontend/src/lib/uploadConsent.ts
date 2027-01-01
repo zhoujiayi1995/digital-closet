@@ -13,7 +13,6 @@ export type UploadCloudPromptMode =
   | 'direct_local'
   | 'direct_cloud'
   | 'ask_existing_ai'
-  | 'ask_onboarding_ai'
 
 export function hasCloudCutout(caps?: AiCapabilities | null): boolean {
   if (!caps) return false
@@ -43,7 +42,7 @@ export function describeCloudAiSummary(caps?: AiCapabilities | null): string {
   const cutout = hasCloudCutout(caps)
   const attr = Boolean(caps?.attribute_recognition_enabled)
   const uploadPart = cutout && attr
-    ? '自动抠图并识别品类'
+    ? '自动抠图并识别品类和属性'
     : cutout
       ? '自动抠图去背景'
       : attr
@@ -68,31 +67,18 @@ export function describeUploadDialogAi(caps?: AiCapabilities | null): string {
     : cutout
       ? '自动抠图去背景'
       : '识别衣物属性'
-  const extras: string[] = []
-  if (caps?.assistant_enabled) extras.push('衣橱顾问')
-  if (!extras.length && caps?.outfit_ai_render_enabled) extras.push('搭配效果图生成')
-  const extraSuffix = extras.length ? `，同时解锁${extras.join('与')}` : ''
-  return `开启云端 AI 会将本次照片发送给第三方服务，用于${uploadPart}${extraSuffix}。仅存入衣橱则保留原图，不发往第三方；随时可在「我的」修改。`
+  return `云端 AI 会将照片发送给第三方服务，用于${uploadPart}。本地抠图由衣橱服务器完成，照片不会发给第三方。`
 }
 
 export function resolveUploadCloudMode(input: {
   aiEnabled?: boolean
   uploadCloudMode?: string
-  onboardingCompleted?: boolean
   caps?: AiCapabilities | null
-  dismissedInSession?: boolean
 }): UploadCloudPromptMode {
-  if (!hasCloudUploadAi(input.caps)) return 'direct_local'
-  const mode = input.uploadCloudMode ?? 'ask'
-  if (input.aiEnabled) {
-    if (mode === 'always') return 'direct_cloud'
-    if (mode === 'never') return 'direct_local'
-    return 'ask_existing_ai'
+  if (!input.aiEnabled || !hasCloudUploadAi(input.caps) || input.uploadCloudMode === 'never') {
+    return 'direct_local'
   }
-  if (!input.onboardingCompleted && mode !== 'never' && !input.dismissedInSession) {
-    return 'ask_onboarding_ai'
-  }
-  return 'direct_local'
+  return input.uploadCloudMode === 'always' ? 'direct_cloud' : 'ask_existing_ai'
 }
 
 export function buildInlineEnableAiPatch(caps?: AiCapabilities | null): {
@@ -105,18 +91,9 @@ export function buildInlineEnableAiPatch(caps?: AiCapabilities | null): {
 }
 
 export function buildUploadConsentPatch(input: {
-  promptMode: 'ask_existing_ai' | 'ask_onboarding_ai'
   allowCloud: boolean
   rememberChoice: boolean
-}): { ai_enabled?: boolean; upload_cloud_mode?: 'always' | 'never' } | null {
-  if (input.promptMode === 'ask_onboarding_ai') {
-    if (input.allowCloud) {
-      return input.rememberChoice
-        ? { ai_enabled: true, upload_cloud_mode: 'always' }
-        : { ai_enabled: true }
-    }
-    return input.rememberChoice ? { upload_cloud_mode: 'never' } : null
-  }
+}): { upload_cloud_mode: 'always' | 'never' } | null {
   if (!input.rememberChoice) return null
   return { upload_cloud_mode: input.allowCloud ? 'always' : 'never' }
 }

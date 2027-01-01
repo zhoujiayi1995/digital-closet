@@ -27,6 +27,7 @@ from app.domain.enums import (
     SegmentationStatus,
 )
 from app.domain.similarity import MATCH_ORDER, color_distance, is_hex_color, match_level
+from app.domain.image_fingerprint import match_visual_hash
 from app.domain.temperature import SEASONS_BY_WARMTH, temperature_insight
 from app.models.item import ImageAsset, Item, ItemTag, Tag
 from app.models.outfit import Outfit, OutfitLayer, OutfitRender
@@ -35,7 +36,15 @@ from app.repositories.item_repo import ItemRepo
 from app.services.ai_preferences import ai_enabled, require_ai
 from app.services.image_service import ImageService
 from app.services.job_service import JobService
-from app.services.serializers import resolve_outfit_cover, resolve_outfit_cover_urls, serialize_item
+from app.services.serializers import (
+    category_payload,
+    iso,
+    resolve_outfit_cover,
+    resolve_outfit_cover_urls,
+    serialize_item,
+)
+
+MAX_VISUAL_HASH_BACKFILL = 100
 
 DEFAULT_WARMTH_BY_SLOT: dict[str, int] = {
     "top": 2,
@@ -89,6 +98,182 @@ class ItemService:
                 429,
             )
 
+    def _serialize_duplicate_item(self, item: Item) -> dict:
+        display = item.cutout_image or item.original_image
+        return {
+            "id": str(item.id),
+            "name": item.name,
+            "status": item.status,
+            "category_name": category_payload(item.category_id)["name_zh"],
+            "thumb_url": (self.images.signed_urls(display, self.user_id) or {}).get("thumb"),
+            "created_at": iso(item.created_at),
+        }
+
+    async def _load_active_duplicate_candidates(self, *, commit_backfill: bool) -> list[Item]:
+        if not hasattr(self.session, "execute"):
+            return []
+        items = list(
+            (
+                await self.session.execute(
+                    select(Item)
+                    .where(
+                        Item.user_id == self.user_id,
+                        Item.deleted_at.is_(None),
+                        Item.status != ItemStatus.DISPOSED,
+                        Item.original_image_id.is_not(None),
+                    )
+                    .options(
+                        selectinload(Item.original_image),
+                        selectinload(Item.cutout_image),
+                        selectinload(Item.category),
+                    )
+                    .order_by(Item.created_at.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        read_fn = getattr(self.images, "read_bytes_for_visual_hash", None)
+        vhash_fn = getattr(self.images, "visual_hash", None)
+        backfilled = False
+        backfill_count = 0
+        if read_fn is not None and vhash_fn is not None:
+            for item in items:
+                if backfill_count >= MAX_VISUAL_HASH_BACKFILL:
+                    break
+                asset = item.original_image
+                if asset is None or getattr(asset, "visual_hash", None) is not None:
+                    continue
+                backfill_count += 1
+                raw = await read_fn(asset)
+                if not raw:
+                    continue
+                try:
+                    computed, _, _ = vhash_fn(raw)
+                except Exception:
+                    continue
+                asset.visual_hash = computed
+                backfilled = True
+        if backfilled and commit_backfill and hasattr(self.session, "commit"):
+            await self.session.commit()
+        return items
+
+    def _match_against_existing(
+        self,
+        existing_items: list[Item],
+        checksum: str | None,
+        visual_hash: str | None,
+        width: int | None,
+        height: int | None,
+    ) -> tuple[str, Item] | None:
+        if checksum is not None:
+            for item in existing_items:
+                asset = item.original_image
+                if asset is not None and asset.checksum == checksum:
+                    return ("exact", item)
+        if visual_hash is not None:
+            best_score: int | None = None
+            best_item: Item | None = None
+            for item in existing_items:
+                asset = item.original_image
+                asset_vh = getattr(asset, "visual_hash", None) if asset is not None else None
+                if not asset_vh:
+                    continue
+                score = match_visual_hash(
+                    visual_hash,
+                    asset_vh,
+                    dims_a=(width, height),
+                    dims_b=(asset.width, asset.height),
+                )
+                if score is not None and (best_score is None or score < best_score):
+                    best_score = score
+                    best_item = item
+            if best_item is not None:
+                return ("visual", best_item)
+        return None
+
+    def _detect_duplicates_for_fingerprints(
+        self,
+        fingerprints: list[tuple[str | None, str | None, int | None, int | None]],
+        existing_items: list[Item],
+    ) -> list[dict | None]:
+        results: list[dict | None] = []
+        seen_in_batch: list[tuple[int, str | None, str | None, int | None, int | None]] = []
+        for idx, (ck, vh, w, h) in enumerate(fingerprints):
+            if ck is None and vh is None:
+                results.append(None)
+                continue
+            existing_match = self._match_against_existing(existing_items, ck, vh, w, h)
+            if existing_match is not None:
+                match_type, item = existing_match
+                results.append(
+                    {
+                        "duplicate_type": "existing",
+                        "match_type": match_type,
+                        "existing_item": self._serialize_duplicate_item(item),
+                    }
+                )
+                seen_in_batch.append((idx, ck, vh, w, h))
+                continue
+            within_match: dict | None = None
+            for prev_idx, prev_ck, prev_vh, prev_w, prev_h in seen_in_batch:
+                if ck is not None and prev_ck is not None and ck == prev_ck:
+                    within_match = {
+                        "duplicate_type": "within_batch",
+                        "match_type": "exact",
+                        "duplicate_of_index": prev_idx,
+                    }
+                    break
+                if vh is not None and prev_vh is not None:
+                    score = match_visual_hash(
+                        vh,
+                        prev_vh,
+                        dims_a=(w, h),
+                        dims_b=(prev_w, prev_h),
+                    )
+                    if score is not None:
+                        within_match = {
+                            "duplicate_type": "within_batch",
+                            "match_type": "visual",
+                            "duplicate_of_index": prev_idx,
+                        }
+                        break
+            results.append(within_match)
+            seen_in_batch.append((idx, ck, vh, w, h))
+        return results
+
+    async def check_duplicates(self, files: list[tuple[bytes, str]]) -> list[dict]:
+        if not files:
+            raise ValidationFailed("请选择图片")
+        if len(files) > self.settings.UPLOAD_MAX_BATCH:
+            raise ValidationFailed(f"一次最多上传 {self.settings.UPLOAD_MAX_BATCH} 张")
+        if any(len(data) > self.settings.UPLOAD_MAX_FILE_SIZE for data, _ in files):
+            raise ValidationFailed("文件超限", [{"field": "files", "message": "单文件不能超过 20MB"}])
+        fingerprints: list[tuple[str | None, str | None, int | None, int | None]] = []
+        invalid_flags: list[bool] = []
+        for data, _ in files:
+            try:
+                vhash, w, h = self.images.visual_hash(data)
+                ck = self.images.checksum(data)
+                fingerprints.append((ck, vhash, w, h))
+                invalid_flags.append(False)
+            except ValidationFailed:
+                fingerprints.append((None, None, None, None))
+                invalid_flags.append(True)
+        existing = await self._load_active_duplicate_candidates(commit_backfill=True)
+        matches = self._detect_duplicates_for_fingerprints(fingerprints, existing)
+        return [
+            {
+                "index": i,
+                "visual_hash": fingerprints[i][1],
+                "width": fingerprints[i][2],
+                "height": fingerprints[i][3],
+                "invalid": invalid_flags[i],
+                "duplicate": matches[i],
+            }
+            for i in range(len(files))
+        ]
+
     async def upload(
         self,
         files: list[tuple[bytes, str]],
@@ -96,6 +281,7 @@ class ItemService:
         allow_cloud: bool = False,
         category_ids: list[int] | None = None,
         names: list[str] | None = None,
+        force: bool = False,
     ) -> list[dict]:
         if not files:
             raise ValidationFailed("请选择图片")
@@ -141,12 +327,28 @@ class ItemService:
             resolved_categories = [PENDING_CATEGORY_ID] * len(files)
         resolved_names = _resolve_upload_names(names, len(files))
         photos = [self.images.prepare_upload(data) for data, _ in files]
+        vhash_fn = getattr(self.images, "visual_hash", None)
+        fingerprints: list[tuple[str | None, str | None, int | None, int | None]] = []
+        for prepared, _, w, h in photos:
+            ck = self.images.checksum(prepared)
+            vh = vhash_fn(prepared)[0] if vhash_fn is not None else None
+            fingerprints.append((ck, vh, w, h))
+        if not force:
+            existing = await self._load_active_duplicate_candidates(commit_backfill=False)
+            matches = self._detect_duplicates_for_fingerprints(fingerprints, existing)
+            duplicates = [{"index": i, **m} for i, m in enumerate(matches) if m is not None]
+            if duplicates:
+                raise Conflict(
+                    "DUPLICATE_ITEM_IMAGE",
+                    "检测到与衣橱中相同的单品图片",
+                    details={"duplicates": duplicates},
+                )
         created: list[dict] = []
         assets: list[ImageAsset] = []
         pending = []
         try:
-            for (prepared, mime, w, h), cat_id, custom_name in zip(
-                photos, resolved_categories, resolved_names
+            for (prepared, mime, w, h), (ck, vh, _, _), cat_id, custom_name in zip(
+                photos, fingerprints, resolved_categories, resolved_names
             ):
                 asset_id = uuid7()
                 key = await self.images.store_original(self.user_id, asset_id, prepared, mime, w, h)
@@ -160,7 +362,8 @@ class ItemService:
                     height=h,
                     file_size=len(prepared),
                     variants={},
-                    checksum=self.images.checksum(prepared),
+                    checksum=ck,
+                    visual_hash=vh,
                 )
                 assets.append(asset)
                 await self.images.generate_variants(self.user_id, asset_id, prepared, variants=asset.variants)
@@ -641,12 +844,8 @@ class ItemService:
         if existing:
             return {"job_id": str(existing.id), "segmentation_status": item.segmentation_status}
         allow_cloud = allow_cloud and await ai_enabled(self.session, self.user_id)
-        provider = self.settings.effective_segmentation_provider
-        if provider == "passthrough":
-            raise AppError("AI_NOT_CONFIGURED", "尚未配置抠图服务，可继续使用原图", 503)
-        if provider == "image_gen" and not allow_cloud:
-            raise AppError("AI_DISABLED", "重新抠图需要开启并允许云端处理", 403)
-        await self._check_image_gen_quota(1)
+        if allow_cloud:
+            await self._check_image_gen_quota(1)
         item.status = ItemStatus.PROCESSING
         item.segmentation_status = SegmentationStatus.PENDING
         job = await self.jobs.enqueue(

@@ -91,10 +91,14 @@ services:
     build:
       context: ./backend
       args:
-        INSTALL_REMBG: "false"
+        INSTALL_REMBG: "true"
+        SEGMENTATION_MODEL: "${SEGMENTATION_MODEL:-isnet-general-use}"
     command: arq app.workers.main.WorkerSettings
     stop_grace_period: 265s
     environment:
+      SEGMENTATION_MODEL: "${SEGMENTATION_MODEL:-isnet-general-use}"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
       QUEUE_REDIS_URL: "${QUEUE_REDIS_URL:-redis://queue:6379/0}"
     env_file: .env
     volumes:
@@ -112,7 +116,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 2G
 
   web:
     build: ./frontend

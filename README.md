@@ -12,7 +12,11 @@ docker compose up --build
 - 前端：http://localhost:8080
 - API 文档：http://localhost:8000/api/docs
 
-默认示例无需 AI 密钥即可上传。未配置 `IMAGE_GEN_API_KEY` 或关闭 `IMAGE_GEN_ENABLED` 时，云端抠图自动回退到 `passthrough`，保留原图背景。若要在本机抠图，可安装 `segmentation` 可选依赖并设置 `SEGMENTATION_PROVIDER=rembg_local`。Docker 部署还需将 worker 的 `INSTALL_REMBG` 构建参数设为 `true` 并为模型预留内存。
+默认使用衣橱服务器的 CPU 自动抠图，无需 GPU 或 AI 密钥。Docker 构建 Worker 时安装 CPU 版 ONNX Runtime 并下载校验模型，运行时可离线抠图。更新已有部署时需要重新构建 Worker、API 和 Web。
+
+- 默认模型为 `isnet-general-use`，适用于 2 核、4 GB 内存的 VPS。Worker 的内存上限为 2 GiB，本地推理串行执行，每个 Worker 进程复用一个模型会话。建议只运行一个 Worker。
+- 内存较小的 VPS 可在 `.env` 中设置 `SEGMENTATION_MODEL=u2netp` 并重新构建 Worker，复杂轮廓的精度可能降低。
+- 保留 `SEGMENTATION_PROVIDER=image_gen` 可按授权切换本地与云端抠图。未配置 `IMAGE_GEN_API_KEY` 或关闭 `IMAGE_GEN_ENABLED` 时自动使用本地模型。配置 `SEGMENTATION_PROVIDER=rembg_local` 可固定使用本地抠图。云端属性识别单独依赖 `ATTRIBUTE_RECOGNITION_ENABLED` 和 `STYLING_VISION_API_KEY` 或 `STYLING_API_KEY`。
 
 ## 部署与隐私
 
@@ -47,7 +51,7 @@ Worker 启动时和每 30 秒检查一次数据库。未投递的排队任务每
 - 新账号默认关闭云端 AI。只开启总开关时可主动使用云端功能，后台不会自动生成顾问提问。另行开启「后台生成每日提问」后，系统可能将已填写的个人资料、城市、衣橱摘要、穿着情况和笔记发给模型并消耗额度。关闭总开关会同时关闭后台生成。
 
 - 在「我的 → 云端 AI」关闭开关后，衣物图片留在本服务，搭配推荐使用本地规则。已经发送给外部服务的请求无法撤回。
-- 配置云端抠图或视觉识别后，上传时可以选择「仅存入衣橱」或「本次使用云端 AI」。肖像上传会在第三方视觉校验前提示。
+- 关闭云端 AI 时，选好部位后自动本地抠图，单品页也可重新抠图。开启后默认使用可用的云端抠图与属性识别服务，可在上传设置中改为「每次询问」或「本地抠图」。已有账号保留原上传偏好。肖像上传会在第三方视觉校验前提示。
 - 顾问参考图在移除或替换时清理。Worker 每 15 分钟清理一批上传超过 24 小时且没有关联消息的参考图。
 - 保存搭配不会自动生成上身图。需要时在画布中主动生成，使用个人肖像需单独勾选。
 
@@ -62,10 +66,10 @@ uvicorn app.main:app --reload --port 8000
 cd frontend && npm install && npm run dev
 ```
 
-Worker（抠图 / 封面渲染）：
+本机运行 Worker 时，首次使用会下载模型，默认缓存到 `backend/data/models`。
 
 ```bash
-cd backend && arq app.workers.main.WorkerSettings
+cd backend && pip install -e '.[segmentation]' && arq app.workers.main.WorkerSettings
 ```
 
 ## 配置

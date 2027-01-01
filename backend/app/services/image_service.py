@@ -13,6 +13,7 @@ from app.config import Settings
 from app.core.errors import ValidationFailed
 from app.core.security import sign_image_url
 from app.domain.colors import nearest_color_key
+from app.domain.image_fingerprint import compute_visual_hash
 from app.domain.enums import (
     CANVAS_BACKGROUNDS,
     is_dark_canvas_background,
@@ -233,6 +234,29 @@ class ImageService:
 
     def checksum(self, data: bytes) -> str:
         return hashlib.sha256(data).hexdigest()
+
+    def visual_hash(self, data: bytes) -> tuple[str, int, int]:
+        try:
+            return compute_visual_hash(data)
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
+            raise ValidationFailed("图片格式无效，请上传 JPG、PNG、WebP 或 HEIC 格式照片") from exc
+
+    async def read_bytes_for_visual_hash(self, asset: ImageAsset) -> bytes | None:
+        if self.storage is None:
+            return None
+        keys: list[str] = []
+        variants = asset.variants if isinstance(asset.variants, dict) else {}
+        thumb = variants.get("200")
+        if isinstance(thumb, dict) and thumb.get("key"):
+            keys.append(str(thumb["key"]))
+        if asset.storage_key:
+            keys.append(asset.storage_key)
+        for key in dict.fromkeys(keys):
+            try:
+                return await self.storage.get(key)
+            except Exception:
+                continue
+        return None
 
     def signed_urls(self, asset: ImageAsset | None, user_id: UUID) -> dict | None:
         if not asset:

@@ -262,7 +262,7 @@ Authorization: Bearer <access_token>
 
 ### `POST /api/v1/items/upload`
 
-上传图片并创建单品。查询参数 `allow_cloud` 默认为 `false`。客户端应先读取 `GET /api/v1/meta/ai-capabilities`，告知用户第三方处理用途，用户选择本次使用云端 AI 后才传 `allow_cloud=true`。未授权时不使用云端抠图，也不会自动发起视觉识别。
+上传图片并创建单品。查询参数 `allow_cloud` 默认为 `false`。客户端应先读取 `GET /api/v1/meta/ai-capabilities`，告知用户第三方处理用途，用户选择本次使用云端 AI 后才传 `allow_cloud=true`。未授权时由衣橱服务器本地抠图，不消耗云端生图额度，也不会自动发起视觉识别。此时需传入每件衣物的部位 `category_ids`。
 
 ```http
 POST /api/v1/items/upload
@@ -414,7 +414,7 @@ files: [File, File, ...]   // 最多 9 个
 
 ### `POST /api/v1/items/{id}/resegment`
 
-对已保存的原图重新执行一次抠图。无请求体。云端抠图需要用户授权后传查询参数 `allow_cloud=true`。
+对已保存的原图重新执行一次抠图。无请求体。默认在服务器本地抠图，不消耗云端额度。用户开启云端 AI 并授权后传查询参数 `allow_cloud=true`，按服务配置执行云端抠图和属性识别。Worker 执行时会再次检查用户开关。
 
 ```json
 // 202 Response

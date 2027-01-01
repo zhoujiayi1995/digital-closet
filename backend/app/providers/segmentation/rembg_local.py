@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import time
-from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
@@ -13,6 +14,10 @@ from app.providers.segmentation.base import (
     SegmentationResult,
     SegmentationUnavailable,
 )
+
+# A cancelled asyncio task cannot stop native ONNX inference. Keep even timed-out
+# calls on the same thread so a second model run cannot double peak memory.
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rembg")
 
 
 class RembgLocalProvider(SegmentationProvider):
@@ -27,17 +32,29 @@ class RembgLocalProvider(SegmentationProvider):
         if self._session is not None:
             return self._session
         try:
+            import onnxruntime as ort
             from rembg import new_session
-        except ImportError as exc:
+            from rembg.sessions import sessions
+
+            if not sessions[self.model_name].is_local():
+                raise SegmentationUnavailable()
+            os.environ.setdefault("U2NET_HOME", self.model_cache_dir)
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 2
+            options.inter_op_num_threads = 1
+            options.enable_cpu_mem_arena = False
+            self._session = new_session(
+                self.model_name, sess_opts=options, providers=["CPUExecutionProvider"]
+            )
+        except (ImportError, KeyError, OSError, ValueError) as exc:
             raise SegmentationUnavailable() from exc
-        self._session = new_session(self.model_name)
         return self._session
 
     def _run(self, image_bytes: bytes) -> SegmentationResult:
-        from rembg import remove
-
         started = time.perf_counter()
         session = self._load()
+        from rembg import remove
+
         out = remove(image_bytes, session=session)
         duration = int((time.perf_counter() - started) * 1000)
         img = Image.open(io.BytesIO(out)).convert("RGBA")
@@ -48,10 +65,8 @@ class RembgLocalProvider(SegmentationProvider):
         ratio = opaque / total if total else 0
         if ratio < 0.01:
             raise SegmentationEmptyResult()
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
         return SegmentationResult(
-            image_bytes=buf.getvalue(),
+            image_bytes=out,
             width=img.width,
             height=img.height,
             foreground_ratio=ratio,
@@ -61,30 +76,11 @@ class RembgLocalProvider(SegmentationProvider):
 
     async def remove_background(self, image_bytes: bytes) -> SegmentationResult:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._run, image_bytes)
+        return await loop.run_in_executor(_executor, self._run, image_bytes)
 
     async def health_check(self) -> bool:
         try:
-            self._load()
+            await asyncio.get_running_loop().run_in_executor(_executor, self._load)
             return True
-        except Exception:
+        except (SegmentationUnavailable, RuntimeError):
             return False
-
-
-class PassthroughProvider(SegmentationProvider):
-    """Development fallback when rembg is not installed."""
-
-    name = "passthrough"
-
-    async def remove_background(self, image_bytes: bytes) -> SegmentationResult:
-        img = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        return SegmentationResult(
-            image_bytes=buf.getvalue(),
-            width=img.width,
-            height=img.height,
-            foreground_ratio=1.0,
-            model_name="passthrough",
-            duration_ms=0,
-        )

@@ -1,11 +1,10 @@
 import { useCallback, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { dictApi, meApi } from '../../api'
 import { currentSession } from '../../api/client'
-import { DAILY_SUGGESTIONS_QUERY_KEY } from '../../hooks/useDailySuggestions'
 import { useMe } from '../../hooks/useMe'
-import { extractApiError } from '../../lib/apiError'
 import { UPLOAD_PICK_LIMIT } from '../../lib/uploadBatches'
 import {
   buildUploadConsentPatch,
@@ -15,18 +14,23 @@ import {
   type AiCapabilities,
 } from '../../lib/uploadConsent'
 import type { UploadEntry } from '../../lib/uploadBatches'
+import {
+  checkUploadDuplicates,
+  type DuplicateCheckResultItem,
+} from '../../lib/uploadDuplicates'
 import { normalizeUploadItemName } from '../../lib/uploadItemName'
 import { uploadToWardrobe } from '../../lib/wardrobeUpload'
 import { useUploadStore } from '../../stores/uploadStore'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { DuplicateUploadSheet } from './DuplicateUploadSheet'
 import { UploadCategorySheet } from './UploadCategorySheet'
 
-type AskMode = 'ask_existing_ai' | 'ask_onboarding_ai'
-type StoreQueueKey = 'failed' | 'quotaBlocked'
+type StoreQueueKey = 'failed' | 'quotaBlocked' | 'duplicates'
 
 export interface OpenCategoryPickerOptions {
   initialCategories?: (number | null)[]
   initialNames?: (string | null)[]
+  initialAllowDuplicates?: boolean[]
   onConfirmConsent?: () => void
   clearStoreKey?: StoreQueueKey
 }
@@ -42,17 +46,22 @@ export function useWardrobeUpload({
   const qc = useQueryClient()
   const uploading = useUploadStore((s) => s.active)
   const fileRef = useRef<HTMLInputElement>(null)
+  const checkingRef = useRef(false)
 
-  const [pendingFiles, setPendingFiles] = useState<File[]>([])
-  const [promptMode, setPromptMode] = useState<AskMode>('ask_existing_ai')
+  const [checking, setChecking] = useState(false)
+  const [duplicateReview, setDuplicateReview] = useState<{
+    files: File[]
+    checks: DuplicateCheckResultItem[]
+  } | null>(null)
+
+  const [pendingEntries, setPendingEntries] = useState<UploadEntry[]>([])
   const [dialogCaps, setDialogCaps] = useState<AiCapabilities | null>(null)
   const [rememberChoice, setRememberChoice] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-  const [dialogError, setDialogError] = useState('')
 
   const [categoryFiles, setCategoryFiles] = useState<File[]>([])
   const [categorySelections, setCategorySelections] = useState<(number | null)[]>([])
   const [categoryNames, setCategoryNames] = useState<(string | null)[]>([])
+  const [categoryAllowDuplicates, setCategoryAllowDuplicates] = useState<boolean[]>([])
   const [categoryAllowCloud, setCategoryAllowCloud] = useState(false)
   const [categoryClearStoreKey, setCategoryClearStoreKey] = useState<StoreQueueKey | null>(null)
   const categoryPendingConsentRef = useRef<(() => void) | null>(null)
@@ -70,6 +79,9 @@ export function useWardrobeUpload({
       setCategoryNames(
         files.map((_, idx) => normalizeUploadItemName(options?.initialNames?.[idx])),
       )
+      setCategoryAllowDuplicates(
+        files.map((_, idx) => Boolean(options?.initialAllowDuplicates?.[idx])),
+      )
       setCategoryAllowCloud(allowCloud)
       setCategoryClearStoreKey(options?.clearStoreKey ?? null)
       categoryPendingConsentRef.current = options?.onConfirmConsent ?? null
@@ -81,6 +93,7 @@ export function useWardrobeUpload({
     setCategoryFiles([])
     setCategorySelections([])
     setCategoryNames([])
+    setCategoryAllowDuplicates([])
     setCategoryAllowCloud(false)
     setCategoryClearStoreKey(null)
     categoryPendingConsentRef.current = null
@@ -104,6 +117,7 @@ export function useWardrobeUpload({
       setCategoryFiles((prev) => prev.filter((_, i) => i !== index))
       setCategorySelections((prev) => prev.filter((_, i) => i !== index))
       setCategoryNames((prev) => prev.filter((_, i) => i !== index))
+      setCategoryAllowDuplicates((prev) => prev.filter((_, i) => i !== index))
     },
     [categoryFiles.length],
   )
@@ -119,6 +133,7 @@ export function useWardrobeUpload({
       file,
       categoryId: categorySelections[idx]!,
       name: normalizeUploadItemName(categoryNames[idx]) ?? undefined,
+      allowDuplicate: Boolean(categoryAllowDuplicates[idx]) || undefined,
     }))
     const allowCloud = categoryAllowCloud
     const clearKey = categoryClearStoreKey
@@ -127,11 +142,13 @@ export function useWardrobeUpload({
     resetCategoryPicker()
     if (clearKey === 'failed') useUploadStore.getState().patch({ failed: [] })
     else if (clearKey === 'quotaBlocked') useUploadStore.getState().patch({ quotaBlocked: [] })
+    else if (clearKey === 'duplicates') useUploadStore.getState().patch({ duplicates: [] })
     onConfirmConsent?.()
     void uploadToWardrobe(entries, allowCloud)
     onStarted?.()
   }, [
     categoryAllowCloud,
+    categoryAllowDuplicates,
     categoryClearStoreKey,
     categoryFiles,
     categoryNames,
@@ -141,29 +158,29 @@ export function useWardrobeUpload({
   ])
 
   const openPicker = useCallback(() => {
-    if (useUploadStore.getState().active) return
+    if (useUploadStore.getState().active || checkingRef.current) return
     fileRef.current?.click()
   }, [])
 
   const closeDialog = useCallback(() => {
-    if (submitting) return
-    setPendingFiles([])
-    setDialogError('')
-  }, [submitting])
+    setPendingEntries([])
+  }, [])
 
-  const onFiles = useCallback(
-    async (list: FileList | null) => {
-      if (!list?.length || useUploadStore.getState().active) return
+  const cancelDuplicateReview = useCallback(() => {
+    setDuplicateReview(null)
+  }, [])
+
+  const continueAfterDuplicateReview = useCallback(
+    async (entries: UploadEntry[]) => {
+      if (!entries.length || useUploadStore.getState().active) return
       const stillCurrent = currentSession()
-      const picked = Array.from(list)
-      const files = picked.slice(0, UPLOAD_PICK_LIMIT)
-      if (fileRef.current) fileRef.current.value = ''
-      onNote?.(
-        picked.length > files.length
-          ? `一次最多 ${UPLOAD_PICK_LIMIT} 张，后面 ${picked.length - files.length} 张没有选上`
-          : '',
-      )
+      const files = entries.map((e) => e.file)
+      const allowFlags = entries.map((e) => Boolean(e.allowDuplicate))
 
+      if (!me?.settings?.ai_enabled || me.settings.upload_cloud_mode === 'never') {
+        openCategoryPicker(files, false, { initialAllowDuplicates: allowFlags })
+        return
+      }
       let caps: AiCapabilities | null = null
       try {
         caps = (await qc.fetchQuery({
@@ -178,137 +195,124 @@ export function useWardrobeUpload({
       const decision = resolveUploadCloudMode({
         aiEnabled: me?.settings?.ai_enabled,
         uploadCloudMode: me?.settings?.upload_cloud_mode,
-        onboardingCompleted: me?.profile?.onboarding_completed,
         caps,
-        dismissedInSession: useUploadStore.getState().aiPromptDismissed,
       })
 
-      if (decision === 'ask_existing_ai' || decision === 'ask_onboarding_ai') {
-        setPromptMode(decision)
+      if (decision === 'ask_existing_ai') {
         setDialogCaps(caps)
         setRememberChoice(false)
-        setDialogError('')
-        setPendingFiles(files)
+        setPendingEntries(entries)
         return
       }
 
       if (decision === 'direct_cloud') {
         if (requiresUploadCategory(true, caps)) {
-          openCategoryPicker(files, true)
+          openCategoryPicker(files, true, { initialAllowDuplicates: allowFlags })
           return
         }
-        void uploadToWardrobe(files, true)
+        void uploadToWardrobe(entries, true)
         onStarted?.()
         return
       }
 
-      openCategoryPicker(files, false)
+      openCategoryPicker(files, false, { initialAllowDuplicates: allowFlags })
     },
     [
-      me?.profile?.onboarding_completed,
       me?.settings?.ai_enabled,
       me?.settings?.upload_cloud_mode,
-      onNote,
       onStarted,
       openCategoryPicker,
       qc,
     ],
   )
 
-  const choose = useCallback(
-    async (allowCloud: boolean) => {
-      if (!pendingFiles.length || submitting) return
-      const stillCurrent = currentSession()
-      const files = pendingFiles
-      const mode = promptMode
-      const capsSnapshot = dialogCaps
-      const patch = buildUploadConsentPatch({ promptMode: mode, allowCloud, rememberChoice })
-
-      if (mode === 'ask_onboarding_ai' && allowCloud) {
-        setSubmitting(true)
-        setDialogError('')
-        try {
-          if (patch) await meApi.patchSettings(patch)
-          if (!stillCurrent()) return
-          void qc.invalidateQueries({ queryKey: ['me'] })
-          void qc.invalidateQueries({ queryKey: ['ai-quota'] })
-          void qc.invalidateQueries({ queryKey: DAILY_SUGGESTIONS_QUERY_KEY })
-          useUploadStore.getState().patch({ aiEnabledInGuide: true })
-          setPendingFiles([])
-          if (requiresUploadCategory(true, capsSnapshot)) {
-            openCategoryPicker(files, true)
-            return
-          }
-          void uploadToWardrobe(files, true)
-          onStarted?.()
-        } catch (err) {
-          if (stillCurrent()) {
-            setDialogError(extractApiError(err, '开启云端 AI 失败，请重试或选择仅存入衣橱'))
-          }
-        } finally {
-          if (stillCurrent()) setSubmitting(false)
-        }
-        return
-      }
-
-      setPendingFiles([])
-      setDialogError('')
-      if (allowCloud) {
-        if (patch) {
-          meApi
-            .patchSettings(patch)
-            .then(() => qc.invalidateQueries({ queryKey: ['me'] }))
-            .catch(() => onNote?.('照片照常上传，但没记住这次的选择，下次还会询问'))
-        }
-        if (requiresUploadCategory(true, capsSnapshot)) {
-          openCategoryPicker(files, true)
-          return
-        }
-        void uploadToWardrobe(files, true)
-        onStarted?.()
-        return
-      }
-
-      // Defer remembering "store only" until the user confirms categories and starts uploading.
-      openCategoryPicker(files, false, {
-        onConfirmConsent: () => {
-          if (!stillCurrent()) return
-          if (mode === 'ask_onboarding_ai') {
-            useUploadStore.getState().patch({ aiPromptDismissed: true })
-          }
-          if (patch) {
-            meApi
-              .patchSettings(patch)
-              .then(() => qc.invalidateQueries({ queryKey: ['me'] }))
-              .catch(() => onNote?.('照片照常上传，但没记住这次的选择，下次还会询问'))
-          }
-        },
-      })
+  const confirmDuplicateReview = useCallback(
+    (entries: UploadEntry[]) => {
+      setDuplicateReview(null)
+      if (!entries.length) return
+      void continueAfterDuplicateReview(entries)
     },
-    [
-      dialogCaps,
-      onNote,
-      onStarted,
-      openCategoryPicker,
-      pendingFiles,
-      promptMode,
-      qc,
-      rememberChoice,
-      submitting,
-    ],
+    [continueAfterDuplicateReview],
+  )
+
+  const onFiles = useCallback(
+    async (list: FileList | null) => {
+      if (!list?.length || useUploadStore.getState().active || checkingRef.current) return
+      const stillCurrent = currentSession()
+      const picked = Array.from(list)
+      const files = picked.slice(0, UPLOAD_PICK_LIMIT)
+      if (fileRef.current) fileRef.current.value = ''
+      onNote?.(
+        picked.length > files.length
+          ? `一次最多 ${UPLOAD_PICK_LIMIT} 张，后面 ${picked.length - files.length} 张没有选上`
+          : '',
+      )
+
+      checkingRef.current = true
+      setChecking(true)
+      let checks: DuplicateCheckResultItem[] = []
+      try {
+        checks = await checkUploadDuplicates(files)
+      } finally {
+        checkingRef.current = false
+        setChecking(false)
+      }
+      if (!stillCurrent()) return
+
+      if (checks.some((c) => c.duplicate !== null)) {
+        setDuplicateReview({ files, checks })
+        return
+      }
+
+      await continueAfterDuplicateReview(files.map((file) => ({ file })))
+    },
+    [continueAfterDuplicateReview, onNote],
+  )
+
+  const choose = useCallback(
+    (allowCloud: boolean) => {
+      if (!pendingEntries.length) return
+      const stillCurrent = currentSession()
+      const entries = pendingEntries
+      const patch = buildUploadConsentPatch({ allowCloud, rememberChoice })
+      const saveChoice = () => {
+        if (!patch || !stillCurrent()) return
+        meApi
+          .patchSettings(patch)
+          .then(() => qc.invalidateQueries({ queryKey: ['me'] }))
+          .catch(() => onNote?.('照片照常上传，但没记住这次的选择，下次还会询问'))
+      }
+      setPendingEntries([])
+      if (requiresUploadCategory(allowCloud, dialogCaps)) {
+        openCategoryPicker(
+          entries.map((e) => e.file),
+          allowCloud,
+          {
+            initialAllowDuplicates: entries.map((e) => Boolean(e.allowDuplicate)),
+            onConfirmConsent: saveChoice,
+          },
+        )
+        return
+      }
+      saveChoice()
+      void uploadToWardrobe(entries, allowCloud)
+      onStarted?.()
+    },
+    [dialogCaps, onNote, onStarted, openCategoryPicker, pendingEntries, qc, rememberChoice],
   )
 
   return {
     uploading,
+    checking,
     openPicker,
     openCategoryPicker,
-    pendingFiles,
-    promptMode,
+    duplicateReview,
+    cancelDuplicateReview,
+    confirmDuplicateReview,
+    pendingFiles: pendingEntries.map((e) => e.file),
     dialogCaps,
     rememberChoice,
     setRememberChoice,
-    submitting,
-    dialogError,
     closeDialog,
     choose,
     categoryFiles,
@@ -334,14 +338,15 @@ export function useWardrobeUpload({
 export type WardrobeUploadController = ReturnType<typeof useWardrobeUpload>
 
 export function UploadCloudDialog({ controller }: { controller: WardrobeUploadController }) {
+  const navigate = useNavigate()
   const {
+    duplicateReview,
+    cancelDuplicateReview,
+    confirmDuplicateReview,
     pendingFiles,
-    promptMode,
     dialogCaps,
     rememberChoice,
     setRememberChoice,
-    submitting,
-    dialogError,
     closeDialog,
     choose,
     categoryFiles,
@@ -354,39 +359,41 @@ export function UploadCloudDialog({ controller }: { controller: WardrobeUploadCo
     cancelCategories,
     confirmCategories,
   } = controller
-  const isOnboarding = promptMode === 'ask_onboarding_ai'
 
   return (
     <>
+      <DuplicateUploadSheet
+        open={Boolean(duplicateReview)}
+        files={duplicateReview?.files || []}
+        checks={duplicateReview?.checks || []}
+        onCancel={cancelDuplicateReview}
+        onConfirm={confirmDuplicateReview}
+        onInspectItem={(itemId) => {
+          cancelDuplicateReview()
+          navigate(`/items/${itemId}`)
+        }}
+      />
       <ConfirmDialog
         open={pendingFiles.length > 0}
         onOpenChange={(next) => { if (!next) closeDialog() }}
         tone="violet"
         icon={<Sparkles size={19} strokeWidth={2.3} />}
-        title={isOnboarding
-          ? `开启云端 AI 处理这 ${pendingFiles.length} 张照片？`
-          : `如何处理这 ${pendingFiles.length} 张照片？`}
-        description={isOnboarding
-          ? describeUploadDialogAi(dialogCaps)
-          : '选择云端 AI 会把本次照片发送给第三方服务，用于抠图或识别衣物属性。仅存入衣橱时，照片不会发送给第三方 AI。'}
-        alternativeAction={{ label: '仅存入衣橱', onClick: () => void choose(false) }}
-        confirmLabel={isOnboarding ? '开启并使用云端 AI' : '使用云端 AI'}
+        title={`如何处理这 ${pendingFiles.length} 张照片？`}
+        description={describeUploadDialogAi(dialogCaps)}
+        alternativeAction={{ label: '本地抠图', onClick: () => choose(false) }}
+        confirmLabel="使用云端 AI"
         cancelLabel="取消上传"
-        busy={submitting}
-        busyLabel="正在开启并上传…"
-        error={dialogError}
         onConfirm={() => choose(true)}
       >
         <label className="border-t border-line pt-3.5 flex items-center justify-between gap-3 text-body-sm font-bold cursor-pointer">
           <span>
-            {isOnboarding ? '以后上传都按这个选择，' : '以后都这样，'}
+            以后都这样，
             <span className="whitespace-nowrap">不再询问</span>
           </span>
           <input
             type="checkbox"
             role="switch"
             className="settings-switch"
-            disabled={submitting}
             checked={rememberChoice}
             onChange={(e) => setRememberChoice(e.target.checked)}
           />

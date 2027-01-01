@@ -16,7 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react'
-import { format, parseISO } from 'date-fns'
+import { format, isValid, parseISO } from 'date-fns'
 import { dictApi, itemsApi } from '../../api'
 import { useAdvisorSheet } from '../../hooks/useAdvisorSheet'
 import { useMe } from '../../hooks/useMe'
@@ -30,7 +30,7 @@ import { extractApiError } from '../../lib/apiError'
 import { resolveThemedCoverUrl, type ThemedCoverUrls } from '../../lib/outfitLayout'
 import { SLOT_LIST, THICKNESS_OPTIONS, warmthForThickness, warmthToThickness, type ThicknessKey } from '../../lib/slots'
 import { formatTempRange } from '../../lib/temperature'
-import { describeItemAiConfirm, type ItemAiConfirmAction } from '../../lib/uploadConsent'
+import { describeItemAiConfirm, hasCloudCutout, type ItemAiConfirmAction } from '../../lib/uploadConsent'
 
 interface CategoryNode {
   id: number
@@ -311,6 +311,8 @@ export default function ItemDetailPage() {
     wear_count: number
   }[]
   const todayStr = format(new Date(), 'yyyy-MM-dd')
+  const parsedCreatedAt = item.created_at ? parseISO(item.created_at) : null
+  const createdAtDate = parsedCreatedAt && isValid(parsedCreatedAt) ? parsedCreatedAt : null
   const insight = item.temperature_insight as {
     comfortable_range: { min: number; max: number }
     distribution: { band: string; band_text: string; count: number }[]
@@ -348,16 +350,14 @@ export default function ItemDetailPage() {
     setAiConfirmError('')
     setPreparingResegment(true)
     try {
-      const caps = await qc.fetchQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
-      const cloud = caps.segmentation_provider === 'image_gen'
-      if (cloud && !me?.settings?.ai_enabled) {
-        setError('云端 AI 已关闭，请在「我的」中开启。')
-        return
-      }
-      const allowCloud = Boolean(me?.settings?.ai_enabled && (cloud || caps.attribute_recognition_enabled))
-      if (allowCloud) {
-        setAiConfirm({ kind: 'resegment', cloudSeg: cloud, cloudAttr: Boolean(caps.attribute_recognition_enabled) })
-        return
+      if (me?.settings?.ai_enabled) {
+        const caps = await qc.fetchQuery({ queryKey: ['ai-capabilities'], queryFn: dictApi.aiCapabilities })
+        const cloudSeg = hasCloudCutout(caps)
+        const cloudAttr = Boolean(caps.attribute_recognition_enabled)
+        if (cloudSeg || cloudAttr) {
+          setAiConfirm({ kind: 'resegment', cloudSeg, cloudAttr })
+          return
+        }
       }
       await executeResegment(false)
     } catch (e: unknown) {
@@ -525,12 +525,12 @@ export default function ItemDetailPage() {
           title={
             isSegmenting
               ? primaryActiveJob?.status === 'queued' && (primaryActiveJob.queue_position || 0) > 0
-                ? `AI 抠图排队中（前方 ${primaryActiveJob.queue_position} 个任务）`
-                : 'AI 正在重新抠图并优化边缘...'
+                ? `抠图排队中（前方 ${primaryActiveJob.queue_position} 个任务）`
+                : '正在抠图并优化边缘…'
               : 'AI 视觉模型正在识别品类、材质与厚薄...'
           }
           subtitle="后台异步处理中，离开页面也会自动完成并更新"
-          badge={isSegmenting ? 'AI 抠图' : 'AI 识别'}
+          badge={isSegmenting ? '抠图' : 'AI 识别'}
           progress={primaryActiveJob?.progress}
           elapsedSec={jobElapsed}
         />
@@ -581,7 +581,7 @@ export default function ItemDetailPage() {
             />
             {hasRunningJob && (
               <AiImageScanOverlay
-                label={isSegmenting ? 'AI 抠图处理中' : 'AI 视觉识别中'}
+                label={isSegmenting ? '抠图处理中' : 'AI 视觉识别中'}
                 sublabel={jobElapsed > 0 ? `已耗时 ${jobElapsed}s` : '后台异步处理中'}
                 progress={primaryActiveJob?.progress}
                 tone={isSegmenting ? 'acid' : 'violet'}
@@ -962,8 +962,8 @@ export default function ItemDetailPage() {
           </div>
           <div className="min-w-0">
             <dt className="label">上次穿</dt>
-            <dd className="text-h3 font-bold tabular mt-1 truncate">
-              {item.last_worn_at ? format(parseISO(item.last_worn_at), 'yy.MM.dd') : '还没穿'}
+            <dd className="text-h3 max-[380px]:text-body-sm font-bold tabular mt-1 truncate">
+              {item.last_worn_at ? format(parseISO(item.last_worn_at), 'yyyy.MM.dd') : '还没穿'}
             </dd>
           </div>
         </dl>
@@ -1026,10 +1026,10 @@ export default function ItemDetailPage() {
 
             {/* 品牌 / 价格 / 日期 */}
             <div className="grid grid-cols-2 gap-3">
-              <label className="block col-span-2">
+              <label className="flex min-w-0 flex-col">
                 <span className="label block mb-1.5">品牌</span>
                 <input
-                  className="input py-2 text-body-sm"
+                  className="input grow py-2 text-body-sm"
                   placeholder="选填"
                   maxLength={30}
                   value={brandDraft}
@@ -1075,6 +1075,17 @@ export default function ItemDetailPage() {
                     void saveField({ purchase_date: v || null })
                   }}
                 />
+              </div>
+
+              <div className="flex min-w-0 flex-col">
+                <span className="label block mb-1.5">收录日期</span>
+                <div
+                  aria-label="收录日期（只读）"
+                  title={createdAtDate ? format(createdAtDate, 'yyyy年M月d日 HH:mm') : undefined}
+                  className="flex grow items-center w-full rounded-md border-[1.5px] border-dashed border-line bg-base/60 px-3.5 py-2 text-body-sm tabular text-fg-secondary cursor-default select-text max-md:px-2 max-[383px]:text-caption"
+                >
+                  <span className="truncate">{createdAtDate ? format(createdAtDate, 'yyyy年M月d日') : '—'}</span>
+                </div>
               </div>
             </div>
 

@@ -13,7 +13,6 @@ import {
   buildInlineEnableAiPatch,
   describeCloudAiSummary,
   hasAnyCloudAi,
-  hasCloudCutout,
   hasCloudUploadAi,
   type AiCapabilities,
 } from '../../lib/uploadConsent'
@@ -185,7 +184,7 @@ export function StarterGuide({ progress, onUpload, onRecorded, showRecordedLook 
         <p className="text-body-sm text-fg-secondary mt-1.5">{step.hint}</p>
         {!pending && phase === 'collect' && (
           <p className="text-micro text-fg-tertiary mt-1.5">
-            拍摄建议：纯色背景平铺、光线均匀、避开褶皱，{hasCloudCutout(caps) ? '抠图更干净' : '衣橱更清爽'}。
+            将衣物平铺在纯色背景上，光线均匀时抠图更干净。
           </p>
         )}
       </motion.div>

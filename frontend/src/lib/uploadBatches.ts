@@ -7,6 +7,7 @@ export interface UploadEntry {
   file: File
   categoryId?: number
   name?: string
+  allowDuplicate?: boolean
 }
 
 export interface UploadedItem {
@@ -30,6 +31,8 @@ export interface UploadOutcome<T = File> {
   failed: T[]
   /** Not sent because the daily cloud quota ran out. */
   quotaBlocked: T[]
+  /** Skipped because the server detected a duplicate image. */
+  duplicates: T[]
   message: string
 }
 
@@ -42,13 +45,41 @@ function itemSize(item: unknown): number {
   return candidate.file?.size ?? candidate.size ?? 0
 }
 
+function isAllowDuplicate(item: unknown): boolean {
+  return Boolean((item as { allowDuplicate?: boolean } | null | undefined)?.allowDuplicate)
+}
+
 function splitBySize<T>(files: T[]): T[][] {
-  const total = files.reduce((sum, f) => sum + itemSize(f), 0)
-  return files.length > 1 && total > MAX_BATCH_BYTES ? files.map((f) => [f]) : [files]
+  if (files.length <= 1) return [files]
+  // Never mix force-allowed duplicates with normal entries in the same HTTP request.
+  const segments: T[][] = []
+  let current: T[] = []
+  let currentFlag = isAllowDuplicate(files[0])
+  for (const file of files) {
+    const flag = isAllowDuplicate(file)
+    if (current.length > 0 && flag !== currentFlag) {
+      segments.push(current)
+      current = []
+      currentFlag = flag
+    }
+    current.push(file)
+  }
+  if (current.length > 0) segments.push(current)
+
+  const out: T[][] = []
+  for (const segment of segments) {
+    const total = segment.reduce((sum, f) => sum + itemSize(f), 0)
+    if (segment.length > 1 && total > MAX_BATCH_BYTES) {
+      out.push(...segment.map((f) => [f]))
+    } else {
+      out.push(segment)
+    }
+  }
+  return out
 }
 
 export async function uploadInBatches<T = File>(files: T[], deps: UploadDeps<T>): Promise<UploadOutcome<T>> {
-  const outcome: UploadOutcome<T> = { uploaded: 0, failed: [], quotaBlocked: [], message: '' }
+  const outcome: UploadOutcome<T> = { uploaded: 0, failed: [], quotaBlocked: [], duplicates: [], message: '' }
 
   /** Returns false when the remaining files must not be attempted. */
   async function sendGroup(originals: T[], prepared: T[]): Promise<boolean> {
@@ -62,6 +93,7 @@ export async function uploadInBatches<T = File>(files: T[], deps: UploadDeps<T>)
       if (!deps.isCurrent()) return false
       const response = (err as HttpError).response
       const status = response?.status
+      const code = response?.data?.error?.code
       outcome.message = response?.data?.error?.message || outcome.message
       if (status === 429) {
         outcome.quotaBlocked.push(...originals)
@@ -79,6 +111,10 @@ export async function uploadInBatches<T = File>(files: T[], deps: UploadDeps<T>)
             return false
           }
         }
+        return true
+      }
+      if (status === 409 && code === 'DUPLICATE_ITEM_IMAGE') {
+        outcome.duplicates.push(...originals)
         return true
       }
       outcome.failed.push(...originals)

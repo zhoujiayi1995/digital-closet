@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -44,7 +45,11 @@ class _FakeImages:
         return variants
 
     def checksum(self, data: bytes) -> str:
-        return "checksum"
+        return hashlib.sha256(data).hexdigest()
+
+    def visual_hash(self, data: bytes) -> tuple[str, int, int]:
+        digest = hashlib.sha256(data).hexdigest()
+        return f"v1:{digest[:16]}:{digest[16:32]}:{digest[32:59]}", 100, 100
 
     def signed_urls(self, asset, user_id):
         return {"medium": f"https://example.com/{asset.id}.jpg"}

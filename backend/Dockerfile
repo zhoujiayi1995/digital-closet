@@ -7,18 +7,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential curl libpq-dev && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml /app/pyproject.toml
-RUN pip install --no-cache-dir pip -U && pip install --no-cache-dir .
-
 ARG INSTALL_REMBG=false
-RUN if [ "$INSTALL_REMBG" = "true" ]; then pip install --no-cache-dir rembg onnxruntime; fi
-
-# Optional: bake model at build time only when rembg is enabled.
-RUN mkdir -p /opt/models && \
+ARG SEGMENTATION_MODEL=isnet-general-use
+RUN pip install --no-cache-dir pip -U && \
     if [ "$INSTALL_REMBG" = "true" ]; then \
-      curl -fsSL -o /opt/models/isnet-general-use.onnx \
-        https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx \
-      || true; \
-    fi
+      pip install --no-cache-dir '.[segmentation]' && \
+      python -c 'import os; from rembg.sessions import sessions; model = sessions[os.environ["SEGMENTATION_MODEL"]]; assert model.is_local(); model.download_models()'; \
+    else pip install --no-cache-dir .; fi
 
 COPY . /app
 ENV PYTHONPATH=/app

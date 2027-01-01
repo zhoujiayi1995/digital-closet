@@ -1,5 +1,6 @@
 import type { MutableRefObject, RefObject } from 'react'
 import type Konva from 'konva'
+import { format } from 'date-fns'
 import { Stage, Layer, Image as KImage, Line, Rect, Transformer } from 'react-konva'
 import {
   ArrowLeft,
@@ -51,6 +52,7 @@ export interface CanvasDesktopStudioProps {
   routeOutfitId: string | null
   name: string
   namePlaceholder: string
+  createdAtDate: Date | null
   titleFocused: boolean
   occasions: string[]
   occasionsDict: { key: string; name_zh: string }[]
@@ -103,6 +105,7 @@ export function CanvasDesktopStudio({
   routeOutfitId,
   name,
   namePlaceholder,
+  createdAtDate,
   titleFocused,
   occasions,
   occasionsDict,
@@ -158,7 +161,7 @@ export function CanvasDesktopStudio({
     <div className="h-[calc(100dvh-env(safe-area-inset-top))] flex flex-col overflow-hidden">
       {/* 顶部工作室栏（随页面非 fixed/sticky，三栏定高工作台内自然置顶） */}
       <header className="px-5 py-3 border-b-2 border-line-hard bg-elevated flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 lg:gap-3 min-w-0 flex-1">
           <button
             type="button"
             className="btn-icon min-w-[38px] min-h-[38px] shrink-0"
@@ -169,7 +172,7 @@ export function CanvasDesktopStudio({
           </button>
 
           <div
-            className="canvas-title-bar w-[220px] lg:w-[320px] py-1.5 min-h-[38px] text-[16px]"
+            className="canvas-title-bar min-w-0 max-w-[220px] lg:max-w-[320px] py-1.5 min-h-[38px] text-[16px]"
             data-title={name || namePlaceholder}
             onClick={() => titleInputRef.current?.focus()}
           >
@@ -213,6 +216,16 @@ export function CanvasDesktopStudio({
               />
             )}
           </div>
+
+          {createdAtDate && (
+            <span
+              aria-label="创建日期（只读）"
+              title={format(createdAtDate, 'yyyy年M月d日 HH:mm')}
+              className="ml-auto shrink-0 text-caption font-semibold tabular text-fg-tertiary select-text cursor-default whitespace-nowrap"
+            >
+              创建于 {format(createdAtDate, 'yyyy.MM.dd')}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

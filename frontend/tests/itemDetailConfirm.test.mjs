@@ -104,7 +104,7 @@ test('all confirmation entry points use the same three action colors', () => {
 
 test('upload remembers the choice with the settings switch in the dialog accent color', () => {
   const upload = read('src/components/wardrobe/UploadCloudDialog.tsx')
-  assert.match(upload, /role="switch"\s+className="settings-switch"\s+disabled=\{submitting\}\s+checked=\{rememberChoice\}/)
+  assert.match(upload, /role="switch"\s+className="settings-switch"\s+checked=\{rememberChoice\}/)
   const rule = read('src/styles/globals.css').split('.confirm-dialog-surface .settings-switch {')[1].split('}')[0]
   assert.match(rule, /--accent: var\(--confirm-accent\)/)
   assert.match(rule, /--switch-thumb: var\(--confirm-ink\)/)

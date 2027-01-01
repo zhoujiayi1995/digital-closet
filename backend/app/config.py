@@ -51,7 +51,6 @@ class Settings(BaseSettings):
     SEGMENTATION_MODEL: str = "isnet-general-use"
     SEGMENTATION_MODEL_CACHE_DIR: str = "./data/models"
     SEGMENTATION_TIMEOUT: int = 120
-    SEGMENTATION_CONCURRENCY: int = 3
     SEGMENTATION_API_ENDPOINT: str | None = None
     SEGMENTATION_API_KEY: str | None = None
 
@@ -156,7 +155,9 @@ class Settings(BaseSettings):
     def effective_segmentation_provider(self) -> str:
         kind = (self.SEGMENTATION_PROVIDER or "image_gen").strip().lower()
         if kind == "image_gen" and not (self.IMAGE_GEN_ENABLED and self.IMAGE_GEN_API_KEY.strip()):
-            return "passthrough"
+            return "rembg_local"
+        if kind == "passthrough":  # Legacy installations now get real local cutouts.
+            return "rembg_local"
         return kind
 
     @property

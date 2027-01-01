@@ -8,9 +8,13 @@ import pytest
 from PIL import Image, ImageDraw
 
 from app.config import Settings
-from app.providers.image_gen.base import ImageGenContentFiltered, ImageGenResult, ImageGenUnavailable
+from app.providers.image_gen.base import (
+    ImageGenContentFiltered,
+    ImageGenResult,
+    ImageGenUnavailable,
+)
 from app.providers.image_gen.openai_images import OpenAIImageGenProvider
-from app.providers.segmentation.base import SegmentationEmptyResult
+from app.providers.segmentation.base import SegmentationEmptyResult, SegmentationUnavailable
 from app.providers.segmentation.image_gen_cutout import ImageGenSegmentationProvider
 from app.services.image_service import ImageService
 
@@ -212,14 +216,65 @@ def test_crop_and_pad_with_size_matches_actual_dimensions():
 
 
 @pytest.mark.parametrize("key,enabled", [("", True), ("   ", True), ("test", False)])
-async def test_unconfigured_cloud_cutout_falls_back_to_local(key, enabled):
+def test_unconfigured_cloud_cutout_falls_back_to_local(key, enabled):
     from app.providers.segmentation.factory import build_segmentation_provider
 
     settings = _make_settings(SEGMENTATION_PROVIDER="image_gen", IMAGE_GEN_API_KEY=key, IMAGE_GEN_ENABLED=enabled)
-    provider = build_segmentation_provider(settings)
-    result = await provider.remove_background(_transparent_garment_png())
-    assert result.model_name == "passthrough"
-    assert result.width == result.height == 120
+    assert settings.effective_segmentation_provider == "rembg_local"
+    assert build_segmentation_provider(settings, allow_cloud=True).name == "rembg_local"
+
+
+def test_cloud_cutout_requires_explicit_consent():
+    from app.providers.segmentation.factory import build_segmentation_provider
+
+    settings = _make_settings()
+    assert build_segmentation_provider(settings).name == "rembg_local"
+    assert build_segmentation_provider(settings, allow_cloud=True).name == "image_gen"
+
+
+async def test_cpu_cutout_reuses_session_and_removes_background(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.providers.segmentation.factory import build_segmentation_provider
+
+    session = object()
+    create = Mock(return_value=session)
+    remove = Mock(return_value=_transparent_garment_png())
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=SimpleNamespace))
+    monkeypatch.setitem(sys.modules, "rembg", SimpleNamespace(new_session=create, remove=remove))
+    model = SimpleNamespace(is_local=lambda: True)
+    monkeypatch.setitem(sys.modules, "rembg.sessions", SimpleNamespace(sessions={"isnet-general-use": model}))
+    monkeypatch.setenv("U2NET_HOME", "test-models")
+    provider = build_segmentation_provider(_make_settings())
+    original = _opaque_white_bg_garment_with_white_button_png()
+    for _ in range(2):
+        result = await provider.remove_background(original)
+        assert 0 < result.foreground_ratio < 1
+        assert result.model_name == "isnet-general-use"
+        assert Image.open(io.BytesIO(result.image_bytes)).getpixel((0, 0))[3] == 0
+    create.assert_called_once()
+    assert create.call_args.kwargs["providers"] == ["CPUExecutionProvider"]
+    remove.assert_called_with(original, session=session)
+
+
+async def test_local_cutout_rejects_remote_rembg_sessions(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.providers.segmentation.factory import build_segmentation_provider
+
+    create = Mock()
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "rembg", SimpleNamespace(new_session=create))
+    remote = SimpleNamespace(is_local=lambda: False)
+    monkeypatch.setitem(sys.modules, "rembg.sessions", SimpleNamespace(sessions={"remote": remote}))
+    provider = build_segmentation_provider(_make_settings(SEGMENTATION_MODEL="remote"))
+    with pytest.raises(SegmentationUnavailable):
+        await provider.remove_background(b"private photo")
+    create.assert_not_called()
 
 
 @pytest.mark.parametrize("failure", ["read", "gateway"])

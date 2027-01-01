@@ -304,12 +304,12 @@ function WardrobeContent() {
         extra={
           <button
             type="button"
-            disabled={uploading}
+            disabled={uploading || uploadPicker.checking}
             className={`${showStarterGuide ? 'btn-ghost' : 'btn-primary'} min-h-[38px] px-3.5 text-caption`}
             onClick={() => uploadPicker.openPicker()}
           >
-            {uploading ? <AiSpinner size={14} /> : <Plus size={15} strokeWidth={2.5} />}
-            {uploading ? '上传中...' : '添加单品'}
+            {uploading || uploadPicker.checking ? <AiSpinner size={14} /> : <Plus size={15} strokeWidth={2.5} />}
+            {uploading ? '上传中...' : uploadPicker.checking ? '检查中...' : '添加单品'}
           </button>
         }
       />
@@ -334,19 +334,21 @@ function WardrobeContent() {
               type="button"
               className="btn-primary min-h-[36px] px-3 text-caption"
               onClick={() => {
-                if (!upload.cloud && upload.failed.some((e) => typeof e.categoryId !== 'number')) {
+                const retryCloud = Boolean(upload.cloud && me?.settings?.ai_enabled && me.settings.upload_cloud_mode !== 'never')
+                if (!retryCloud && upload.failed.some((e) => typeof e.categoryId !== 'number')) {
                   uploadPicker.openCategoryPicker(
                     upload.failed.map((e) => e.file),
                     false,
                     {
                       initialCategories: upload.failed.map((e) => e.categoryId ?? null),
                       initialNames: upload.failed.map((e) => e.name ?? null),
+                      initialAllowDuplicates: upload.failed.map((e) => Boolean(e.allowDuplicate)),
                       clearStoreKey: 'failed',
                     },
                   )
                   return
                 }
-                void uploadToWardrobe(upload.failed, upload.cloud)
+                void uploadToWardrobe(upload.failed, retryCloud)
               }}
             >
               重试
@@ -361,7 +363,7 @@ function WardrobeContent() {
         <div role="alert" className="mb-3 sticker-card border-accent-violet p-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-body-sm font-bold">今天的云端额度用完了，还剩 {upload.quotaBlocked.length} 张</div>
-            <p className="text-caption text-fg-secondary">可以先存进衣橱，明天再到单品里重新抠图</p>
+            <p className="text-caption text-fg-secondary">可改用本地抠图，不消耗云端额度</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -378,15 +380,55 @@ function WardrobeContent() {
                   {
                     initialCategories: upload.quotaBlocked.map((e) => e.categoryId ?? null),
                     initialNames: upload.quotaBlocked.map((e) => e.name ?? null),
+                    initialAllowDuplicates: upload.quotaBlocked.map((e) => Boolean(e.allowDuplicate)),
                     clearStoreKey: 'quotaBlocked',
                   },
                 )
               }}
             >
-              仅存入衣橱
+              本地抠图
             </button>
             <button type="button" className="btn-text text-caption" onClick={() => upload.patch({ quotaBlocked: [] })}>
               不传了
+            </button>
+          </div>
+        </div>
+      )}
+      {!uploading && upload.duplicates.length > 0 && (
+        <div role="status" className="mb-3 sticker-card border-warning p-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-body-sm font-bold">
+              已跳过 {upload.duplicates.length} 张衣橱中已存在的重复图片
+            </div>
+            <p className="text-caption text-fg-secondary">如需重复录入，可点击右侧按钮继续上传</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              className="btn-ghost min-h-[36px] px-3 text-caption"
+              onClick={() => {
+                const retryCloud = Boolean(upload.cloud && me?.settings?.ai_enabled && me.settings.upload_cloud_mode !== 'never')
+                const forcedEntries = upload.duplicates.map((e) => ({ ...e, allowDuplicate: true }))
+                if (!retryCloud && forcedEntries.some((e) => typeof e.categoryId !== 'number')) {
+                  uploadPicker.openCategoryPicker(
+                    forcedEntries.map((e) => e.file),
+                    false,
+                    {
+                      initialCategories: forcedEntries.map((e) => e.categoryId ?? null),
+                      initialNames: forcedEntries.map((e) => e.name ?? null),
+                      initialAllowDuplicates: forcedEntries.map(() => true),
+                      clearStoreKey: 'duplicates',
+                    },
+                  )
+                  return
+                }
+                void uploadToWardrobe(forcedEntries, retryCloud)
+              }}
+            >
+              仍然上传
+            </button>
+            <button type="button" className="btn-text text-caption" onClick={() => upload.patch({ duplicates: [] })}>
+              知道了
             </button>
           </div>
         </div>
@@ -621,7 +663,7 @@ function WardrobeContent() {
               uploading
                 ? upload.cloud
                   ? '传完的会用云端 AI 处理，可在「我的」里更改'
-                  : '传完的会先存进衣橱，可以离开这一页'
+                  : '上传后由衣橱服务器自动抠图，可以离开这一页'
                 : segJobs.length > 0 || processingItemsCount > 0
                   ? '正在准备单品图片，切页不会中断'
                   : '单品已可搭配，后台正补充品类、厚薄与季节'

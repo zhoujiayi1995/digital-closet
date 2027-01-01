@@ -17,6 +17,7 @@ export async function uploadToWardrobe(items: (File | UploadEntry)[], allowCloud
     cloud: allowCloud,
     failed: [],
     quotaBlocked: [],
+    duplicates: [],
     message: '',
   })
   const outcome = await uploadInBatches<UploadEntry>(entries, {
@@ -32,7 +33,8 @@ export async function uploadToWardrobe(items: (File | UploadEntry)[], allowCloud
       const names = batch.some((e) => Boolean(e.name?.trim()))
         ? batch.map((e) => e.name?.trim() || '')
         : undefined
-      return (await itemsApi.upload(files, allowCloud, categoryIds, names)).items || []
+      const force = batch.every((e) => Boolean(e.allowDuplicate))
+      return (await itemsApi.upload(files, allowCloud, categoryIds, names, force)).items || []
     },
     isCurrent,
     onUploaded: (items, done) => {
@@ -64,6 +66,7 @@ export async function uploadToWardrobe(items: (File | UploadEntry)[], allowCloud
     active: false,
     failed: outcome.failed,
     quotaBlocked: outcome.quotaBlocked,
+    duplicates: outcome.duplicates,
     message: outcome.message,
   })
 }

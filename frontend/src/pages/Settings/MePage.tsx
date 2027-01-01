@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { assistantApi, authApi, dictApi, meApi, notesApi, type AiQuotaItem } from '../../api'
 import { extractApiError } from '../../lib/apiError'
+import { buildInlineEnableAiPatch, describeCloudAiSummary, hasCloudUploadAi } from '../../lib/uploadConsent'
 import { hasProfileCity, syncAfterCityChange } from '../../lib/city'
 import { WardrobeNotesDrawer } from '../../components/assistant/WardrobeNotesDrawer'
 import { ChangePasswordSheet } from '../../components/settings/ChangePasswordSheet'
@@ -69,8 +70,8 @@ const accountRowClass =
 
 const UPLOAD_MODES = [
   { key: 'ask', label: '每次询问' },
-  { key: 'always', label: '自动处理' },
-  { key: 'never', label: '跳过 AI' },
+  { key: 'always', label: '云端处理' },
+  { key: 'never', label: '本地抠图' },
 ] as const
 
 const RENDER_QUALITIES = [
@@ -166,6 +167,7 @@ export default function MePage() {
     queryFn: () => assistantApi.listSessions(40),
   })
   const aiOn = Boolean(me?.settings?.ai_enabled)
+  const uploadSummary = hasCloudUploadAi(capsQ.data) ? describeCloudAiSummary(capsQ.data) : ''
   const hasSessions = (sessionsQ.data?.items?.length ?? 0) > 0
   // The dock drops the advisor button when the assistant is unavailable, so past chats need their own way in.
   const showHistoryEntry = hasSessions && !capsQ.data?.assistant_enabled
@@ -940,7 +942,7 @@ export default function MePage() {
               <span className="font-bold text-fg">云端 AI</span>　主动使用云端功能时，第三方模型会按需接收衣物信息、个人资料、穿搭笔记和天气等；照片按上传偏好处理。
             </p>
             <p>
-              <span className="font-bold text-fg">上传处理</span>　每次询问（选图后弹窗确认）、自动处理（自动发给第三方 AI 抠图与识别属性）、跳过 AI（直接存入衣橱，需要时在单品页再处理）。
+              <span className="font-bold text-fg">上传处理</span>　选「云端处理」会将照片发送给第三方 AI 抠图和识别属性。选「本地抠图」时由衣橱服务器去背景，需手动选择部位。也可以每次上传时再选。
             </p>
             <p>
               <span className="font-bold text-fg">AI 渲染图</span>　默认「标准」（生成快、更稳定）；「高质量」（细节更精细但耗时较长）。
@@ -950,7 +952,7 @@ export default function MePage() {
             </p>
             <p className="flex items-start gap-1 text-fg-tertiary">
               <Lock size={12} strokeWidth={2.2} className="shrink-0 mt-[3px]" aria-hidden />
-              <span>关闭后仅使用本地规则，已发出的请求无法撤回。</span>
+              <span>关闭后使用本地抠图和规则搭配，已发出的请求无法撤回。</span>
             </p>
           </InfoPopover>
         }
@@ -968,7 +970,7 @@ export default function MePage() {
               setPendingAi(ai_enabled)
               setAiError('')
               try {
-                await meApi.patchSettings({ ai_enabled })
+                await meApi.patchSettings(ai_enabled ? buildInlineEnableAiPatch(capsQ.data) : { ai_enabled })
                 if (!ai_enabled) {
                   useUploadStore.getState().patch({ aiPromptDismissed: true, aiEnabledInGuide: false })
                 }
@@ -983,7 +985,13 @@ export default function MePage() {
             }}
           />
         </label>
-        {me?.settings?.ai_enabled && (() => {
+        {!me?.settings?.ai_enabled && (
+          <p className="mt-2 text-caption text-fg-secondary">
+            当前由衣橱服务器本地抠图，照片不会发给第三方。
+            {uploadSummary && `开启后，${uploadSummary}`}
+          </p>
+        )}
+        {me?.settings?.ai_enabled && hasCloudUploadAi(capsQ.data) && (() => {
           const activeUploadMode = pendingMode ?? me.settings.upload_cloud_mode ?? 'ask'
           return (
             <div className="mt-3.5 pt-3.5 border-t border-line">

@@ -41,9 +41,7 @@ from app.models.item import ImageAsset, Item, ItemTag, Tag
 from app.models.job import Job
 from app.models.outfit import Outfit, OutfitRender
 from app.models.user import UserProfile
-from app.providers.segmentation.base import SegmentationProvider
 from app.providers.segmentation.factory import build_segmentation_provider
-from app.providers.segmentation.rembg_local import PassthroughProvider
 from app.providers.storage.factory import build_storage_provider
 from app.providers.styling.factory import build_styling_provider
 from app.services.ai_preferences import ai_enabled, require_ai
@@ -246,10 +244,11 @@ async def run_segmentation(session, settings, job: Job, ctx: dict | None = None)
     images = ImageService(settings, storage)
     original = await storage.get(item.original_image.storage_key)
     allow_cloud = (job.payload or {}).get("allow_cloud") is True and await ai_enabled(session, item.user_id)
-    if settings.effective_segmentation_provider == "image_gen" and not allow_cloud:
-        provider: SegmentationProvider = PassthroughProvider()
-    else:
-        provider = (ctx or {}).get("segmentation_provider") or build_segmentation_provider(settings)
+    use_cloud_cutout = allow_cloud and settings.effective_segmentation_provider == "image_gen"
+    provider_key = "segmentation_provider" if use_cloud_cutout else "local_segmentation_provider"
+    provider = (ctx or {}).get(provider_key) or build_segmentation_provider(
+        settings, allow_cloud=use_cloud_cutout
+    )
     await _set_progress(session, job, 30)
 
     result = await asyncio.wait_for(

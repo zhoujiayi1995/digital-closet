@@ -87,7 +87,7 @@ export const dictApi = {
 export const itemsApi = {
   list: (params: Record<string, unknown>) => api.get('/items', { params }).then((r) => r.data),
   get: (id: string) => api.get(`/items/${id}`).then((r) => r.data),
-  upload: (files: File[], allowCloud = false, categoryIds?: number[], names?: string[]) => {
+  upload: (files: File[], allowCloud = false, categoryIds?: number[], names?: string[], force = false) => {
     const form = new FormData()
     files.forEach((f) => form.append('files', f))
     if (categoryIds?.length) {
@@ -96,7 +96,14 @@ export const itemsApi = {
     if (names?.length) {
       names.forEach((name) => form.append('names', name))
     }
-    return api.post('/items/upload', form, { params: { allow_cloud: allowCloud } }).then((r) => r.data)
+    const params: { allow_cloud: boolean; force?: boolean } = { allow_cloud: allowCloud }
+    if (force) params.force = true
+    return api.post('/items/upload', form, { params }).then((r) => r.data)
+  },
+  checkDuplicates: (files: File[]) => {
+    const form = new FormData()
+    files.forEach((f) => form.append('files', f))
+    return api.post('/items/check-duplicates', form).then((r) => r.data)
   },
   patch: (id: string, body: object) => api.patch(`/items/${id}`, body).then((r) => r.data),
   status: (id: string, status: string) => api.patch(`/items/${id}/status`, { status }).then((r) => r.data),

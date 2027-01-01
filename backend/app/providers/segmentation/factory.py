@@ -4,13 +4,13 @@ from app.config import Settings
 from app.providers.image_gen.factory import build_image_gen_provider
 from app.providers.segmentation.base import SegmentationProvider
 from app.providers.segmentation.image_gen_cutout import ImageGenSegmentationProvider
-from app.providers.segmentation.rembg_local import PassthroughProvider, RembgLocalProvider
+from app.providers.segmentation.rembg_local import RembgLocalProvider
 
 
-def build_segmentation_provider(settings: Settings) -> SegmentationProvider:
-    kind = settings.effective_segmentation_provider
-    if kind == "passthrough":
-        return PassthroughProvider()
+def build_segmentation_provider(
+    settings: Settings, *, allow_cloud: bool = False
+) -> SegmentationProvider:
+    kind = settings.effective_segmentation_provider if allow_cloud else "rembg_local"
     if kind == "rembg_local":
         return RembgLocalProvider(
             model_name=settings.SEGMENTATION_MODEL,

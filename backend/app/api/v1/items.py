@@ -42,6 +42,7 @@ def _svc(session, settings, images, jobs, user, redis=None) -> ItemService:
 async def upload(
     files: list[UploadFile] = File(...),
     allow_cloud: bool = False,
+    force: bool = False,
     category_ids: list[int] | None = Form(default=None),
     names: list[str] | None = Form(default=None),
     user: User = Depends(current_user),
@@ -60,8 +61,22 @@ async def upload(
         allow_cloud=allow_cloud,
         category_ids=category_ids,
         names=names,
+        force=force,
     )
     return {"items": items}
+
+
+@router.post("/check-duplicates")
+async def check_duplicates(
+    files: list[UploadFile] = File(...),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+    settings=Depends(settings_dep),
+    images=Depends(image_service_dep),
+    jobs=Depends(job_service_dep),
+):
+    blobs = [(await f.read(), f.filename or "upload.jpg") for f in files]
+    return {"items": await _svc(session, settings, images, jobs, user).check_duplicates(blobs)}
 
 
 @router.get("")

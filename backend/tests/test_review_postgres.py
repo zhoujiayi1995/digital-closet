@@ -29,6 +29,7 @@ from app.models import (
     UserSettings,
     WeatherCache,
 )
+from app.providers.segmentation.base import SegmentationResult
 from app.providers.storage.local_fs import LocalFsProvider
 from app.providers.weather.base import CurrentWeather, DailyWeather
 from app.services.image_service import ImageService
@@ -207,9 +208,9 @@ async def test_concurrent_renders_deduplicate_per_mode_and_portrait(db):
         await render("model", use_portrait=True)
 
 
-def sample_photo():
+def sample_photo(accent="blue"):
     buf = io.BytesIO()
-    photo = Image.new("RGB", (64, 64), "blue")
+    photo = Image.new("RGB", (64, 64), accent)
     photo.paste("white", (0, 0, 32, 64))
     photo.paste("black", (32, 0, 64, 32))
     photo.save(buf, format="JPEG")
@@ -286,27 +287,64 @@ async def test_seasons_follow_warmth_until_the_user_sets_them(
         assert (await session.get(Item, iid)).seasons == expected
 
 
-@pytest.mark.parametrize("allow_cloud,enabled", [(False, True), (True, False)])
-async def test_upload_without_cloud_consent_never_calls_provider(
-    db, tmp_path, allow_cloud, enabled
+@pytest.mark.parametrize(
+    "allow_cloud,enabled,expected",
+    [(False, True, "local"), (True, False, "local"), (True, True, "cloud")],
+)
+async def test_upload_routes_cutout_and_attributes_by_current_consent(
+    db, tmp_path, allow_cloud, enabled, expected
 ):
     sessions, cfg, uid, _ = db
     storage = LocalFsProvider(str(tmp_path))
+    calls = []
+
+    class Cutout:
+        def __init__(self, name):
+            self.name = name
+
+        async def remove_background(self, original):
+            calls.append(self.name)
+            image = Image.open(io.BytesIO(original)).convert("RGBA")
+            image.putpixel((0, 0), (0, 0, 0, 0))
+            output = io.BytesIO()
+            image.save(output, "PNG")
+            return SegmentationResult(output.getvalue(), *image.size, 0.99, self.name, 1)
+
     async with sessions() as session:
         svc = ItemService(session, cfg, ImageService(cfg, storage), JobService(session, cfg), uid)
         (result,) = await svc.upload(
-            [(sample_photo(), "item.jpg")], allow_cloud=allow_cloud, category_ids=[100]
+            [(sample_photo(), "item.jpg")], allow_cloud=allow_cloud,
+            category_ids=None if allow_cloud else [100],
         )
-        # User can also disable AI between submission and execution.
+        # Consent can be withdrawn while the job waits in the queue.
         (await session.get(UserSettings, uid)).ai_enabled = enabled
         await session.commit()
     async with sessions() as session:
         job = await session.get(Job, UUID(result["job_id"]))
-        await run_segmentation(
-            session, cfg, job, {"storage_provider": storage, "segmentation_provider": object()}
-        )
-        assert job.result["model_name"] == "passthrough"
-        assert not job.result["attribute_job_id"]
+        followup = await run_segmentation(session, cfg, job, {
+            "storage_provider": storage,
+            "local_segmentation_provider": Cutout("local"),
+            "segmentation_provider": Cutout("cloud"),
+        })
+        assert calls == [expected]
+        assert job.result["model_name"] == expected
+        if expected == "cloud":
+            assert followup.job_type == "attribute_recognition"
+            assert job.result["attribute_job_id"] == str(followup.id)
+        else:
+            assert followup is None and not job.result["attribute_job_id"]
+
+
+@pytest.mark.parametrize("allow_cloud,enabled", [(False, True), (True, False), (False, False)])
+async def test_local_resegment_does_not_reserve_cloud_quota(db, allow_cloud, enabled):
+    sessions, cfg, uid, iid = db
+    async with sessions() as session:
+        (await session.get(UserSettings, uid)).ai_enabled = enabled
+        await session.commit()
+        svc = ItemService(session, cfg, None, JobService(session, cfg), uid, redis=object())
+        result = await svc.resegment(iid, allow_cloud=allow_cloud)
+        job = await session.get(Job, UUID(result["job_id"]))
+        assert job.payload["allow_cloud"] is False
 
 
 async def test_upload_rejection_saves_none_of_the_batch(db, tmp_path):
@@ -1730,7 +1768,7 @@ async def test_upload_rolls_back_all_photos_and_jobs_before_publication(db, tmp_
         service = ItemService(session, cfg, images, jobs, uid)
         with pytest.raises(RuntimeError, match="staging failed"):
             await service.upload(
-                [(sample_photo(), "a.jpg"), (sample_photo(), "b.jpg")],
+                [(sample_photo("blue"), "a.jpg"), (sample_photo("red"), "b.jpg")],
                 category_ids=[100, 200],
             )
 
